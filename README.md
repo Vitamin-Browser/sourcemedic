@@ -45,3 +45,17 @@ python3 -m venv .venv
 Use a Node version supported by service/package.json. Linux runtime parity checks require Bubblewrap, util-linux and permitted user namespaces. Keep the service on loopback or configure inbound authentication and TLS for remote clients. The Athelas checkpoint release on Hugging Face is pending.
 
 Run `npm test` at the repository root for client tests. Run `npm pack` there to produce the local client tarball. See the [HTTP contract](docs/openapi.json) and the [Node](examples/heal.mjs) and [Python](examples/heal.py) examples.
+
+## Maintainer releases
+
+After npm Trusted Publishing is connected, push a `v<version>` tag for a commit
+on `main` whose `package.json` has the same version. GitHub Actions runs the
+client tests and checks the package contents before publishing. Prereleases use
+npm's `next` tag and stable versions use `latest`.
+
+Set up the GitHub Actions publisher in the npm package settings after the initial
+package publication. Enter `Vitamin-Browser` as the organization, `sourcemedic`
+as the repository, and `npm-publish.yml` as the workflow filename. Leave the
+environment blank and enable direct `npm publish`. Push the first release tag
+that uses this connection within two days of setting it up. See the
+[npm Trusted Publishing docs](https://docs.npmjs.com/trusted-publishers/).
