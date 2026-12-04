@@ -11,13 +11,16 @@ Provide a local ES module with these exports:
 - `sites` is the absolute directory containing one subdirectory per app family.
 - `fixtures` lists unique `id` values and Playwright selectors for `ready`,
   `action` and `observe`. An optional `attribute` selects an observed attribute
-  instead of visible text. `origin` records local fixture provenance.
+  instead of visible text. An optional `checks` array adds follow-up actions
+  with their own observations. A check with `reload: true` requires the observed
+  value to survive a reload. `origin` records local fixture provenance.
 - `serveSite(directory, entry, { offline })` starts a loopback fixture server
   and returns `{ url, close }`. The runner blocks requests to other origins.
 - `graderFiles` optionally lists files whose hashes pin grader dependencies.
 
 Install Terser 5.51.4, esbuild 0.28.2, javascript-obfuscator 5.11.0
-and playwright-core 1.58.2 in the adapter's Node project. Install Playwright
+and playwright-core 1.58.2 in the adapter's Node project, along with
+@babel/parser 8.1.3, @babel/traverse 8.1.4 and @jridgewell/trace-mapping 0.3.31. Install Playwright
 Chromium or set `CHROMIUM_PATH` to a compatible Chromium binary.
 
 ```sh
@@ -37,8 +40,31 @@ sends only shipped scripts and generic names, then replays complete verified
 output. Keep source maps, originals, local provenance and grader observations
 outside of model requests and shared run artifacts.
 
-Compare run manifest hashes, runtime revisions, backend settings and browser
-versions before comparing results. Report static acceptance and browser parity
-separately. V0 saves outputs for naming review and gives unchanged source only
-behavioral credit. Keep all variants from a family together when reporting
-scores or allocating splits.
+## Read the scores
+
+Compare manifest hashes, runtime revisions, backend settings and browser versions
+before comparing results. V0 considers lexical bindings. It uses exact source-map
+segments to trace each built binding to one original binding and to identify the
+name that landed in verified output. Assets with ambiguous input mappings or
+compiler-generated bindings have fewer grounded labels. The grader also checks
+that each output map points to the exact input bytes. A map that only reaches
+deobfuscated intermediate code leaves those names unobserved.
+
+`summary.json` reports static acceptance, browser parity, exact-match rate,
+subtoken F1 and rename coverage. Naming rates use all grounded labels as the
+denominator. Identity, rejected output and unobserved names earn zero recovery
+credit. Unobserved counts show when map coverage limits interpretation. Review
+both profile and equally weighted family summaries. Preserve results for
+individual bindings in private review artifacts.
+
+## Semantic similarity experiment
+
+Keep similarity outside the primary scores until it agrees with blind reviewers
+on short identifiers. The 270M text-only EmbeddingGemma 2 configuration is small
+enough to try offline. Compare normalized identifier subtokens with the symmetric
+similarity prompt, pin the model and revision, and record the cosine score
+separately. Include acceptable synonyms and hard negatives such as
+`isOpen` / `isClosed` and `minPrice` / `maxPrice` in calibration. Sample across
+app families and add blinded context for human judgments. Report calibration
+agreement before considering thresholds. Embeddings cannot override binding
+identity, browser parity, or abstention. [EmbeddingGemma 2 model card](https://huggingface.co/google/embeddinggemma-2)
