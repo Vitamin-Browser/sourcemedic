@@ -1,0 +1,30 @@
+{
+  "examples": 128,
+  "strata": {
+    "anonymous_wasm": 16,
+    "original_wasm": 16,
+    "memos_native": 32,
+    "pins": 16,
+    "closure_rehearsal": 48
+  },
+  "source_sha256": {
+    ".worktrees/sourcemedic-spa/runs/memos-target-validation/sft-contexts.jsonl": "aaa586697d7a67b1f36279d253626ede29f2b1d579b2a80868a764e53704fb66",
+    "data_v13/train_runtime_semantic_sft.jsonl": "7fd9ebd909a9dee4502d86d4f9eafa41c600e6ef0f8cdfd5331e471944b05883",
+    "data_v13_followup/optimizer_pilot_sft.jsonl": "684a9631e88dffc1e271c6c180fb7df8ac60fba79587729761e8f66190142feb"
+  },
+  "dataset_sha256": "c7bede950aaf5ef5a935be471feab9d01be4218902c246002974941936352b69",
+  "builder_sha256": "49f853e561dd5583e84babed6f84212af876aebcd62d5a979ecb51657d415ed2",
+  "family_split_sha256": "1577c88dbef3b3a5a0a6e9431ae6b9172667d08106ac865646c68f043340e462",
+  "training_family": "usememos",
+  "compiler_variants_are_correlated": true,
+  "new_app_profiles": [
+    "native-oxc"
+  ],
+  "heldout_id_and_prompt_overlap": false,
+  "new_rows_rl_eligible": false,
+  "new_rows_runtime_scope": "bounded whole-app journey; not standalone snippet execution",
+  "new_rows_structural_loss_weight": 0.5,
+  "updates_planned": 8,
+  "parent_state": "tinker://9cacbec8-2d24-5f9d-9620-a702e2f931b4:train:0/weights/athelas-v13-recovery-rl-rec-0016",
+  "production_checkpoint_changed": false
+}

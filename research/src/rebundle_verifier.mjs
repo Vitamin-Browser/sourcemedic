@@ -1,0 +1,1 @@
+../../service/src/rebundle_verifier.mjs

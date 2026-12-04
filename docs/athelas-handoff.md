@@ -1,7 +1,7 @@
 # Athelas and SourceMedic handoff
 
 The standalone repository owns the shared verification runtime, inference
-client, and prompt contract. Vitamin owns model training and evaluation. While
+client, and prompt contract. The active recovery lab, training recipes, datasets and development evaluations now live in `research/` in this repository. Historical collection provenance remains available from Vitamin as an explicit external input. While
 Vitamin retains local runtime copies, it compares them with a pinned SourceMedic
 commit. When updating that pin, inspect the differences first and bring over
 only the reviewed runtime changes. Keep local fixes in a patch or commit while

@@ -1,0 +1,32 @@
+{
+  "status": "rejected",
+  "reason": "Fails production Closure, WASM and pin-preservation protections despite improved general development naming",
+  "gates": {
+    "closure_binding_f1": {
+      "candidate": 0.30878,
+      "production": 0.55506
+    },
+    "wasm_exact_parity": {
+      "candidate": 0.8,
+      "production": 0.9333
+    },
+    "pin_preservation": {
+      "candidate": 0.8958,
+      "production": 1.0
+    }
+  },
+  "authorization": "User requested disposal of superseded checkpoints; no archival copies",
+  "checkpoints": [
+    {
+      "path": "tinker://0403491a-360e-567b-8620-1f618b9a012b:train:0/weights/athelas-spa-pilot-state",
+      "deleted": true,
+      "recorded_at": "2026-12-04T17:51:58.260310+00:00"
+    },
+    {
+      "path": "tinker://0403491a-360e-567b-8620-1f618b9a012b:train:0/sampler_weights/athelas-spa-pilot-sampler",
+      "deleted": true,
+      "recorded_at": "2026-12-04T17:51:58.598054+00:00"
+    }
+  ],
+  "production_changed": false
+}

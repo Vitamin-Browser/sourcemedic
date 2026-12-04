@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "seed": 20261204,
+  "training_families": [
+    "actualbudget",
+    "usememos",
+    "jitsi"
+  ],
+  "development_families": [
+    "excalidraw",
+    "jgraph"
+  ],
+  "blind_families": [
+    "hoppscotch",
+    "immich-app",
+    "tldraw"
+  ],
+  "prior_training_family_inventory_sha256": "f8ffa461b55c07eea1eeb718c47690829a819513af8e4ed61db0ba4ceb68e55d",
+  "rules": [
+    "Reserve canonical repository owners before harvesting",
+    "No app-source truncation for a passing case",
+    "Keep source maps and authored source unavailable to recovery; evaluator only",
+    "Count compiler and obfuscator variants as correlated cases",
+    "No training on development or blind families",
+    "Record package versions, commits, licenses and file hashes",
+    "Retain active artifacts; delete superseded checkpoints; use Google Drive if relevant artifacts must move"
+  ],
+  "source_selection": "Initial MIT/Apache source acquisition batch; other families remain unselected"
+}

@@ -1,0 +1,1270 @@
+#!/usr/bin/env node
+/**
+ * Static rename conformance checks and localized repair diagnostics.
+ * Checks AST structure, lexical references, declared module surfaces, property groups,
+ * and locally visible reflection/escape hazards. This is not a full JavaScript semantics
+ * proof: external reflection and unmodeled execution environments remain assumptions.
+ * `formally_equivalent` is retained as a compatibility field for passing these checks.
+ */
+
+import * as parser from '@babel/parser';
+import traverseMod from '@babel/traverse';
+import * as t from '@babel/types';
+import * as csstree from 'css-tree';
+import fs from 'node:fs';
+import { protectedRenameBindings, hasUnresolvedDynamicPropertyAccess } from './rename_hazards.mjs';
+import { analyzeClosureShapes, PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
+
+const traverse = traverseMod.default || traverseMod;
+
+function parseSafe(code) {
+  return parser.parse(code, {
+    sourceType: 'unambiguous',
+    errorRecovery: false,
+    allowReturnOutsideFunction: true,
+    plugins: [
+      'jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'classPrivateMethods',
+      'optionalChaining', 'nullishCoalescingOperator', 'topLevelAwait', 'dynamicImport',
+      'numericSeparator', 'objectRestSpread', 'decorators-legacy',
+    ],
+  });
+}
+
+/**
+ * Classify whether a StringLiteral or TemplateElement is in a `prop_key`, `css`, or `plain` AST position.
+ */
+function classifyStringLiteralContext(p) {
+  const n = p.node;
+  const parent = p.parent;
+  if (t.isStringLiteral(n)) {
+    if (t.isMemberExpression(parent) && parent.computed && parent.property === n) return 'prop_key';
+    if (t.isBinaryExpression(parent) && parent.operator === 'in' && parent.left === n) return 'prop_key';
+    if ((t.isObjectProperty(parent) || t.isClassProperty(parent) || t.isClassMethod(parent)) && parent.key === n) return 'prop_key';
+  }
+  const val = t.isStringLiteral(n) ? String(n.value || '') : String(n.value?.raw ?? '');
+  // Check enclosing JSX / DOM / CSS-in-JS context (walk up to 4 ancestors)
+  let cur = p;
+  for (let depth = 0; depth < 5 && cur && cur.parentPath; depth++) {
+    const par = cur.parent;
+    if (t.isJSXAttribute(par) && t.isJSXIdentifier(par.name)) {
+      if (['className', 'class', 'id', 'htmlFor'].includes(par.name.name)) return 'css';
+    }
+    if (t.isTaggedTemplateExpression(par)) {
+      return 'css';
+    }
+    if (t.isAssignmentExpression(par) && t.isMemberExpression(par.left) && !par.left.computed && t.isIdentifier(par.left.property)) {
+      if (['className', 'id', 'innerHTML', 'outerHTML', 'cssText'].includes(par.left.property.name)) return 'css';
+    }
+    if (t.isCallExpression(par)) {
+      const callee = par.callee;
+      const mName = t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property)
+        ? callee.property.name
+        : (t.isIdentifier(callee) ? callee.name : '');
+      const objName = t.isMemberExpression(callee) && t.isMemberExpression(callee.object) && !callee.object.computed && t.isIdentifier(callee.object.property)
+        ? callee.object.property.name
+        : (t.isMemberExpression(callee) && t.isIdentifier(callee.object) ? callee.object.name : '');
+      if (
+        objName === 'classList' ||
+        [
+          'querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName',
+          'closest', 'matches', 'setAttribute', 'getPropertyValue', 'setProperty', 'insertRule',
+          'clsx', 'classNames', 'cx', 'cn',
+        ].includes(mName)
+      ) {
+        return 'css';
+      }
+    }
+    cur = cur.parentPath;
+  }
+  if (/<style\b/i.test(val) || /\bclass\s*=\s*["']/.test(val)) return 'css';
+  return 'plain';
+}
+
+/**
+ * Verify that `origVal -> renVal` is a valid directed old->new CSS token/prefix substitution
+ * authorized by `allowedCssMap` (NEVER allowing swapping class A's name with class B's name!).
+ */
+function isAuthorizedCssStringRewrite(origVal, renVal, allowedCssMap) {
+  if (!allowedCssMap || typeof allowedCssMap !== 'object') return false;
+  const exactMap = new Map();
+  for (const bucket of ['classes', 'ids', 'css_vars', 'keyframes']) {
+    for (const [k, v] of Object.entries(allowedCssMap[bucket] || {})) {
+      if (k && typeof v === 'string' && v) exactMap.set(k, v);
+    }
+  }
+  const prefixPairs = [];
+  for (const [k, v] of Object.entries(allowedCssMap.css_prefixes || {})) {
+    if (k && typeof v === 'string' && v) prefixPairs.push([k, v]);
+  }
+  if (exactMap.size === 0 && prefixPairs.length === 0) return false;
+
+  // Direct full-string match
+  if (exactMap.get(origVal) === renVal) return true;
+  for (const [oldPfx, newPfx] of prefixPairs) {
+    if (origVal.startsWith(oldPfx) && renVal === newPfx + origVal.slice(oldPfx.length)) return true;
+  }
+
+  // Tokenize preserving exact delimiters so structure & every non-mapped token must match verbatim!
+  const splitTokens = (s) => String(s).split(/([A-Za-z0-9_-]+)/);
+  const oParts = splitTokens(origVal);
+  const rParts = splitTokens(renVal);
+  if (oParts.length !== rParts.length) return false;
+  let changed = 0;
+  for (let i = 0; i < oParts.length; i++) {
+    const op = oParts[i];
+    const rp = rParts[i];
+    if (op === rp) continue;
+    // Odd indices are identifier-like tokens; even indices are delimiters (must stay identical!)
+    if (i % 2 === 0) return false;
+    let okTok = exactMap.get(op) === rp;
+    if (!okTok) {
+      for (const [oldPfx, newPfx] of prefixPairs) {
+        if (op.startsWith(oldPfx) && rp === newPfx + op.slice(oldPfx.length)) {
+          okTok = true;
+          break;
+        }
+      }
+    }
+    if (!okTok) return false;
+    changed++;
+  }
+  return changed > 0;
+}
+
+/**
+ * Assign deterministic De Bruijn coordinates `(scopeIdx, declIdx)` to every lexical binding
+ * and collect an ordered list of ALL identifier binding edges `(kind, binderCoord | free:name, name, line)`.
+ */
+function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
+  const scopeToIdx = new Map();
+  let nextScope = 0;
+  const bindingToCoord = new Map(); // BabelBinding -> "s{i}:d{j}"
+  const coordToName = new Map(); // "s{i}:d{j}" -> binding name
+  const bindingEntries = []; // { coord, name, scope, line }
+  const unsafeScopes = new Set();
+  const withTaintedNodes = new Set();
+
+  traverse(ast, {
+    enter(p) {
+      if (p.scope && !scopeToIdx.has(p.scope)) {
+        const sIdx = nextScope++;
+        scopeToIdx.set(p.scope, sIdx);
+        let dIdx = 0;
+        for (const [bName, binding] of Object.entries(p.scope.bindings || {})) {
+          const coord = `s${sIdx}:d${dIdx++}`;
+          bindingToCoord.set(binding, coord);
+          coordToName.set(coord, bName);
+          bindingEntries.push({
+            coord,
+            name: bName,
+            scope: p.scope,
+            line: binding.identifier?.loc?.start?.line || 0,
+          });
+        }
+      }
+      // Direct `eval(...)`: taints its own scope AND ALL enclosing ancestor scopes!
+      if (t.isCallExpression(p.node) && t.isIdentifier(p.node.callee, { name: 'eval' })) {
+        for (let s = p.scope; s; s = s.parent) {
+          unsafeScopes.add(s);
+        }
+      }
+      // `with (obj) ...`: taints its body AND ALL nested descendant scopes inside the body!
+      if (t.isWithStatement(p.node)) {
+        const bodyPath = p.get('body');
+        if (bodyPath && bodyPath.node) {
+          withTaintedNodes.add(bodyPath.node);
+          if (bodyPath.scope && bodyPath.scope !== p.scope) {
+            unsafeScopes.add(bodyPath.scope);
+          }
+          bodyPath.traverse({
+            enter(sub) {
+              withTaintedNodes.add(sub.node);
+              if (sub.scope && sub.scope !== p.scope) {
+                unsafeScopes.add(sub.scope);
+              }
+            },
+          });
+        }
+      }
+    },
+  });
+
+  const protectedBindings = protectedRenameBindings(ast);
+  const unsafeDecls = bindingEntries.filter((b) => unsafeScopes.has(b.scope) || protectedBindings.has(b.scope.getOwnBinding(b.name)))
+    .map((b) => ({ ...b, hazard_kind: unsafeScopes.has(b.scope) ? 'unsafe_eval_or_with_rename' : 'unsafe_reflection_rename' }));
+
+  const edges = []; // { role, edge, name, scopeIdx, inUnsafeScope, line }
+  const exportedNames = [];
+  const importSurface = []; // { source, imported }
+  const skeletonTokens = [];
+  const stringLiterals = []; // { kind: 'string'|'template', value, context, line }
+
+  const getEdge = (scope, name) => {
+    const b = scope?.getBinding(name);
+    if (!b) return `free:${name}`;
+    return `bound:${bindingToCoord.get(b) || 'unknown'}`;
+  };
+
+  const isUnsafeUse = (node, scope, name) => {
+    if (withTaintedNodes.has(node)) return true;
+    if (unsafeScopes.has(scope)) return true;
+    const b = scope?.getBinding(name);
+    if (b && b.scope && unsafeScopes.has(b.scope)) return true;
+    return false;
+  };
+
+  const walkLhs = (lhs, scope, role = 'write') => {
+    if (!lhs) return;
+    if (t.isIdentifier(lhs)) {
+      edges.push({
+        role,
+        edge: getEdge(scope, lhs.name),
+        name: lhs.name,
+        scopeIdx: scopeToIdx.get(scope) ?? -1,
+        inUnsafeScope: isUnsafeUse(lhs, scope, lhs.name),
+        line: lhs.loc?.start?.line || 0,
+      });
+    } else if (t.isArrayPattern(lhs)) {
+      lhs.elements.forEach((el) => walkLhs(el, scope, role));
+    } else if (t.isObjectPattern(lhs)) {
+      lhs.properties.forEach((pr) => walkLhs(t.isObjectProperty(pr) ? pr.value : pr.argument, scope, role));
+    } else if (t.isAssignmentPattern(lhs)) {
+      walkLhs(lhs.left, scope, role);
+    } else if (t.isRestElement(lhs)) {
+      walkLhs(lhs.argument, scope, role);
+    }
+  };
+
+  traverse(ast, {
+    enter(p) {
+      const n = p.node;
+      // Record canonical AST structural skeleton INCLUDING exact literal values (strings, templates, regexes, bigints, numbers, booleans)!
+      if (!t.isIdentifier(n) && !t.isJSXIdentifier(n)) {
+        let tok = n.type + (n.operator ? `:${n.operator}` : '');
+        if (t.isNumericLiteral(n) || t.isBooleanLiteral(n) || t.isBigIntLiteral(n)) {
+          tok += `=${String(n.value)}`;
+        } else if (t.isRegExpLiteral(n)) {
+          tok += `=/${n.pattern}/${n.flags || ''}`;
+        } else if (t.isTemplateElement(n)) {
+          const raw = String(n.value?.raw ?? '');
+          const litIdx = stringLiterals.length;
+          stringLiterals.push({
+            kind: 'template',
+            value: raw,
+            context: classifyStringLiteralContext(p),
+            line: n.loc?.start?.line || 0,
+          });
+          tok += `=#tpl${litIdx}`;
+        } else if (t.isStringLiteral(n)) {
+          const isImportOrExportSrc = (t.isImportDeclaration(p.parent) || t.isExportNamedDeclaration(p.parent) || t.isExportAllDeclaration(p.parent)) && p.parent.source === n;
+          if (isImportOrExportSrc) {
+            tok += ignoreImportSources ? '=<import_src>' : `=src:${JSON.stringify(n.value)}`;
+          } else {
+            const litIdx = stringLiterals.length;
+            stringLiterals.push({
+              kind: 'string',
+              value: String(n.value),
+              context: classifyStringLiteralContext(p),
+              line: n.loc?.start?.line || 0,
+            });
+            tok += `=#str${litIdx}`;
+          }
+        }
+        skeletonTokens.push(tok);
+      }
+      // Track imported ESM surface (source module + imported binding names MUST remain invariant!)
+      if (t.isImportDeclaration(n)) {
+        const src = String(n.source?.value || '');
+        for (const sp of n.specifiers || []) {
+          if (t.isImportSpecifier(sp)) {
+            const impName = t.isIdentifier(sp.imported) ? sp.imported.name : sp.imported.value;
+            importSurface.push({ source: src, imported: impName });
+          } else if (t.isImportDefaultSpecifier(sp)) {
+            importSurface.push({ source: src, imported: 'default' });
+          } else if (t.isImportNamespaceSpecifier(sp)) {
+            importSurface.push({ source: src, imported: '*' });
+          }
+        }
+        if (!(n.specifiers || []).length) {
+          importSurface.push({ source: src, imported: '<side-effect>' });
+        }
+      }
+      // Track exported ESM surface names (MUST remain invariant!)
+      if (t.isExportNamedDeclaration(n)) {
+        if (n.source?.value) {
+          importSurface.push({ source: String(n.source.value), imported: '<reexport>' });
+        }
+        for (const sp of n.specifiers || []) {
+          if (t.isExportSpecifier(sp)) {
+            const expName = t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value;
+            exportedNames.push(expName);
+          }
+        }
+        if (n.declaration) {
+          if ((t.isFunctionDeclaration(n.declaration) || t.isClassDeclaration(n.declaration)) && n.declaration.id) {
+            exportedNames.push(n.declaration.id.name);
+          } else if (t.isVariableDeclaration(n.declaration)) {
+            for (const d of n.declaration.declarations) {
+              if (t.isIdentifier(d.id)) exportedNames.push(d.id.name);
+            }
+          }
+        }
+      }
+      if (t.isExportAllDeclaration(n) && n.source?.value) {
+        importSurface.push({ source: String(n.source.value), imported: '*reexport*' });
+      }
+    },
+    ReferencedIdentifier(p) {
+      // Skip JSX intrinsic lowercase tags (`<div>`) and non-value property keys
+      if (t.isJSXIdentifier(p.node) && /^[a-z]/.test(p.node.name)) return;
+      const scopeIdx = scopeToIdx.get(p.scope) ?? -1;
+      edges.push({
+        role: 'ref',
+        edge: getEdge(p.scope, p.node.name),
+        name: p.node.name,
+        scopeIdx,
+        inUnsafeScope: isUnsafeUse(p.node, p.scope, p.node.name),
+        line: p.node.loc?.start?.line || 0,
+      });
+    },
+    AssignmentExpression(p) {
+      walkLhs(p.node.left, p.scope, 'write');
+    },
+    ForInStatement(p) {
+      if (!t.isVariableDeclaration(p.node.left)) {
+        walkLhs(p.node.left, p.scope, 'for_in_lhs');
+      }
+    },
+    ForOfStatement(p) {
+      if (!t.isVariableDeclaration(p.node.left)) {
+        walkLhs(p.node.left, p.scope, 'for_of_lhs');
+      }
+    },
+    UpdateExpression(p) {
+      if (t.isIdentifier(p.node.argument)) {
+        edges.push({
+          role: 'update',
+          edge: getEdge(p.scope, p.node.argument.name),
+          name: p.node.argument.name,
+          scopeIdx: scopeToIdx.get(p.scope) ?? -1,
+          inUnsafeScope: isUnsafeUse(p.node.argument, p.scope, p.node.argument.name),
+          line: p.node.argument.loc?.start?.line || 0,
+        });
+      }
+    },
+  });
+
+  return {
+    edges,
+    exportedNames: exportedNames.sort(),
+    importSurface,
+    skeletonHash: skeletonTokens.join('|'),
+    stringLiterals,
+    coordToName,
+    unsafeDecls,
+    scopeCount: nextScope,
+    declCount: bindingToCoord.size,
+  };
+}
+
+/**
+ * Static Closed-World Escape & Bijection Checker for Property Renames.
+ */
+function checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames = {}) {
+  const unsat = [];
+  const escapeWarnings = [];
+  const origShapes = analyzeClosureShapes(origAst, origCode, { forceClosureMode: true });
+  const renShapes = analyzeClosureShapes(renAst, renCode, { forceClosureMode: true });
+
+  const cleanOwnerLabel = (ownerStr) => String(ownerStr || '').replace(/^(?:class|cls|obj):/, '').replace(/[^A-Za-z0-9_$]/g, '_').slice(0, 24);
+
+  // Pre-index related owners for every propGroup key + inheritance ancestors (`parentOwners`)
+  const groupRelatedOwners = new Map();
+  for (const grp of origShapes.propGroups || []) {
+    groupRelatedOwners.set(grp.key, grp.relatedOwners || grp.owners || []);
+  }
+  const expandOwnersWithParents = (owners = []) => {
+    const out = new Set();
+    const queue = [...(owners || [])];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur || out.has(cur)) continue;
+      out.add(cur);
+      const pars = origShapes.parentOwners?.get(cur);
+      if (pars) {
+        for (const par of pars) {
+          if (!out.has(par)) queue.push(par);
+        }
+      }
+    }
+    return out;
+  };
+
+  // Map Babel Binding -> Set<ownerId> so escaping an instance (`JSON.stringify(user)`) taints its owner shapes too!
+  const bindingToOwners = new Map();
+  const addBindingOwners = (binding, owners) => {
+    if (!binding || !owners || !owners.length) return;
+    let s = bindingToOwners.get(binding);
+    if (!s) { s = new Set(); bindingToOwners.set(binding, s); }
+    for (const o of owners) s.add(o);
+  };
+  for (const s of origShapes.sites || []) {
+    if (!s.owners || !s.owners.length) continue;
+    if ((s.kind === 'member' || s.kind === 'computed_str') && s.path?.node?.object && t.isIdentifier(s.path.node.object)) {
+      const b = s.path.scope?.getBinding(s.path.node.object.name);
+      if (b) addBindingOwners(b, s.owners);
+    } else if (s.kind === 'obj_prop' || s.kind === 'obj_method') {
+      const varDecl = s.path?.parentPath?.parent;
+      if (t.isVariableDeclarator(varDecl) && t.isIdentifier(varDecl.id)) {
+        const b = s.path.scope?.getBinding(varDecl.id.name);
+        if (b) addBindingOwners(b, s.owners);
+      }
+    }
+  }
+  traverse(origAst, {
+    VariableDeclarator(p) {
+      if (!t.isIdentifier(p.node.id)) return;
+      const b = p.scope?.getBinding(p.node.id.name);
+      if (!b) return;
+      if (t.isNewExpression(p.node.init) && t.isIdentifier(p.node.init.callee)) {
+        addBindingOwners(b, [`class:${p.node.init.callee.name}`]);
+      }
+    },
+  });
+
+  // Detect static reflection/serialization escape points (`JSON.stringify`, `Object.keys/values/entries/assign`, `for..in`, dynamic `o[k]`)
+  const escapedByBinding = new Map(); // BabelBinding -> Set<escapeKind>
+  const escapedFreeNames = new Map(); // free binding name -> Set<escapeKind>
+  const escapedObjects = new Map(); // ObjectExpression -> Set<escapeKind>
+  const escapedOwners = new Map(); // ownerId -> Set<escapeKind>
+
+  const addToSetMap = (map, key, val) => {
+    if (!key) return;
+    let s = map.get(key);
+    if (!s) { s = new Set(); map.set(key, s); }
+    s.add(val);
+  };
+  const recordEscapeNode = (node, scope, kind) => {
+    if (!node) return;
+    if (t.isIdentifier(node)) {
+      const b = scope?.getBinding(node.name);
+      if (b) {
+        addToSetMap(escapedByBinding, b, kind);
+        const owners = bindingToOwners.get(b);
+        if (owners) {
+          for (const o of expandOwnersWithParents([...owners])) {
+            addToSetMap(escapedOwners, o, kind);
+          }
+        }
+      } else {
+        addToSetMap(escapedFreeNames, node.name, kind);
+      }
+    } else if (t.isObjectExpression(node)) {
+      addToSetMap(escapedObjects, node, kind);
+    }
+  };
+  traverse(origAst, {
+    AssignmentExpression(p) {
+      const left = p.node.left;
+      if (t.isMemberExpression(left) && t.isIdentifier(left.object, { name: 'module' })
+          && ((!left.computed && t.isIdentifier(left.property, { name: 'exports' }))
+            || (left.computed && t.isStringLiteral(left.property, { value: 'exports' })))) {
+        recordEscapeNode(p.node.right, p.scope, 'CommonJS_export');
+      }
+    },
+    ExportDefaultDeclaration(p) {
+      recordEscapeNode(p.node.declaration, p.scope, 'ESM_default_export');
+    },
+    CallExpression(p) {
+      const c = p.node.callee;
+      if (t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.object) && t.isIdentifier(c.property)) {
+        if (c.object.name === 'JSON' && c.property.name === 'stringify' && p.node.arguments[0]) {
+          recordEscapeNode(p.node.arguments[0], p.scope, 'JSON.stringify');
+        }
+        if (c.object.name === 'Object' && ['keys', 'values', 'entries', 'assign', 'getOwnPropertyNames'].includes(c.property.name)) {
+          for (const arg of p.node.arguments) {
+            recordEscapeNode(arg, p.scope, `Object.${c.property.name}`);
+          }
+        }
+        if (c.object.name === 'Reflect' && p.node.arguments[0]) {
+          recordEscapeNode(p.node.arguments[0], p.scope, `Reflect.${c.property.name}`);
+        }
+      }
+    },
+    ForInStatement(p) {
+      recordEscapeNode(p.node.right, p.scope, 'for..in');
+    },
+    MemberExpression(p) {
+      if (p.node.computed && !t.isStringLiteral(p.node.property) && !t.isNumericLiteral(p.node.property)) {
+        recordEscapeNode(p.node.object, p.scope, 'dynamic_bracket_access');
+      }
+    },
+  });
+
+  // Compare aligned property sites between origAst & renAst!
+  const dynamicPropertyHazard = hasUnresolvedDynamicPropertyAccess(origAst) || protectedRenameBindings(origAst).nameSensitive;
+  const oSites = origShapes.sites;
+  const rSites = renShapes.sites;
+  let totalPropChecks = 0;
+  let passedPropChecks = 0;
+
+  if (oSites.length === rSites.length && oSites.length > 0) {
+    // 1. Check split-brain: sites belonging to the SAME static equivalence group must map to the SAME renamed property!
+    const groupTargets = new Map(); // origGroupKey -> Map<renPropName, count>
+    // 2. Check per-owner bijection: two DISTINCT orig properties on the SAME owner must NEVER collapse to the same renPropName!
+    const ownerTargetToOrig = new Map(); // `${owner}::${renPropName}` -> origPropName
+
+    for (let i = 0; i < oSites.length; i++) {
+      const os = oSites[i];
+      const rs = rSites[i];
+      const gKey = origShapes.siteToGroupKey.get(os) || os.propName;
+      const renamed = os.propName !== rs.propName;
+      if (renamed && dynamicPropertyHazard) unsat.push({ kind: "unresolved_dynamic_receiver", orig_prop: os.propName, ren_prop: rs.propName, line: os.line });
+
+      let tm = groupTargets.get(gKey);
+      if (!tm) { tm = new Map(); groupTargets.set(gKey, tm); }
+      tm.set(rs.propName, (tm.get(rs.propName) || 0) + 1);
+
+      // Strict soundness check: ANY property access change `.x -> .y` MUST be explicitly authorized by `propRenames`
+      // via exact group key, explicit bare `os.propName`, or exact owner/prototype-matched `Owner.propName` (NEVER wildcard!)
+      if (renamed) {
+        const authByGroup = Object.prototype.hasOwnProperty.call(propRenames || {}, gKey) && String(propRenames[gKey]) === rs.propName;
+        const authByFlat = Object.prototype.hasOwnProperty.call(propRenames || {}, os.propName) && String(propRenames[os.propName]) === rs.propName;
+        let authByOwner = false;
+        if (!authByGroup && !authByFlat && os.owners && os.owners.length > 0) {
+          const allOwners = expandOwnersWithParents([
+            ...os.owners,
+            ...(groupRelatedOwners.get(gKey) || []),
+          ]);
+          const allowedOwnerPrefixes = new Set();
+          for (const ow of allOwners) {
+            allowedOwnerPrefixes.add(ow);
+            const clean = cleanOwnerLabel(ow);
+            if (clean) allowedOwnerPrefixes.add(clean);
+          }
+          const suffix = `.${os.propName}`;
+          authByOwner = Object.entries(propRenames || {}).some(([k, v]) => {
+            if (String(v) !== rs.propName || !k.endsWith(suffix)) return false;
+            const ownerPrefix = k.slice(0, -suffix.length);
+            return allowedOwnerPrefixes.has(ownerPrefix);
+          });
+        }
+        if (!authByGroup && !authByFlat && !authByOwner) {
+          totalPropChecks++;
+          unsat.push({
+            kind: 'unauthorized_prop_mutation',
+            orig_prop: os.propName,
+            ren_prop: rs.propName,
+            group: gKey,
+            owners: os.owners,
+            line: os.line,
+          });
+          continue;
+        }
+      }
+
+      for (const owner of os.owners) {
+        const pairKey = `${owner}::${rs.propName}`;
+        const prevOrig = ownerTargetToOrig.get(pairKey);
+        if (prevOrig && prevOrig !== os.propName) {
+          totalPropChecks++;
+          unsat.push({
+            kind: 'prop_collision',
+            owner,
+            orig_props: [prevOrig, os.propName],
+            colliding_name: rs.propName,
+            line: os.line,
+          });
+        } else {
+          ownerTargetToOrig.set(pairKey, os.propName);
+          if (renamed) {
+            totalPropChecks++;
+            if (PROTO_AND_RUNTIME_PROPS.has(rs.propName)) {
+              unsat.push({
+                kind: 'prop_proto_shadow',
+                owner,
+                orig_prop: os.propName,
+                attempted_name: rs.propName,
+                line: os.line,
+              });
+            } else {
+              passedPropChecks++;
+            }
+          }
+        }
+      }
+
+      // Check inbound external wire-protocol taint (`JSON.parse`, `res.json()`, `localStorage`, `event.data`)!
+      if (renamed && os.wireTainted) {
+        totalPropChecks++;
+        unsat.push({
+          kind: 'wire_protocol_prop_renamed',
+          orig_prop: os.propName,
+          ren_prop: rs.propName,
+          line: os.line,
+        });
+      }
+
+      // Check static outbound escapes (`JSON.stringify`, `Object.keys/entries/...`, `for..in`, dynamic `o[k]`) on renamed properties!
+      // Any renamed property on an escaped object breaks external serialization/reflection -> real UNSAT clause!
+      if (renamed) {
+        const escKinds = new Set();
+        let receiverName = '';
+        if (os.path?.node?.object && t.isIdentifier(os.path.node.object)) {
+          receiverName = os.path.node.object.name;
+          const b = os.path.scope?.getBinding(receiverName);
+          const esc = b ? escapedByBinding.get(b) : escapedFreeNames.get(receiverName);
+          if (esc) for (const k of esc) escKinds.add(k);
+        }
+        if (os.path?.parent && t.isObjectExpression(os.path.parent)) {
+          const objEsc = escapedObjects.get(os.path.parent);
+          if (objEsc) for (const k of objEsc) escKinds.add(k);
+          const vDecl = os.path.parentPath?.parent;
+          if (t.isVariableDeclarator(vDecl) && t.isIdentifier(vDecl.id)) {
+            receiverName = receiverName || vDecl.id.name;
+            const b = os.path.scope?.getBinding(vDecl.id.name);
+            const esc = b ? escapedByBinding.get(b) : null;
+            if (esc) for (const k of esc) escKinds.add(k);
+          }
+        }
+        for (const ow of os.owners || []) {
+          const owEsc = escapedOwners.get(ow);
+          if (owEsc) {
+            receiverName = receiverName || cleanOwnerLabel(ow);
+            for (const k of owEsc) escKinds.add(k);
+          }
+        }
+        if (escKinds.size > 0) {
+          const escapes = [...escKinds];
+          escapeWarnings.push({
+            kind: 'prop_escape_risk',
+            receiver: receiverName || gKey,
+            orig_prop: os.propName,
+            ren_prop: rs.propName,
+            escapes,
+            line: os.line,
+          });
+          totalPropChecks++;
+          unsat.push({
+            kind: 'outbound_prop_escape',
+            receiver: receiverName || gKey,
+            orig_prop: os.propName,
+            ren_prop: rs.propName,
+            escapes,
+            line: os.line,
+          });
+        }
+      }
+    }
+
+    // Check split-brain across every equivalence group
+    for (const [gKey, tm] of groupTargets.entries()) {
+      if (tm.size > 1) {
+        totalPropChecks++;
+        unsat.push({
+          kind: 'prop_split_brain',
+          group: gKey,
+          divergent_names: [...tm.keys()],
+        });
+      }
+    }
+  } else if (Object.keys(propRenames || {}).length > 0 && oSites.length !== rSites.length) {
+    totalPropChecks++;
+    unsat.push({ kind: 'prop_site_count_mismatch', orig_sites: oSites.length, ren_sites: rSites.length });
+  }
+
+  const propConformance = totalPropChecks === 0 ? 1.0 : Math.max(0, passedPropChecks / totalPropChecks);
+  return {
+    prop_conformance: Number(propConformance.toFixed(4)),
+    total_prop_checks: totalPropChecks,
+    passed_prop_checks: passedPropChecks,
+    unsat_clauses: unsat.slice(0, 30),
+    escape_warnings: escapeWarnings.slice(0, 20),
+  };
+}
+
+/**
+ * Theorem 1 + 2 + 3: Full Formal Static Equivalence Verification for a JS module!
+ */
+export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, allowedGlobalBijection = null, allowedCssMap = null, ignoreImportSources = false } = {}) {
+  let origAst;
+  let renAst;
+  try {
+    origAst = parseSafe(origCode);
+  } catch (err) {
+    return { ok: false, formally_equivalent: false, formal_score: 0, error: `orig_parse_error: ${err.message}`, unsat_clauses: [] };
+  }
+  try {
+    renAst = parseSafe(renCode);
+  } catch (err) {
+    return {
+      ok: true,
+      formally_equivalent: false,
+      formal_score: 0.0,
+      alpha_conformance: 0.0,
+      prop_conformance: 0.0,
+      ast_isomorphic: false,
+      error: `ren_parse_error: ${err.message}`,
+      unsat_clauses: [{ kind: 'syntax_error', message: String(err.message).slice(0, 120) }],
+      escape_warnings: [],
+    };
+  }
+
+  const sourceTextChanged = origCode !== renCode && protectedRenameBindings(origAst).sourceSensitive;
+  // Directed `oldProp -> Set<newProp>` map for exact prop-key string literal correspondence (NEVER cross-swap!)
+  const directedPropStrMap = new Map();
+  for (const [k, v] of Object.entries(propRenames || {})) {
+    const shortK = k.includes('.') ? k.split('.').pop() : k;
+    if (shortK && typeof v === 'string' && v) {
+      let s = directedPropStrMap.get(shortK);
+      if (!s) { s = new Set(); directedPropStrMap.set(shortK, s); }
+      s.add(v);
+    }
+  }
+
+  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources });
+  const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources });
+  const unsat = [];
+  if (sourceTextChanged) unsat.push({ kind: "observed_source_text_changed" });
+
+  // Theorem 1: AST Skeleton & Directed String/Template Literal Isomorphism
+  let astIsomorphic = (
+    gOrig.skeletonHash === gRen.skeletonHash &&
+    gOrig.edges.length === gRen.edges.length &&
+    gOrig.stringLiterals.length === gRen.stringLiterals.length
+  );
+  if (!astIsomorphic) {
+    unsat.push({
+      kind: 'ast_structure_mismatch',
+      orig_edges: gOrig.edges.length,
+      ren_edges: gRen.edges.length,
+      orig_scopes: gOrig.scopeCount,
+      ren_scopes: gRen.scopeCount,
+    });
+  } else {
+    for (let i = 0; i < gOrig.stringLiterals.length; i++) {
+      const oLit = gOrig.stringLiterals[i];
+      const rLit = gRen.stringLiterals[i];
+      if (oLit.value === rLit.value) continue;
+      let allowed = false;
+      if (oLit.kind === 'string' && oLit.context === 'prop_key') {
+        const targets = directedPropStrMap.get(oLit.value);
+        if (targets && targets.has(rLit.value)) allowed = true;
+      } else if (allowedCssMap && oLit.context === 'css') {
+        allowed = isAuthorizedCssStringRewrite(oLit.value, rLit.value, allowedCssMap);
+      }
+      if (!allowed) {
+        astIsomorphic = false;
+        if (unsat.length < 40) {
+          unsat.push({
+            kind: 'string_literal_mismatch',
+            context: oLit.context,
+            line: oLit.line,
+            orig_value: oLit.value.slice(0, 80),
+            ren_value: rLit.value.slice(0, 80),
+          });
+        }
+      }
+    }
+  }
+
+  // Import Target & Specifier Preservation
+  if (!ignoreImportSources && JSON.stringify(gOrig.importSurface) !== JSON.stringify(gRen.importSurface)) {
+    unsat.push({
+      kind: 'import_target_changed',
+      orig_imports: gOrig.importSurface,
+      ren_imports: gRen.importSurface,
+    });
+  }
+
+  // Export Surface Preservation
+  if (JSON.stringify(gOrig.exportedNames) !== JSON.stringify(gRen.exportedNames)) {
+    unsat.push({
+      kind: 'export_surface_changed',
+      orig_exports: gOrig.exportedNames,
+      ren_exports: gRen.exportedNames,
+    });
+  }
+
+  // Theorem 2A: Declarations inside direct-eval / with-tainted scopes MUST NOT be renamed!
+  for (const decl of gOrig.unsafeDecls || []) {
+    const renName = gRen.coordToName?.get(decl.coord);
+    if (renName !== undefined && renName !== decl.name && unsat.length < 40) {
+      unsat.push({
+        kind: decl.hazard_kind,
+        line: decl.line,
+        orig_name: decl.name,
+        ren_name: renName,
+        coord: decl.coord,
+      });
+    }
+  }
+
+  // Theorem 2B: Exact De Bruijn Alpha-Equivalence over EVERY identifier reference/assignment/for-in/for-of!
+  const nEdges = Math.min(gOrig.edges.length, gRen.edges.length);
+  let preservedEdges = 0;
+  for (let i = 0; i < nEdges; i++) {
+    const oe = gOrig.edges[i];
+    const re = gRen.edges[i];
+    let match = false;
+    if (oe.inUnsafeScope && oe.name !== re.name) {
+      if (unsat.length < 40) {
+        unsat.push({ kind: 'unsafe_eval_or_with_rename', line: oe.line, orig_name: oe.name, ren_name: re.name });
+      }
+    } else if (oe.edge === re.edge) {
+      match = true;
+    } else if (
+      allowedGlobalBijection &&
+      oe.edge.startsWith('free:') &&
+      re.edge.startsWith('free:') &&
+      allowedGlobalBijection[oe.name] === re.name
+    ) {
+      match = true;
+    } else {
+      const kind = oe.edge.startsWith('free:') && re.edge.startsWith('bound:')
+        ? 'free_global_captured'
+        : oe.edge.startsWith('bound:') && re.edge.startsWith('free:')
+          ? 'bound_escaped_to_free'
+          : 'alpha_binder_capture';
+      if (unsat.length < 40) {
+        unsat.push({
+          kind,
+          line: oe.line,
+          orig_name: oe.name,
+          ren_name: re.name,
+          expected_edge: oe.edge,
+          actual_edge: re.edge,
+        });
+      }
+    }
+    if (match) preservedEdges++;
+  }
+
+  const totalEdges = Math.max(gOrig.edges.length, gRen.edges.length);
+  const alphaConformance = totalEdges === 0 ? 1.0 : preservedEdges / totalEdges;
+
+  // Theorem 3: Property Bijection & Escape Analysis
+  const propRes = checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames);
+  for (const u of propRes.unsat_clauses) {
+    if (unsat.length < 50) unsat.push(u);
+  }
+
+  const hasStructOrExportErr = unsat.some((u) => (
+    u.kind === 'ast_structure_mismatch' ||
+    u.kind === 'string_literal_mismatch' ||
+    u.kind === 'export_surface_changed' ||
+    u.kind === 'import_target_changed'
+  ));
+  const formallyEquiv = astIsomorphic && unsat.length === 0;
+  const rawScore = (hasStructOrExportErr ? 0.5 : 1.0) * (0.65 * alphaConformance + 0.35 * propRes.prop_conformance);
+  const formalScore = formallyEquiv ? rawScore : Math.min(rawScore, 0.95);
+
+  return {
+    ok: true,
+    verification_scope: 'static_rename_checks',
+    assumptions: ['No unmodeled name or source reflection through external code or dynamic aliases', 'Inputs and outputs use the statically analyzed module boundary'],
+    formally_equivalent: formallyEquiv,
+    formal_score: Number(formalScore.toFixed(4)),
+    alpha_conformance: Number(alphaConformance.toFixed(4)),
+    prop_conformance: propRes.prop_conformance,
+    ast_isomorphic: astIsomorphic,
+    total_edges: totalEdges,
+    preserved_edges: preservedEdges,
+    unsat_clauses: unsat,
+    escape_warnings: propRes.escape_warnings,
+  };
+}
+
+const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const STYLE_TAG_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+
+function extractPageScriptsAndStyles(html) {
+  const scripts = [];
+  const strippedScripts = String(html || '').replace(SCRIPT_TAG_RE, (full, attrs, body) => {
+    const isExt = /\bsrc\s*=/i.test(attrs || '');
+    const typeM = (attrs || '').match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
+    const isJs = !typeM || ['text/javascript', 'application/javascript', 'module'].includes(typeM[1].toLowerCase());
+    if (!isExt && isJs && body.trim()) scripts.push(body);
+    return '';
+  });
+  const styles = [];
+  for (const m of strippedScripts.matchAll(STYLE_TAG_RE)) styles.push(m[1] || '');
+  const htmlMarkup = strippedScripts.replace(STYLE_TAG_RE, '');
+  return { scripts, styles, htmlMarkup };
+}
+
+/**
+ * W3C Selectors Level 4 CSS-Tree AST Extractor: computes exact per-rule selector specificity `(id, class/attr/pseudo, type)`
+ * (`:where(...)` = [0,0,0]; `:is()/:not()/:has(...)` = max specificity of arguments without +1 pseudo-class!),
+ * collects all selector class, ID, custom property tokens across CSS + Shadow `<style>`, AND surfaces parse errors!
+ */
+function analyzeCssAstWithCsstree(cssChunks) {
+  const ruleSpecs = []; // [{ specificity: [a,b,c], classes: [...], ids: [...] }]
+  const allClasses = new Set();
+  const allIds = new Set();
+  const allVars = new Set();
+  const parseErrors = []; // { chunk_idx, message, fatal }
+
+  const maxSpec = (s1, s2) => {
+    for (let i = 0; i < 3; i++) {
+      if (s1[i] !== s2[i]) return s1[i] > s2[i] ? s1 : s2;
+    }
+    return s1;
+  };
+  const addSpec = (s1, s2) => [s1[0] + s2[0], s1[1] + s2[1], s1[2] + s2[2]];
+
+  const collectTokens = (node, cls, ids) => {
+    csstree.walk(node, (n) => {
+      if (n.type === 'IdSelector') { ids.push(n.name); allIds.add(n.name); }
+      else if (n.type === 'ClassSelector') { cls.push(n.name); allClasses.add(n.name); }
+    });
+  };
+
+  const specOfSelectorList = (selListNode, cls, ids) => {
+    let best = [0, 0, 0];
+    if (!selListNode || !selListNode.children) return best;
+    selListNode.children.forEach((subSel) => {
+      if (subSel.type === 'Selector') {
+        best = maxSpec(best, specOfSelector(subSel, cls, ids));
+      }
+    });
+    return best;
+  };
+
+  const specOfSelector = (selNode, cls, ids) => {
+    let spec = [0, 0, 0];
+    if (!selNode || !selNode.children) return spec;
+    selNode.children.forEach((n) => {
+      if (n.type === 'IdSelector') {
+        spec[0]++; ids.push(n.name); allIds.add(n.name);
+      } else if (n.type === 'ClassSelector') {
+        spec[1]++; cls.push(n.name); allClasses.add(n.name);
+      } else if (n.type === 'AttributeSelector') {
+        spec[1]++;
+      } else if (n.type === 'TypeSelector') {
+        if (n.name !== '*' && !String(n.name || '').endsWith('|*')) spec[2]++;
+      } else if (n.type === 'PseudoElementSelector') {
+        spec[2]++;
+      } else if (n.type === 'PseudoClassSelector') {
+        const pname = String(n.name || '').toLowerCase();
+        if (pname === 'where') {
+          // W3C Selectors Level 4: :where(...) ALWAYS has 0 specificity, still collect tokens for conservation
+          if (n.children) collectTokens(n, cls, ids);
+        } else if (pname === 'is' || pname === 'not' || pname === 'has' || pname === 'matches' || pname === '-webkit-any' || pname === '-moz-any') {
+          // W3C Selectors Level 4: max specificity of argument list, NO +1 pseudo-class!
+          let best = [0, 0, 0];
+          if (n.children) {
+            n.children.forEach((arg) => {
+              if (arg.type === 'SelectorList') {
+                best = maxSpec(best, specOfSelectorList(arg, cls, ids));
+              } else if (arg.type === 'Selector') {
+                best = maxSpec(best, specOfSelector(arg, cls, ids));
+              } else {
+                collectTokens(arg, cls, ids);
+              }
+            });
+          }
+          spec = addSpec(spec, best);
+        } else {
+          // Standard pseudo-class (+1 b); if `:nth-child(An+B of S)`, also add max specificity of S
+          spec[1]++;
+          if (n.children) {
+            let best = [0, 0, 0];
+            n.children.forEach((arg) => {
+              if (arg.type === 'SelectorList') {
+                best = maxSpec(best, specOfSelectorList(arg, cls, ids));
+              } else if (arg.type === 'Nth' && arg.selector && arg.selector.type === 'SelectorList') {
+                best = maxSpec(best, specOfSelectorList(arg.selector, cls, ids));
+              }
+            });
+            spec = addSpec(spec, best);
+          }
+        }
+      }
+    });
+    return spec;
+  };
+
+  const computeSelectorSpec = (selNode) => {
+    const cls = [];
+    const ids = [];
+    const specificity = specOfSelector(selNode, cls, ids);
+    return { specificity, classes: cls, ids };
+  };
+
+  for (let cIdx = 0; cIdx < cssChunks.length; cIdx++) {
+    const rawCss = cssChunks[cIdx];
+    if (!rawCss || !rawCss.trim()) continue;
+    try {
+      const ast = csstree.parse(rawCss, {
+        parseRulePrelude: true,
+        parseValue: false,
+        onParseError(err) {
+          parseErrors.push({ chunk_idx: cIdx, message: String(err?.message || err).slice(0, 140), fatal: false });
+        },
+      });
+      csstree.walk(ast, (node) => {
+        if (node.type === 'Rule' && node.prelude && node.prelude.type === 'SelectorList' && node.prelude.children) {
+          node.prelude.children.forEach((s) => {
+            if (s.type === 'Selector') ruleSpecs.push(computeSelectorSpec(s));
+          });
+        } else if (node.type === 'Declaration' && String(node.property || '').startsWith('--')) {
+          allVars.add(node.property);
+        }
+      });
+    } catch (err) {
+      parseErrors.push({ chunk_idx: cIdx, message: String(err?.message || err).slice(0, 140), fatal: true });
+    }
+  }
+  return { ruleSpecs, allClasses, allIds, allVars, parseErrors };
+}
+
+function extractEmbeddedShadowStyles(scripts) {
+  const out = [];
+  for (const sc of scripts || []) {
+    for (const m of String(sc || '').matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+      if (m[1]) out.push(m[1]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Theorem 1 + 2 + 3 + 4 (W3C css-tree): Full-Page Static Formal Equivalence Verification!
+ */
+export function checkPageFormalEquivalence(origHtml, renHtml, manifest = {}) {
+  const origParts = extractPageScriptsAndStyles(origHtml);
+  const renParts = extractPageScriptsAndStyles(renHtml);
+  const unsat = [];
+  const escapeWarnings = [];
+
+  // Check every inline script block formally!
+  const nScripts = Math.min(origParts.scripts.length, renParts.scripts.length);
+  if (origParts.scripts.length !== renParts.scripts.length) {
+    unsat.push({ kind: 'script_count_mismatch', orig: origParts.scripts.length, ren: renParts.scripts.length });
+  }
+  const alphaScores = [];
+  const propScores = [];
+  for (let i = 0; i < nScripts; i++) {
+    const r = checkJsFormalEquivalence(origParts.scripts[i], renParts.scripts[i], {
+      propRenames: manifest.prop_renames || {},
+      allowedCssMap: manifest,
+    });
+    alphaScores.push(r.alpha_conformance ?? 0);
+    propScores.push(r.prop_conformance ?? 0);
+    for (const u of r.unsat_clauses || []) unsat.push({ script_idx: i, ...u });
+    for (const w of r.escape_warnings || []) escapeWarnings.push({ script_idx: i, ...w });
+  }
+
+  // Theorem 4 (W3C `css-tree` AST): Specificity invariance + Cross-Boundary Selector Conservation!
+  const origCssAst = analyzeCssAstWithCsstree([...origParts.styles, ...extractEmbeddedShadowStyles(origParts.scripts)]);
+  const renCssAst = analyzeCssAstWithCsstree([...renParts.styles, ...extractEmbeddedShadowStyles(renParts.scripts)]);
+
+  let cssChecks = 0;
+  let cssPassed = 0;
+
+  // 4.0: Surface CSS parse failures as real `unsat_clauses` instead of swallowing!
+  const origErrSigs = new Set((origCssAst.parseErrors || []).map((e) => `${e.chunk_idx}:${e.message}`));
+  for (const err of renCssAst.parseErrors || []) {
+    const sig = `${err.chunk_idx}:${err.message}`;
+    if (err.fatal || !origErrSigs.has(sig)) {
+      cssChecks++;
+      unsat.push({ kind: 'css_parse_error', chunk_idx: err.chunk_idx, message: err.message });
+    }
+  }
+  for (const err of origCssAst.parseErrors || []) {
+    if (err.fatal) {
+      cssChecks++;
+      unsat.push({ kind: 'css_parse_error', chunk_idx: err.chunk_idx, message: `orig: ${err.message}` });
+    }
+  }
+
+  // 4A: W3C Selector Specificity Invariance across EVERY parsed CSS rule (including `:is()/:where()/:not()/:has()`, `@media`, `@layer`!)
+  if (origCssAst.ruleSpecs.length > 0) {
+    const nRules = Math.min(origCssAst.ruleSpecs.length, renCssAst.ruleSpecs.length);
+    if (origCssAst.ruleSpecs.length !== renCssAst.ruleSpecs.length) {
+      cssChecks++;
+      unsat.push({ kind: 'css_rule_count_changed', orig_rules: origCssAst.ruleSpecs.length, ren_rules: renCssAst.ruleSpecs.length });
+    }
+    for (let ri = 0; ri < nRules; ri++) {
+      cssChecks++;
+      const sO = origCssAst.ruleSpecs[ri].specificity;
+      const sR = renCssAst.ruleSpecs[ri].specificity;
+      if (sO[0] === sR[0] && sO[1] === sR[1] && sO[2] === sR[2]) {
+        cssPassed++;
+      } else {
+        unsat.push({ kind: 'css_specificity_changed', rule_idx: ri, orig_spec: sO, ren_spec: sR });
+      }
+    }
+  }
+
+  // 4B: Class, ID, Var, & Dynamic Prefix Conservation across W3C CSS AST + HTML + JS
+  const clsMap = manifest.classes || {};
+  const pfxMap = manifest.css_prefixes || {};
+  const fullRenPage = String(renHtml || '');
+
+  for (const [oldCls, newCls] of Object.entries(clsMap)) {
+    if (!oldCls || !newCls || oldCls === newCls) continue;
+    if (origCssAst.allClasses.has(oldCls)) {
+      cssChecks++;
+      const hasNewRule = renCssAst.allClasses.has(newCls);
+      const leakedOldRule = renCssAst.allClasses.has(oldCls);
+      if (hasNewRule && !leakedOldRule) {
+        cssPassed++;
+      } else {
+        unsat.push({ kind: 'css_selector_not_conserved', old_class: oldCls, new_class: newCls, has_new_rule: hasNewRule, leaked_old_rule: leakedOldRule });
+      }
+    }
+  }
+  for (const [oldPfx, newPfx] of Object.entries(pfxMap)) {
+    if (!oldPfx || !newPfx || oldPfx === newPfx) continue;
+    cssChecks++;
+    const hasNew = [...renCssAst.allClasses].some((c) => c.startsWith(newPfx)) || fullRenPage.includes(newPfx);
+    const leakedOld = [...renCssAst.allClasses].some((c) => c.startsWith(oldPfx)) || fullRenPage.includes(`"${oldPfx}`) || fullRenPage.includes(`'${oldPfx}`);
+    if (hasNew && !leakedOld) {
+      cssPassed++;
+    } else {
+      unsat.push({ kind: 'css_prefix_not_conserved', old_prefix: oldPfx, new_prefix: newPfx, has_new: hasNew, leaked_old: leakedOld });
+    }
+  }
+
+  const alphaConf = alphaScores.length ? alphaScores.reduce((a, b) => a + b, 0) / alphaScores.length : 1.0;
+  const propConf = propScores.length ? propScores.reduce((a, b) => a + b, 0) / propScores.length : 1.0;
+  const cssConf = cssChecks === 0 ? 1.0 : cssPassed / cssChecks;
+  const rawPageScore = 0.50 * alphaConf + 0.25 * propConf + 0.25 * cssConf;
+  const formalScore = unsat.length === 0 ? rawPageScore : Math.min(rawPageScore, 0.95);
+
+  return {
+    ok: true,
+    formally_equivalent: unsat.length === 0,
+    formal_score: Number(formalScore.toFixed(4)),
+    alpha_conformance: Number(alphaConf.toFixed(4)),
+    prop_conformance: Number(propConf.toFixed(4)),
+    css_conformance: Number(cssConf.toFixed(4)),
+    css_rules_verified: origCssAst.ruleSpecs.length,
+    unsat_clauses: unsat.slice(0, 40),
+    escape_warnings: escapeWarnings.slice(0, 20),
+  };
+}
+
+/**
+ * Theorem 5: Cross-Chunk Multi-File Formal Equivalence Prover!
+ * Verifies per-chunk De Bruijn alpha-equivalence + property bijection + global cross-chunk
+ * invariants (zero top-level `s0` collisions across flat bundles, exact cross-chunk free-global
+ * resolution, AND exact ESM `import { x } from "./dep"` -> `export` link resolution!).
+ */
+export function checkMultiChunkFormalEquivalence(modules = [], { bundler = 'rollup_vite_dag' } = {}) {
+  const unsat = [];
+  const modScores = [];
+  const isFlat = bundler === 'rollup_vite_dag';
+
+  const rootDeclsByMod = new Map();
+  const globalRootOwners = new Map(); // declName -> modId
+  const exportsByPath = new Map(); // normalized path -> Set<exportedName>
+  const importsToVerify = []; // { modId, source, importedName }
+
+  for (const m of modules || []) {
+    const mid = String(m.id || m.virtualPath || '');
+    const r = checkJsFormalEquivalence(m.orig_code || '', m.ren_code || '', {
+      propRenames: m.prop_renames || {},
+      allowedGlobalBijection: m.cross_chunk_global_renames || null,
+    });
+    modScores.push(r.formal_score ?? 0);
+    for (const u of r.unsat_clauses || []) unsat.push({ module: mid, ...u });
+
+    try {
+      const renAst = parseSafe(m.ren_code || '');
+      const rootDecls = new Set();
+      const expSet = new Set();
+      for (const st of renAst.program.body || []) {
+        if ((t.isFunctionDeclaration(st) || t.isClassDeclaration(st)) && st.id?.name) rootDecls.add(st.id.name);
+        else if (t.isVariableDeclaration(st)) {
+          for (const d of st.declarations) if (t.isIdentifier(d.id)) rootDecls.add(d.id.name);
+        } else if (t.isExportNamedDeclaration(st)) {
+          for (const sp of st.specifiers || []) {
+            expSet.add(t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value);
+          }
+          if (st.declaration) {
+            if ((t.isFunctionDeclaration(st.declaration) || t.isClassDeclaration(st.declaration)) && st.declaration.id?.name) {
+              expSet.add(st.declaration.id.name);
+            } else if (t.isVariableDeclaration(st.declaration)) {
+              for (const d of st.declaration.declarations) if (t.isIdentifier(d.id)) expSet.add(d.id.name);
+            }
+          }
+        } else if (t.isExportDefaultDeclaration(st)) {
+          expSet.add('default');
+        } else if (t.isImportDeclaration(st) && st.source?.value?.startsWith('.')) {
+          for (const sp of st.specifiers || []) {
+            if (t.isImportSpecifier(sp)) {
+              importsToVerify.push({ module: mid, source: st.source.value, imported: t.isIdentifier(sp.imported) ? sp.imported.name : sp.imported.value });
+            } else if (t.isImportDefaultSpecifier(sp)) {
+              importsToVerify.push({ module: mid, source: st.source.value, imported: 'default' });
+            }
+          }
+        }
+      }
+      rootDeclsByMod.set(mid, rootDecls);
+      const vpKey = String(m.virtualPath || mid).replace(/^\.\//, '');
+      exportsByPath.set(vpKey, expSet);
+      exportsByPath.set(vpKey.split('/').pop(), expSet);
+
+      if (isFlat) {
+        for (const d of rootDecls) {
+          if (globalRootOwners.has(d)) {
+            unsat.push({
+              kind: 'cross_chunk_root_collision',
+              name: d,
+              modules: [globalRootOwners.get(d), mid],
+            });
+          } else {
+            globalRootOwners.set(d, mid);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // Verify ESM import -> export links across chunks (missing relative targets MUST FAIL!)
+  let esmChecks = 0;
+  let esmOk = 0;
+  for (const imp of importsToVerify) {
+    const base = imp.source.split('/').pop();
+    const normSrc = imp.source.replace(/^\.\//, '');
+    const targetExp = exportsByPath.get(normSrc) || exportsByPath.get(`${normSrc}.js`) || exportsByPath.get(base) || exportsByPath.get(`${base}.js`);
+    esmChecks++;
+    if (!targetExp) {
+      unsat.push({ kind: 'cross_chunk_missing_import_target', module: imp.module, source: imp.source, imported: imp.imported });
+    } else if (targetExp.has(imp.imported)) {
+      esmOk++;
+    } else {
+      unsat.push({ kind: 'cross_chunk_broken_import', module: imp.module, source: imp.source, missing_export: imp.imported });
+    }
+  }
+
+  const meanMod = modScores.length ? modScores.reduce((a, b) => a + b, 0) / modScores.length : 1.0;
+  const esmScore = esmChecks === 0 ? 1.0 : esmOk / esmChecks;
+  const flatPenalty = unsat.some((u) => u.kind === 'cross_chunk_root_collision') ? 0.25 : 0.0;
+  const score = Math.max(0, 0.80 * meanMod + 0.20 * esmScore - flatPenalty);
+
+  return {
+    ok: true,
+    formally_equivalent: unsat.length === 0,
+    formal_score: Number(score.toFixed(4)),
+    modules_checked: (modules || []).length,
+    esm_links_verified: esmOk,
+    esm_links_total: esmChecks,
+    unsat_clauses: unsat.slice(0, 40),
+  };
+}
+
+if (process.argv[1] && process.argv[1].endsWith('formal_equivalence_checker.mjs')) {
+  const raw = fs.readFileSync(0, 'utf8');
+  const req = raw.trim() ? JSON.parse(raw) : {};
+  const res = req.mode === 'page'
+    ? checkPageFormalEquivalence(req.orig_html || '', req.ren_html || '', req.manifest || {})
+    : checkJsFormalEquivalence(req.orig_code || '', req.ren_code || '', {
+        propRenames: req.prop_renames || {},
+        allowedGlobalBijection: req.allowed_global_bijection || null,
+      });
+  process.stdout.write(JSON.stringify(res));
+}

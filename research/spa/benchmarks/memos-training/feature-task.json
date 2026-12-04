@@ -1,0 +1,22 @@
+{
+  "id": "remember-search-syntax",
+  "chosen_from": "Native UI Text/Expression controls, before inspecting recovered search implementation",
+  "allowed_implementation_inputs": [
+    "recovered source project",
+    "native user interface",
+    "public browser APIs"
+  ],
+  "excluded_implementation_inputs": [
+    "authored Memos Search source",
+    "source maps",
+    "ground-truth symbol labels"
+  ],
+  "behavior": [
+    "Text is the default when no preference exists",
+    "Selecting Expression persists across full page reload and reopening search",
+    "Selecting Text subsequently persists as well",
+    "Malformed stored preferences fall back to Text"
+  ],
+  "regression_contract": "Existing sign-up, note create/edit, reload, search, calendar navigation, sign-out/in and API checks must still pass",
+  "status": "specified_pending_recovery_and_implementation"
+}

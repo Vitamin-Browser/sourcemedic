@@ -1,0 +1,1 @@
+../../service/src/rename_hazards.mjs

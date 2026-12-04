@@ -1,0 +1,17 @@
+{
+  "dataset_sha256": "c7bede950aaf5ef5a935be471feab9d01be4218902c246002974941936352b69",
+  "origins_sha256": "81fee1101c4f34038d7cd7bfc7b6231129eadf6136fe8ed06e9d41f58241b5e3",
+  "origin_counts": {
+    "existing internal code-naming/WASM training item": 96,
+    "Vitamin-generated pinned SPA transformation": 32
+  },
+  "new_canonical_browser_projects": [
+    "usememos/memos"
+  ],
+  "history_audit": ".worktrees/sourcemedic-spa/benchmarks/memos-history-audit.json",
+  "history_audit_sha256": "e6dfd137f90d31a0af4e6e75bb377068befe28249f601128b6a687a5c9b9ce04",
+  "history_scan_scope": "recorded prior browser collections, canonical repository and fork identity",
+  "rehearsal_scope": "existing non-browser naming/WASM tasks; no newly generated browser request on a reused upstream",
+  "heldout_items_used_for_training": false,
+  "compiler_variants_are_correlated": true
+}

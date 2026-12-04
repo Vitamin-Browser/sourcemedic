@@ -1,0 +1,14 @@
+{
+  "model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+  "examples_prepared": 1221,
+  "examples_failed": 0,
+  "max_tokens": 15979,
+  "mean_tokens": 1720.2014742014742,
+  "max_loss_mass_error": 1.708976924419403e-07,
+  "training_updates_performed": 0,
+  "failures": [],
+  "dataset_sha256": "886b8e87dbbbb3d7310649403dd58619b23936defd7e0ff8cc21ba87385fe95f",
+  "checker_sha256": "622689b68735fcff08198656248060d7fd140a4f96614815bcf5690d2daaa8e5",
+  "trainer_sha256": "618c8c44280bffb14702eddbb500aa57390b1f89f5372551eaae3dd10b1b5ecf",
+  "loss_helper_sha256": "eaded0b6cfe7d7b1b4ab257f99794c12fb0d30cae71036c1072c45f9fa713990"
+}

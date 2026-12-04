@@ -1,0 +1,8 @@
+{
+  "decision": "/home/werg/vitamin/runs/athelas-spa-reference-evaluation/decision.json",
+  "deleted_checkpoints": [
+    "tinker://6378eca7-920c-53af-9c51-82ed89ba5293:train:0/sampler_weights/athelas-spa-reference-pilot-sampler",
+    "tinker://6378eca7-920c-53af-9c51-82ed89ba5293:train:0/weights/athelas-spa-reference-pilot-state"
+  ],
+  "production_changed": false
+}

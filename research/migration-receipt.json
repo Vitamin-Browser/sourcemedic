@@ -1,0 +1,170 @@
+{
+  "origin": "/home/werg/vitamin",
+  "destination": "/home/werg/sourcemedic",
+  "moves": [
+    {
+      "from": "/home/werg/vitamin/.worktrees/sourcemedic-spa",
+      "to": "/home/werg/sourcemedic/research/spa"
+    },
+    {
+      "from": "/home/werg/vitamin/data_athelas_spa_pilot",
+      "to": "/home/werg/sourcemedic/research/data_athelas_spa_pilot"
+    },
+    {
+      "from": "/home/werg/vitamin/data_athelas_spa_verified",
+      "to": "/home/werg/sourcemedic/research/data_athelas_spa_verified"
+    },
+    {
+      "from": "/home/werg/vitamin/data_athelas_reference_pilot",
+      "to": "/home/werg/sourcemedic/research/data_athelas_reference_pilot"
+    },
+    {
+      "from": "/home/werg/vitamin/data_athelas_retention_repair",
+      "to": "/home/werg/sourcemedic/research/data_athelas_retention_repair"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-retention-repair.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-retention-repair.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-pilot-training.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-pilot-training.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-reference-pilot",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-reference-pilot"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-reference-distillation",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-reference-distillation"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-v10-pilot.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-v10-pilot.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-reference-evaluation",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-reference-evaluation"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-pilot-evaluation.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-pilot-evaluation.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-retention-monitor.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-retention-monitor.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/sourcemedic-supported-node-24.15.0-tests.log",
+      "to": "/home/werg/sourcemedic/research/runs/sourcemedic-supported-node-24.15.0-tests.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-retention-target-audit.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-retention-target-audit.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-retention-repair",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-retention-repair"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-base-parent-probe",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-base-parent-probe"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-reference-distillation.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-reference-distillation.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-pilot",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-pilot"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-reference-pilot.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-reference-pilot.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-v10-pilot",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-v10-pilot"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-base-parent-probe.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-base-parent-probe.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-reference-monitor.log",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-reference-monitor.log"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/sourcemedic-supported-node-24.15.0-verification.json",
+      "to": "/home/werg/sourcemedic/research/runs/sourcemedic-supported-node-24.15.0-verification.json"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-spa-pilot-evaluation",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-spa-pilot-evaluation"
+    }
+  ],
+  "research_python_files": [
+    "scripts/athelas_reference_loss.py",
+    "scripts/athelas_semantic_loss.py",
+    "scripts/build_athelas_reference_pilot.py",
+    "scripts/build_athelas_retention_repair.py",
+    "scripts/build_athelas_spa_pilot.py",
+    "scripts/build_athelas_verified_spa_data.py",
+    "scripts/check_athelas_reference_distillation.py",
+    "scripts/check_athelas_spa_training_data.py",
+    "scripts/collect_memos_legal_notices.mjs",
+    "scripts/deminify.py",
+    "scripts/eval_athelas_release.py",
+    "scripts/eval_athelas_spa_pilot.py",
+    "scripts/eval_hairy_closure_csp.py",
+    "scripts/eval_manifest.py",
+    "scripts/monitor_athelas_reference_pilot.py",
+    "scripts/probe_athelas_base_parent.py",
+    "scripts/replay_athelas_spa_guards.mjs",
+    "scripts/run_athelas_spa_v10_probe.py",
+    "scripts/sliverback_model_server.py",
+    "scripts/train_athelas_optimizer_pilot.py",
+    "scripts/train_athelas_reference_pilot.py",
+    "scripts/train_rl_grpo_manifest.py",
+    "scripts/train_sft.py",
+    "src/csp_refinement_harness.py",
+    "src/dataset_assets.py",
+    "src/guided_inference.py",
+    "src/manifest_prompt.py",
+    "src/model_release.py",
+    "src/node_rpc_pool.py",
+    "src/sliverback_daemon_client.py",
+    "src/verifier.py",
+    "src/z3_maxsmt_solver.py"
+  ],
+  "core_files": {
+    "deobfuscator_unbundler.mjs": "d593990110b8922182b0cf1f86fbdd7bfc84cfc12b4b521649d398f963261f91",
+    "rename_hazards.mjs": "af57ec6cfd18f18a952b2d4be95f917a41c57138f5c63190553e77606c945613",
+    "manifest_prompt.py": "9f097cade4b76d3a8244fd17f936e593cfb596317d4fc2471d5b5c37ff0551ee",
+    "utf8_codec.mjs": "199a5ddf03bc690b886d19d017c023bb749698240a3c4c469244dd4ece352197",
+    "node_rpc_pool.py": "85d6492d4f32879be376cc2f7869b2b25dfc6714925e872e8272ed161add0fe4",
+    "isolated_execution_worker.mjs": "89bf9f30d5e5e795238a69f317c878dd7d87e287e0e867641f6af49e0a8f9191",
+    "wasm_decompiler.mjs": "837c2c0b7607aea0129976fd4c1561cf0522fbbd172588b620c5eb99bcf71522",
+    "obfuscated_segmenter.mjs": "efbc13ca00b858c3e3775c6849d544cd6a73272a289d3740ca74847c807c794d",
+    "runtime_parity_verifier.mjs": "2c9e6369f83b4f6382354cb434e0a10cdc917ba904b3b976877773f90d116e7a",
+    "csp_refinement_harness.py": "f7ab19d0c684d7ffef38c5353657aa6045c3ad9b4c6ead3aca3b145d0def2cfa",
+    "isolated_execution.mjs": "be9caaea55750fb0999300ec38e81d92879d8e2c63b9df437bcdc4fca2826b7a",
+    "cross_module_prop_aggregator.mjs": "6f8fa063465bdf97c30303e262a76d47278d0afe6bd9f6ca7999fa8440f1c584",
+    "closure_shape_analyzer.mjs": "5a0a6540de4ea1ec35e3378b796cd9702adfd22214fdffd03ce5d1fa531b9707",
+    "sticky_ast_matcher.mjs": "69078279c7c5e30350d4ebd5abd956da1e45c4440d233339ff89e8bc551c2813",
+    "formal_equivalence_checker.mjs": "6bd580729d5bfd5603b4663d180d87f5fce7c9003c75f3d042574df0a3d91972",
+    "ast_rpc_daemon.mjs": "427b935a5688765a05768e0d556ec62271440dac451900eeb1094210f4591162",
+    "z3_maxsmt_solver.py": "29650f18e8d5f860516230dd9038aa6e0e13d5d0072c947cd864bbf688e02486",
+    "deterministic_prenamer.mjs": "9baff57ffcc79112eb6fe16054162e91e351e71a466e4eaca59d4f61966205a5",
+    "incremental_correspondence.mjs": "0da4e2bb6eb664362a47922629ec6e9aee92dbfaf2dc54461e1d6d11f0ad8035",
+    "model_release.py": "d8cc631bc3c263594961ab6acab6936798710dc11cb884812eae22de4dc0c028",
+    "ast_rename_engine.mjs": "114a0052aea0abac86ec4e981c391c2beae15d588c8045438f1942dcff617e94",
+    "guided_inference.py": "4cddb8b42fe51de072feff7d678dbd6ee12b19b94468cc5aafea232285e99c38",
+    "rebundle_verifier.mjs": "ff83e960999c02fe83e0f622223eb0dea0984349ffbe7164189d35de6961baf0",
+    "ui_context_pack.mjs": "3bb9c974c3dc9355518112327cdd0808c4d6bfe4f9cac5c1dda421502d711024",
+    "reflection_rewriter.mjs": "1e14659fb108eeba5cb357b9b88aa03ba9eb6414f53a8aa5ff74a02b19bcc6cb"
+  },
+  "superseded_checkpoints_copied": false,
+  "secrets_copied": false,
+  "active_artifacts_moved_not_backed_up": true
+}

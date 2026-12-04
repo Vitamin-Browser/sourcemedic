@@ -55,3 +55,5 @@ For help or bugs, open a [GitHub issue](https://github.com/Vitamin-Browser/sourc
 Report vulnerabilities through the [security policy](https://github.com/Vitamin-Browser/sourcemedic/security/policy).
 
 The software in this repository is available under the [MIT License](https://github.com/Vitamin-Browser/sourcemedic/blob/main/LICENSE).
+
+The [experimental recovery and training workspace](research/README.md) contains the SPA lab, dataset builders, model experiments, and local benchmark adapter. It is separate from the published client and supported service.

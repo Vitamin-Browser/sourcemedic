@@ -1,0 +1,37 @@
+{
+  "method": "fixed final binding/property assignments replayed through updated static guard; no model resampling or new CSP search",
+  "guardSha256": "5a0a6540de4ea1ec35e3378b796cd9702adfd22214fdffd03ce5d1fa531b9707",
+  "models": {
+    "v11": {
+      "cases": 52,
+      "staticPassed": 52,
+      "beforeRuntimeFailures": 2,
+      "runtimePassed": 45,
+      "runtimeExcluded": 7,
+      "runtimeFailed": 0,
+      "removedPropertyRenames": 12,
+      "addedCanonicalAuthorizations": 0
+    },
+    "v13": {
+      "cases": 52,
+      "staticPassed": 52,
+      "beforeRuntimeFailures": 2,
+      "runtimePassed": 45,
+      "runtimeExcluded": 7,
+      "runtimeFailed": 0,
+      "removedPropertyRenames": 12,
+      "addedCanonicalAuthorizations": 1
+    },
+    "spa-pilot": {
+      "cases": 52,
+      "staticPassed": 52,
+      "beforeRuntimeFailures": 2,
+      "runtimePassed": 45,
+      "runtimeExcluded": 7,
+      "runtimeFailed": 0,
+      "removedPropertyRenames": 12,
+      "addedCanonicalAuthorizations": 1
+    }
+  },
+  "productionCheckpointChanged": false
+}

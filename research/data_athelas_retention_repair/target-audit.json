@@ -1,0 +1,962 @@
+[
+  {
+    "id": "v13_anonymous_v10wasm_physics_bezier_8_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_image_sepia_17_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_train_a4670d93d005_props_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_poly_realestate_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_es5_gaming_8_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10cc_poly_kanban_10_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 12,
+    "after_property_targets": 12
+  },
+  {
+    "id": "v13_train_70e972ba337b_props_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_physics_pendulum_1_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_obf_media_1_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_mf_train_153_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_a3c49eee9d83_bindings_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_crypto_djb2_3_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_async_realestate_0_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_a5586b969aff_props_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_physics_aabb_7_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_poly_commerce_9_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_mf_train_129_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10cc_real_906253427_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_async_insurance_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_image_luma_14_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_audio_dsp_compress_3_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_es5_finance_8_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_a17db9313a36_props_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_poly_crm_8_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_algo_modexp_17_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_image_luma_11_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_crypto_adler_9_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_obf_kanban_1_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_obf_hospital_1_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_4f48fd504e0a_props_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10cc_real_522179395_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_obf_kanban_3_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_crypto_djb2_13_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_train_09762407892d_bindings_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_mf_train_208_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_es5_retail_6_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_70132f14e1f4_bindings_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_algo_codec_16_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_image_sepia_12_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_algo_gcd_13_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_algo_layout_15_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_train_45bc8c767af9_bindings_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_poly_cloud_9_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_es5_education_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_image_gamma_14_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_wire_calendar_3_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v11_oss_es5_44_semantic_2",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_async_retail_4_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_algo_codec_16_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_audio_dsp_delay_5_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_wire_publishing_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v13_train_e97f782cc30b_props_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_devirt_gaming_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v13_train_d95a880f336b_bindings_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_devirt_finance_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v13_train_882402a96bd6_bindings_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10cc_real_190770381_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 10,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_audio_dsp_adsr_4_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_poly_gaming_6_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_4583de043a71_props_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_async_calendar_0_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_mf_train_128_semantic_2",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_obf_cloud_3_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_devirt_gaming_3_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v13_train_cce6c0688515_props_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_train_5b02471ede0b_bindings_es5_terser_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_audio_dsp_compress_8_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_crypto_djb2_13_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_devirt_warehouse_6_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v11_wire_warehouse_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v11_es5_warehouse_7_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v10wasm_physics_orbit_8_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_wire_media_0_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v11_devirt_crm_7_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v11_async_realestate_5_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_mf_train_143_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_devirt_gaming_9_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 6,
+    "after_property_targets": 6
+  },
+  {
+    "id": "v13_anonymous_v10wasm_algo_gcd_12_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_crypto_sdbm_13_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_crypto_jenk_6_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_algo_scoring_7_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_physics_aabb_5_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v11_mf_train_201_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_obf_realestate_3_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v13_anonymous_v10wasm_image_sepia_12_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_anonymous_v10wasm_algo_codec_0_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_physics_steer_1_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10wasm_physics_pendulum_17_lift",
+    "stratum": "original_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v10cc_real_689579327_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_poly_transit_2_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_wire_realestate_5_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v10cc_real_600139711_semantic_1",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_wire_hospital_1_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 8,
+    "after_property_targets": 8
+  },
+  {
+    "id": "v13_anonymous_v10wasm_audio_dsp_delay_5_lift",
+    "stratum": "anonymous_wasm",
+    "wasm": {
+      "ok": true,
+      "passed": 22,
+      "total": 22,
+      "parity_rate": 1,
+      "state_observations": 0,
+      "mismatches": []
+    }
+  },
+  {
+    "id": "v13_train_360e4d27c287_props_esbuild_semantic_0_pin_contract_guard_aligned",
+    "stratum": "pins",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  },
+  {
+    "id": "v11_async_media_0_semantic_0",
+    "stratum": "closure_rehearsal",
+    "static": true,
+    "runtime": "passed",
+    "removed_binding_targets": 0,
+    "before_property_targets": 0,
+    "after_property_targets": 0
+  }
+]

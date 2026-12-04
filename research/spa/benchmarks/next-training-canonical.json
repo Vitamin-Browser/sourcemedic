@@ -1,0 +1,22 @@
+{
+  "checked_at": "2026-12-04 19:49:03 UTC",
+  "repositories": [
+    {
+      "repo": "actualbudget/actual",
+      "id": 486815039,
+      "node_id": "R_kgDOHQQ1Pw",
+      "fork": false,
+      "html_url": "https://github.com/actualbudget/actual",
+      "created_at": "2022-04-29T02:41:34Z"
+    },
+    {
+      "repo": "jitsi/jitsi-meet",
+      "id": 15225670,
+      "node_id": "MDEwOlJlcG9zaXRvcnkxNTIyNTY3MA==",
+      "fork": false,
+      "html_url": "https://github.com/jitsi/jitsi-meet",
+      "created_at": "2013-12-16T12:51:09Z"
+    }
+  ],
+  "stage": "canonical lineage checks before any new generated browser assignment"
+}

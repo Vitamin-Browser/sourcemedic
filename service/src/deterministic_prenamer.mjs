@@ -204,9 +204,10 @@ export function deterministicPreName(normalizedCode, { filename = '' } = {}) {
         }
 
         // 3. React / Router / Redux zero-ambiguity hooks (works for BOTH `useNavigate()` and `r.useNavigate()`!)
-        const hookName = t.isIdentifier(init.callee)
-          ? init.callee.name
-          : (t.isMemberExpression(init.callee) && t.isIdentifier(init.callee.property) ? init.callee.property.name : '');
+        const hookCallee = t.isSequenceExpression(init.callee) ? init.callee.expressions.at(-1) : init.callee;
+        const hookName = t.isIdentifier(hookCallee)
+          ? hookCallee.name
+          : (t.isMemberExpression(hookCallee) && t.isIdentifier(hookCallee.property) ? hookCallee.property.name : '');
         if (hookName === 'useNavigate') { claim(sid, id.name, 'navigate'); return; }
         if (hookName === 'useDispatch') { claim(sid, id.name, 'dispatch'); return; }
         if (hookName === 'useRouter') { claim(sid, id.name, 'router'); return; }
@@ -219,9 +220,10 @@ export function deterministicPreName(normalizedCode, { filename = '' } = {}) {
       // 4. `const [a, b] = useState(...)` -> record getter/setter pair for deterministic setter derivation!
       if (t.isArrayPattern(id) && id.elements.length === 2 && t.isIdentifier(id.elements[0]) && t.isIdentifier(id.elements[1])) {
         if (t.isCallExpression(init)) {
-          const calleeName = t.isIdentifier(init.callee)
-            ? init.callee.name
-            : (t.isMemberExpression(init.callee) && t.isIdentifier(init.callee.property) ? init.callee.property.name : '');
+          const callee = t.isSequenceExpression(init.callee) ? init.callee.expressions.at(-1) : init.callee;
+          const calleeName = t.isIdentifier(callee)
+            ? callee.name
+            : (t.isMemberExpression(callee) && t.isIdentifier(callee.property) ? callee.property.name : '');
           if (calleeName === 'useState') {
             const stName = id.elements[0].name;
             const setName = id.elements[1].name;

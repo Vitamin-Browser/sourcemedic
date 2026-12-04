@@ -1,0 +1,1 @@
+../../service/src/ast_rpc_daemon.mjs

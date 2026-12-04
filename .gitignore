@@ -3,3 +3,14 @@ node_modules/
 __pycache__/
 *.tgz
 .env
+.local/
+research/runs/
+research/data_v*/
+research/data_*/*.jsonl
+research/spa/runs/
+research/spa/benchmarks/build-toolchain/
+research/spa/benchmarks/training-sources/
+research/spa/benchmarks/vendor/
+research/spa/benchmarks/**/capture/
+research/spa/benchmarks/**/evaluator-only/
+research/spa/benchmarks/browser/

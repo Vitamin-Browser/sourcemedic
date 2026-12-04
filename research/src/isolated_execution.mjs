@@ -1,0 +1,1 @@
+../../service/src/isolated_execution.mjs

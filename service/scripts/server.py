@@ -560,7 +560,8 @@ class ModelServerRuntime:
                 raise ValueError("A custom Tinker model requires an explicit --athelas-checkpoint")
             self.checkpoints["athelas-26b"] = resolve_athelas_checkpoint(
                 self.checkpoints["athelas-26b"], backend=self.client_backend,
-                release_manifest=self.release_manifest_path or None)
+                release_manifest=self.release_manifest_path or None,
+                allow_base_model=bool(getattr(args, 'allow_base_model', False)))
         self._clients: dict[str, Any] = {}
         self._client_lock = threading.Lock()
         self._stats_lock = threading.Lock()
@@ -1293,6 +1294,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--subagent-checkpoint", default="", help="Tinker checkpoint URI for smeagol-subagent")
     ap.add_argument("--athelas-only", action="store_true", help="Serve SourceMedic independently without loading Smeagol")
     ap.add_argument("--athelas-checkpoint", default="", help="Tinker checkpoint URI for athelas-26b")
+    ap.add_argument("--allow-base-model", action="store_true", help="Explicitly use the unadapted Tinker base when no Athelas checkpoint is supplied")
     ap.add_argument("--base-url", default="", help="Upstream base URL for openai_compat/vllm/sglang/llamacpp")
     ap.add_argument("--api-key", default="", help="Optional API key for upstream HTTP backends")
     ap.add_argument(

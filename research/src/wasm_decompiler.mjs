@@ -1,0 +1,1 @@
+../../service/src/wasm_decompiler.mjs

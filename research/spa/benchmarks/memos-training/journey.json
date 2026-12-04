@@ -1,0 +1,297 @@
+{
+  "startPath": "/auth/signup",
+  "steps": [
+    {
+      "action": "wait_selector",
+      "selector": "input[autocomplete=\"username\"]"
+    },
+    {
+      "action": "snapshot",
+      "name": "signup",
+      "expression": "({username:!!document.querySelector(\"input[autocomplete=username]\"),password:!!document.querySelector(\"input[type=password]\")})",
+      "expected": {
+        "username": true,
+        "password": true
+      }
+    },
+    {
+      "action": "fill",
+      "selector": "input[autocomplete=\"username\"]",
+      "value": "recoveryuser"
+    },
+    {
+      "action": "fill",
+      "selector": "input[type=\"password\"]",
+      "value": "recovery-suite-Password-1"
+    },
+    {
+      "action": "click",
+      "selector": "button[type=\"submit\"]"
+    },
+    {
+      "action": "wait_selector",
+      "selector": ".memo-editor-root[contenteditable=\"true\"]"
+    },
+    {
+      "action": "dismiss_dialog"
+    },
+    {
+      "action": "snapshot",
+      "name": "signed-in",
+      "expression": "({editor:!!document.querySelector(\".memo-editor-root[contenteditable=true]\"),account:!!document.querySelector(\"aside footer button[aria-label^=Account]\")})",
+      "expected": {
+        "editor": true,
+        "account": true
+      }
+    },
+    {
+      "action": "fill",
+      "selector": ".memo-editor-root[contenteditable=\"true\"]",
+      "value": "Recovered project first note #recovery"
+    },
+    {
+      "action": "click",
+      "role": "button",
+      "name": "Save"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "[...document.querySelectorAll('article')].some(a=>a.textContent.includes(\"Recovered project first note #recovery\"))"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "document.querySelector('.memo-editor-root[contenteditable=\"true\"]').textContent.trim()===''"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "Object.keys(localStorage).filter(k=>k.startsWith('recoveryuser-')).every(k=>{try{const v=JSON.parse(localStorage.getItem(k));return v?.kind!=='memos.editor-cache'||!v.content?.trim()}catch{return true}})"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('memos-offline');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});try{return await new Promise((resolve,reject)=>{const r=db.transaction('outbox').objectStore('outbox').getAll();r.onsuccess=()=>resolve(r.result.length===0);r.onerror=()=>reject(r.error)})}finally{db.close()}}"
+    },
+    {
+      "action": "snapshot",
+      "name": "created-note",
+      "expression": "(async()=>{const token=localStorage.getItem('memos_access_token');const response=await fetch('/api/memos?pageSize=200',{headers:token?{authorization:'Bearer '+token}:{}});if(!response.ok)throw Error('Memo API status '+response.status);const data=await response.json();return (data.memos||[]).map(m=>({content:m.content})).sort((a,b)=>a.content.localeCompare(b.content))})()",
+      "expected": [
+        {
+          "content": "Recovered project first note #recovery\n"
+        }
+      ]
+    },
+    {
+      "action": "reload"
+    },
+    {
+      "action": "wait_selector",
+      "selector": ".memo-editor-root[contenteditable=\"true\"]"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "[...document.querySelectorAll('article')].some(a=>a.textContent.includes(\"Recovered project first note #recovery\"))"
+    },
+    {
+      "action": "snapshot",
+      "name": "persisted-after-reload",
+      "expression": "(async()=>{const token=localStorage.getItem('memos_access_token');const response=await fetch('/api/memos?pageSize=200',{headers:token?{authorization:'Bearer '+token}:{}});if(!response.ok)throw Error('Memo API status '+response.status);const data=await response.json();return (data.memos||[]).map(m=>({content:m.content})).sort((a,b)=>a.content.localeCompare(b.content))})()",
+      "expected": [
+        {
+          "content": "Recovered project first note #recovery\n"
+        }
+      ]
+    },
+    {
+      "action": "wait_selector",
+      "selector": "article button[aria-label=\"More\"]"
+    },
+    {
+      "action": "click",
+      "selector": "article button[aria-label=\"More\"]"
+    },
+    {
+      "action": "click",
+      "role": "menuitem",
+      "name": "Edit"
+    },
+    {
+      "action": "wait_selector",
+      "selector": "article .memo-editor-root[contenteditable=\"true\"]"
+    },
+    {
+      "action": "fill",
+      "selector": "article .memo-editor-root[contenteditable=\"true\"]",
+      "value": "Recovered project edited note #recovery"
+    },
+    {
+      "action": "click",
+      "selector": "article button:has-text(\"Update\")"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "![...document.querySelectorAll('article .memo-editor-root[contenteditable=\"true\"]')].length"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('memos-offline');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});try{return await new Promise((resolve,reject)=>{const r=db.transaction('outbox').objectStore('outbox').getAll();r.onsuccess=()=>resolve(r.result.length===0);r.onerror=()=>reject(r.error)})}finally{db.close()}}"
+    },
+    {
+      "action": "snapshot",
+      "name": "edited-note",
+      "expression": "(async()=>{const token=localStorage.getItem('memos_access_token');const response=await fetch('/api/memos?pageSize=200',{headers:token?{authorization:'Bearer '+token}:{}});if(!response.ok)throw Error('Memo API status '+response.status);const data=await response.json();return (data.memos||[]).map(m=>({content:m.content})).sort((a,b)=>a.content.localeCompare(b.content))})()",
+      "expected": [
+        {
+          "content": "Recovered project edited note #recovery\n"
+        }
+      ]
+    },
+    {
+      "action": "click",
+      "selector": "aside a:has-text(\"Search\"),aside button:has-text(\"Search\")"
+    },
+    {
+      "action": "wait_selector",
+      "selector": "[role=\"dialog\"] input"
+    },
+    {
+      "action": "snapshot",
+      "name": "search-open",
+      "expression": "!!document.querySelector(\"[role=dialog] input\")",
+      "expected": true
+    },
+    {
+      "action": "inspect",
+      "name": "search-controls",
+      "expression": "({fields:[...document.querySelectorAll(\"[role=dialog] input\")].map(e=>({type:e.type,placeholder:e.placeholder,label:e.getAttribute(\"aria-label\")})),text:document.querySelector(\"[role=dialog]\")?.innerText,buttons:[...document.querySelectorAll(\"[role=dialog] button\")].map(e=>({label:e.getAttribute(\"aria-label\")||e.textContent,role:e.getAttribute(\"role\"),selected:e.getAttribute(\"aria-selected\"),pressed:e.getAttribute(\"aria-pressed\")}))})"
+    },
+    {
+      "action": "fill",
+      "selector": "[role=\"dialog\"] input",
+      "value": "no-matches-20261204"
+    },
+    {
+      "action": "press",
+      "key": "Enter"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "location.search.includes('no-matches-20261204')"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "document.querySelectorAll('article').length===0"
+    },
+    {
+      "action": "snapshot",
+      "name": "search-no-match",
+      "expression": "document.querySelectorAll('article').length",
+      "expected": 0
+    },
+    {
+      "action": "click",
+      "selector": "aside a:has-text(\"Search\"),aside button:has-text(\"Search\")"
+    },
+    {
+      "action": "wait_selector",
+      "selector": "[role=\"dialog\"] input"
+    },
+    {
+      "action": "fill",
+      "selector": "[role=\"dialog\"] input",
+      "value": "edited"
+    },
+    {
+      "action": "press",
+      "key": "Enter"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "location.search.includes('edited')"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "[...document.querySelectorAll('article')].some(a=>a.textContent.includes(\"Recovered project edited note #recovery\"))"
+    },
+    {
+      "action": "snapshot",
+      "name": "search-result",
+      "expression": "[...document.querySelectorAll('article')].some(a=>a.textContent.includes(\"Recovered project edited note #recovery\"))",
+      "expected": true
+    },
+    {
+      "action": "click",
+      "selector": "aside a:has-text(\"Calendar\"),aside button:has-text(\"Calendar\")"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "location.pathname.startsWith('/calendar')"
+    },
+    {
+      "action": "snapshot",
+      "name": "calendar-navigation",
+      "expression": "location.pathname.startsWith('/calendar')",
+      "expected": true
+    },
+    {
+      "action": "goto",
+      "path": "/"
+    },
+    {
+      "action": "wait_selector",
+      "selector": "aside footer button[aria-label^=\"Account\"]"
+    },
+    {
+      "action": "click",
+      "selector": "aside footer button[aria-label^=\"Account\"]"
+    },
+    {
+      "action": "click",
+      "selector": "[role=\"menuitem\"]:has-text(\"Sign out\"),button:has-text(\"Sign out\")"
+    },
+    {
+      "action": "wait_selector",
+      "selector": "input[autocomplete=\"username\"]"
+    },
+    {
+      "action": "snapshot",
+      "name": "signed-out",
+      "expression": "({username:!!document.querySelector(\"input[autocomplete=username]\"),editor:!!document.querySelector(\".memo-editor-root[contenteditable=true]\")})",
+      "expected": {
+        "username": true,
+        "editor": false
+      }
+    },
+    {
+      "action": "fill",
+      "selector": "input[autocomplete=\"username\"]",
+      "value": "recoveryuser"
+    },
+    {
+      "action": "fill",
+      "selector": "input[type=\"password\"]",
+      "value": "recovery-suite-Password-1"
+    },
+    {
+      "action": "click",
+      "selector": "button[type=\"submit\"]"
+    },
+    {
+      "action": "wait_selector",
+      "selector": ".memo-editor-root[contenteditable=\"true\"]"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "[...document.querySelectorAll('article')].some(a=>a.textContent.includes(\"Recovered project edited note #recovery\"))"
+    },
+    {
+      "action": "snapshot",
+      "name": "persisted-after-new-session",
+      "expression": "(async()=>{const token=localStorage.getItem('memos_access_token');const response=await fetch('/api/memos?pageSize=200',{headers:token?{authorization:'Bearer '+token}:{}});if(!response.ok)throw Error('Memo API status '+response.status);const data=await response.json();return (data.memos||[]).map(m=>({content:m.content})).sort((a,b)=>a.content.localeCompare(b.content))})()",
+      "expected": [
+        {
+          "content": "Recovered project edited note #recovery\n"
+        }
+      ]
+    }
+  ]
+}

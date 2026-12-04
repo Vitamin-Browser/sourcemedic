@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "release_id": "vitamin-2026.12.03-rc1",
+  "updated_at": "2026-12-03T12:42:00+01:00",
+  "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+  "renderer": "tml_v0",
+  "prompt_version": "sliverback_v3.2_window_companion",
+  "checkpoints": {
+    "smeagol-26b": "tinker://56cab65c-9c42-5fee-ab47-dd81a5e9840f:train:0/sampler_weights/smeagol-26b-rl-v3-sampler",
+    "smeagol-subagent": "tinker://56cab65c-9c42-5fee-ab47-dd81a5e9840f:train:0/sampler_weights/smeagol-26b-rl-v3-sampler",
+    "athelas-26b": "tinker://829ae968-2e70-5905-8688-d1b596e3ee2e:train:0/sampler_weights/athelas-26b-v11-sampler"
+  },
+  "candidates": {
+    "smeagol-26b-v4": "tinker://51bb74a0-302a-5f24-a21e-fbfc9055e7ed:train:0/sampler_weights/smeagol-26b-rl-v4-sampler",
+    "smeagol-26b-v6": "tinker://9824c2b5-2734-5e4b-8d12-781aa4869c1b:train:0/sampler_weights/smeagol-26b-rl-v6-sampler",
+    "smeagol-26b-v6-sft": "tinker://82d5dcb0-c0cf-506a-93e2-aca3e386b093:train:0/sampler_weights/smeagol-26b-sft-v6-sampler"
+  },
+  "inference_budget": {
+    "effort": 0.0,
+    "workspace_effort": 0.0,
+    "max_tokens": 2048,
+    "workspace_max_tokens": 2048,
+    "best_of_n": 1
+  },
+  "browser_targets": {
+    "maintained": "vitamin-wolf",
+    "secondary": "vitamin-chromagnon"
+  },
+  "datasets_sha256": {
+    "data_smeagol_v3/train_smeagol_v6_sft_bridge.jsonl": "6ad59411d9c1c4d11cd1ae91eb868977e42685875f22acf17bb3d000d2cb8ad7",
+    "data_smeagol_v3/train_window_companion_sft.jsonl": "47ebe2d288d8349dafcc7d0bfc77357a4e0920082b585c85044075bd8c33de88",
+    "data_smeagol_v3/eval_window_companion_heldout.jsonl": "26929a3825333126c83f2370f00f4fea01c1dd5570e6632db27f3bc047fc7632",
+    "data_smeagol_v3/molmoweb2_grounding_sft.jsonl": "1566128c255f2bb931646998c71e88acedc4a14e789d119cfd4dfbd7156e2133",
+    "data_smeagol_v3/molmoweb2_vqa_sft.jsonl": "054d4f5b0323d0360b816549ab5a1e94539e76a6aa11292b77d515583179c5ed",
+    "data_smeagol_v3/molmoweb2_safety_sft.jsonl": "8a3dcff4b046b6f6f62177738c49d4ae70e81e1f2f8a7bdfbdb12f35116320ff",
+    "data_smeagol_v3/train_smeagol_v7_sft.jsonl": "8b2ea2fb31ae843e8441d3898b47f35504053144e61ad1241d23cc89db6199ac"
+  },
+  "scorecards": {
+    "smeagol_v3_showdown": "runs/eval-showdown-v3-35/summary_v3.json",
+    "smeagol_v4_showdown": "runs/eval-showdown-v4-35/summary_v3.json",
+    "smeagol_v6_live": "runs/eval-smeagol-v6-live/summary_v3.json",
+    "smeagol_v6_bon3": "runs/eval-smeagol-v6-bon3/summary_v3.json",
+    "window_companion_v6": "runs/eval-window-companion-v6.json"
+  },
+  "promotion_note": "Approved production default remains smeagol-26b-rl-v3-sampler until paired common-episode comparison confirms a strict net improvement without regressions."
+}

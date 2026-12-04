@@ -1,0 +1,18 @@
+{
+  "node": "v24.15.0",
+  "python": "/tmp/sourcemedic-readiness-venv/bin/python3",
+  "command": "npm run test:sourcemedic",
+  "exit_code": 0,
+  "log": "runs/sourcemedic-supported-node-24.15.0-tests.log",
+  "log_sha256": "ed115bdf111fc343bdff10fd61d759ce2e1dea6282b919d93e4c1fa2698c4a3f",
+  "source_sha256": {
+    "src/closure_shape_analyzer.mjs": "5a0a6540de4ea1ec35e3378b796cd9702adfd22214fdffd03ce5d1fa531b9707",
+    "src/ast_rename_engine.mjs": "114a0052aea0abac86ec4e981c391c2beae15d588c8045438f1942dcff617e94",
+    "src/deterministic_prenamer.mjs": "9baff57ffcc79112eb6fe16054162e91e351e71a466e4eaca59d4f61966205a5",
+    "src/reflection_rewriter.mjs": "1e14659fb108eeba5cb357b9b88aa03ba9eb6414f53a8aa5ff74a02b19bcc6cb",
+    "src/runtime_parity_verifier.mjs": "2c9e6369f83b4f6382354cb434e0a10cdc917ba904b3b976877773f90d116e7a",
+    "package.json": "e94e89451a5cacf68ba72118af5aed315f70cca7a40416ea9424f059540df1f5"
+  },
+  "scope": "SourceMedic local engineering checks; not a model-quality or deployment promotion",
+  "production_changed": false
+}

@@ -1,0 +1,100 @@
+{
+  "httpFixtures": [
+    {
+      "path": "/api/preferences",
+      "method": "GET",
+      "json": {
+        "theme": "light"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "action": "wait_selector",
+      "selector": ".excalidraw"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "Boolean(window.__spaFixture)"
+    },
+    {
+      "action": "snapshot",
+      "name": "initial",
+      "expression": "window.__spaFixture.state()",
+      "expected": {
+        "elements": [],
+        "theme": "light",
+        "tool": "selection"
+      }
+    },
+    {
+      "action": "evaluate",
+      "expression": "window.__spaFixture.setTool(\"rectangle\")"
+    },
+    {
+      "action": "drag",
+      "from": [
+        300,
+        300
+      ],
+      "to": [
+        500,
+        430
+      ]
+    },
+    {
+      "action": "wait_expression",
+      "expression": "window.__spaFixture.state().elements.length===1"
+    },
+    {
+      "action": "snapshot",
+      "name": "rectangle",
+      "expression": "window.__spaFixture.state()"
+    },
+    {
+      "action": "press",
+      "key": "Control+z"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "window.__spaFixture.state().elements.length===0"
+    },
+    {
+      "action": "snapshot",
+      "name": "undo",
+      "expression": "window.__spaFixture.state()"
+    },
+    {
+      "action": "press",
+      "key": "Control+Shift+z"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "window.__spaFixture.state().elements.length===1"
+    },
+    {
+      "action": "snapshot",
+      "name": "redo",
+      "expression": "window.__spaFixture.state()"
+    },
+    {
+      "action": "click",
+      "selector": "#preferences"
+    },
+    {
+      "action": "wait_expression",
+      "expression": "document.getElementById(\"settings\").textContent===\"Preferences: light\""
+    },
+    {
+      "action": "snapshot",
+      "name": "lazy-preferences",
+      "expression": "document.getElementById(\"settings\").textContent",
+      "expected": "Preferences: light"
+    },
+    {
+      "action": "snapshot",
+      "name": "saved-scene",
+      "expression": "({type:window.__spaFixture.serialize().type,elements:window.__spaFixture.state().elements})"
+    }
+  ]
+}

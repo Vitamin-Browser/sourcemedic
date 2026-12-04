@@ -1,0 +1,1 @@
+../../service/src/closure_shape_analyzer.mjs

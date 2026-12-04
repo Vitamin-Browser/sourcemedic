@@ -1,0 +1,1 @@
+../../service/src/model_release.py

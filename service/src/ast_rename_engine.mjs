@@ -1464,6 +1464,10 @@ export function applyJsManifest(normalizedCode, bindingsMap = {}, {
         }
         stats.props_applied++;
         stats.applied_prop_map[groupKey] = nextName;
+        // An unresolved site can be rewritten by unanimous owner-group agreement.
+        // Keep its own authorization in the returned manifest so it round-trips.
+        const siteGroupKey = shapeRes.siteToGroupKey.get(site) || site.propName;
+        if (siteGroupKey !== groupKey) stats.applied_prop_map[siteGroupKey] = nextName;
       } catch {}
     };
 

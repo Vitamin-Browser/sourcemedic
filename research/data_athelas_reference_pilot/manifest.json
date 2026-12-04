@@ -1,0 +1,33 @@
+{
+  "examples": 128,
+  "roles": {
+    "reference": 96,
+    "supervised": 32
+  },
+  "strata": {
+    "original_wasm": 16,
+    "spa_supervision": 32,
+    "anonymous_wasm": 16,
+    "closure_rehearsal": 48,
+    "pins": 16
+  },
+  "balanced_batches": {
+    "steps": 8,
+    "supervised_per_step": 4,
+    "reference_per_step": 12
+  },
+  "supervised_binding_targets": 429,
+  "source_sha256": {
+    "data_athelas_spa_verified/train.jsonl": "886b8e87dbbbb3d7310649403dd58619b23936defd7e0ff8cc21ba87385fe95f",
+    "data_athelas_spa_pilot/train.jsonl": "c7bede950aaf5ef5a935be471feab9d01be4218902c246002974941936352b69"
+  },
+  "dataset_sha256": "4d1a027c59e796829494f59327f29eff5a275f4367fcaff9f3899dd27e1d88fb",
+  "builder_sha256": "5016da320f123e23af5dfe5c19ae3c2f4ef2408772b6f237bf8cec94d361a1a7",
+  "new_spa_rows_are_supervised_only": true,
+  "correctness_rewards_used": false,
+  "reference_targets_are_distributions_not_legacy_gold_answers": true,
+  "heldout_item_overlap": false,
+  "independent_new_spa_families": 1,
+  "compiler_variants_are_correlated": true,
+  "production_changed": false
+}

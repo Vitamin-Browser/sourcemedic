@@ -1,0 +1,8 @@
+{
+  "file": "src/closure_shape_analyzer.mjs",
+  "before_sha256": "6f44814b37cf8744868ea44d330052e2dacfcf06332535590c9c5445966cd36a",
+  "after_sha256": "5a0a6540de4ea1ec35e3378b796cd9702adfd22214fdffd03ce5d1fa531b9707",
+  "reason": "Protect externally visible object keys flowing through local function/IIFE results",
+  "paired_model_evaluation_complete_before_change": true,
+  "existing_development_outputs_require_explicit_guard_replay": true
+}

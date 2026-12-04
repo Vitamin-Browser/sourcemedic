@@ -1,0 +1,9 @@
+Source: usememos/memos, revision a05e7cc30210d53e2f3ad483ab74736ddc601ee8.
+Memos license: LICENSE.memos.
+The following legal comment fragments are retained from the complete captured production frontend.
+
+Captured files: assets/maplibre-gl-worker-DddZ4Wha.js
+/**
+* MapLibre GL JS
+* @license 3-Clause BSD. Full text of license: https://github.com/maplibre/maplibre-gl-js/blob/v6.19.0/LICENSE.txt
+*/

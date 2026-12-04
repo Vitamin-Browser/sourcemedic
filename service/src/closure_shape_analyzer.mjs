@@ -209,6 +209,10 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
   const definePropHelperBindings = new Set(); // BabelBinding for `var l = Object.defineProperty`
   // Track `JSON.stringify({...})` wire-tainted object literals!
   const wireTaintedObjects = new Set(); // ObjectExpression
+  const functionPaths = new WeakMap();
+  // Observable call results can contain objects created in an IIFE or helper.
+  // Index scopes before visiting sinks, including functions declared later.
+  traverse(ast, { Function(p) { functionPaths.set(p.node, p); } });
 
   const DESCRIPTOR_KEYS = new Set(['configurable', 'enumerable', 'writable', 'value', 'get', 'set']);
 
@@ -281,6 +285,34 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
       markWireObjDeep(node.consequent, scope, seen); markWireObjDeep(node.alternate, scope, seen);
     } else if (t.isLogicalExpression(node)) {
       markWireObjDeep(node.left, scope, seen); markWireObjDeep(node.right, scope, seen);
+    } else if (t.isAwaitExpression(node)) {
+      markWireObjDeep(node.argument, scope, seen);
+    } else if (t.isSequenceExpression(node)) {
+      markWireObjDeep(node.expressions.at(-1), scope, seen);
+    } else if (t.isCallExpression(node) || t.isOptionalCallExpression(node)) {
+      // Arguments may flow through returned parameters/destructuring. This is
+      // deliberately conservative when the result reaches an observable sink.
+      for (const arg of node.arguments) markWireObjDeep(arg, scope, seen);
+      const resolveFunction = (callee, calleeScope = scope, seenBindings = new Set()) => {
+        if (t.isFunction(callee)) return functionPaths.get(callee);
+        if (t.isSequenceExpression(callee)) return resolveFunction(callee.expressions.at(-1), calleeScope, seenBindings);
+        if (!t.isIdentifier(callee)) return null;
+        const binding = calleeScope?.getBinding(callee.name);
+        if (!binding || seenBindings.has(binding) || binding.constantViolations.length) return null;
+        seenBindings.add(binding);
+        if (binding.path.isFunctionDeclaration()) return binding.path;
+        if (binding.path.isVariableDeclarator()) return resolveFunction(binding.path.node.init, binding.path.scope, seenBindings);
+        return null;
+      };
+      const fn = resolveFunction(node.callee);
+      if (fn && !seen.has(fn.node)) {
+        seen.add(fn.node);
+        if (!t.isBlockStatement(fn.node.body)) markWireObjDeep(fn.node.body, fn.scope, seen);
+        else fn.traverse({
+          Function(p) { p.skip(); },
+          ReturnStatement(p) { markWireObjDeep(p.node.argument, p.scope, seen); },
+        });
+      }
     }
   };
 

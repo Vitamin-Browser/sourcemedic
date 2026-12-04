@@ -1,0 +1,20 @@
+{
+  "examples": 96,
+  "strata": {
+    "anonymous_wasm": 16,
+    "original_wasm": 16,
+    "pins": 16,
+    "closure_rehearsal": 48
+  },
+  "dataset_sha256": "746aa09f3078f5ef1902e7faabc8a19cf16636d8b906c20a1f8a38e891f7b489",
+  "source_sha256": "c7bede950aaf5ef5a935be471feab9d01be4218902c246002974941936352b69",
+  "source_collection": "data_athelas_spa_pilot/train.jsonl",
+  "origin": "existing internal non-browser training contexts; original IDs and prompt provenance retained",
+  "new_spa_examples": 0,
+  "heldout_item_overlap": false,
+  "target_audit_sha256": "6bbbe734ad8901afb525acba62dcde5a926430db6e750316a052607c9e5da838",
+  "builder_sha256": "a687aed767625e43a887e9b7e4d326f383791d440e95ab0a8262901bc6de414a",
+  "source_guard_sha256": "5a0a6540de4ea1ec35e3378b796cd9702adfd22214fdffd03ce5d1fa531b9707",
+  "purpose": "Restoration-only supervised control before adding SPA gradients",
+  "production_changed": false
+}
