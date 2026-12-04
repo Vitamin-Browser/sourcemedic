@@ -1,0 +1,32 @@
+{
+  "name": "sourcemedic",
+  "version": "0.1.0-alpha.0",
+  "description": "Typed HTTP client and file CLI for the SourceMedic verification service",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "bin": {
+    "sourcemedic": "./cli.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "cli.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "ISC",
+  "scripts": {
+    "test": "node --test test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/werg/sourcemedic.git"
+  }
+}

@@ -1,0 +1,381 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SourceMedic HTTP API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Service health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "models": {
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "models"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/heal": {
+      "post": {
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verified transformation or mock result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/VerifiedModule"
+                    },
+                    {
+                      "$ref": "#/components/schemas/VerifiedBundle"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Mock"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Transformation rejected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rejected"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "const": false
+                    },
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "error"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "HealRequest": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "parity_harness": {
+            "type": "string"
+          },
+          "pinned_virtual_path": {
+            "type": "string"
+          },
+          "screenshot_data_url": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "html": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "use_csp": {
+            "type": "boolean"
+          },
+          "allow_retrace": {
+            "type": "boolean"
+          },
+          "verify_parity": {
+            "type": "boolean"
+          },
+          "manifest_only": {
+            "type": "boolean"
+          },
+          "rewrite_reflection": {
+            "type": "boolean"
+          },
+          "csp_rounds": {
+            "type": "integer"
+          },
+          "z3_topk": {
+            "type": "integer"
+          },
+          "max_segments": {
+            "type": "integer"
+          },
+          "max_sub_slices": {
+            "type": "integer"
+          },
+          "pinned_v1_symbols": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "fuzzy_warm_priors": {
+            "type": "object"
+          },
+          "function_probes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "array"
+                },
+                "resultArgs": {
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "args"
+              ]
+            }
+          }
+        },
+        "required": [],
+        "oneOf": [
+          {
+            "required": [
+              "code"
+            ]
+          },
+          {
+            "required": [
+              "html"
+            ]
+          }
+        ]
+      },
+      "VerifiedModule": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "const": "sourcemedic.heal.v1"
+          },
+          "ok": {
+            "const": true
+          },
+          "status": {
+            "const": "verified"
+          },
+          "complete": {
+            "const": true
+          },
+          "manifest_only": {
+            "type": "boolean"
+          },
+          "verification": {
+            "type": "object",
+            "properties": {
+              "static_rename_checks": {
+                "const": "passed"
+              }
+            },
+            "required": [
+              "static_rename_checks"
+            ]
+          },
+          "manifest": {
+            "type": "object"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "ok",
+          "status",
+          "complete",
+          "manifest_only",
+          "verification",
+          "manifest"
+        ],
+        "if": {
+          "properties": {
+            "manifest_only": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "code"
+          ]
+        }
+      },
+      "VerifiedBundle": {
+        "type": "object",
+        "properties": {
+          "schema_version": {
+            "const": "sourcemedic.heal.v1"
+          },
+          "ok": {
+            "const": true
+          },
+          "status": {
+            "const": "verified"
+          },
+          "complete": {
+            "const": true
+          },
+          "manifest_only": {
+            "type": "boolean"
+          },
+          "verification": {
+            "type": "object",
+            "properties": {
+              "static_rename_checks": {
+                "const": "passed"
+              }
+            },
+            "required": [
+              "static_rename_checks"
+            ]
+          },
+          "unbundled": {
+            "const": true
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "manifests_by_module": {
+            "type": "object"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema_version",
+          "ok",
+          "status",
+          "complete",
+          "manifest_only",
+          "verification",
+          "unbundled",
+          "modules",
+          "manifests_by_module"
+        ],
+        "if": {
+          "properties": {
+            "manifest_only": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "code"
+          ]
+        }
+      },
+      "Mock": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "mock"
+          },
+          "verification": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "status",
+          "verification"
+        ]
+      },
+      "Rejected": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "rejected"
+          },
+          "ok": {
+            "const": false
+          },
+          "complete": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "ok",
+          "complete",
+          "error"
+        ]
+      }
+    }
+  }
+}
