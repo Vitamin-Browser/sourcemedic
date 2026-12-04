@@ -4,13 +4,15 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'research'))
 from source_reconstruction import CompiledVerifier,SourceSampler,restore_checked
+from assemble_oss_reconstruction import SYSTEM,SYSTEM_V2
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def load(path):return [json.loads(line)for line in path.read_text().splitlines()]if path.exists()else []
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--benchmark',type=Path,required=True);parser.add_argument('--initial',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--checkpoint',required=True);parser.add_argument('--label',required=True)
     parser.add_argument('--node',default='node');parser.add_argument('--max-attempts',type=int,default=3);parser.add_argument('--concurrency',type=int,default=3)
-    parser.add_argument('--contextual',action='store_true');parser.add_argument('--effects',action='store_true');args=parser.parse_args()
+    parser.add_argument('--contextual',action='store_true');parser.add_argument('--effects',action='store_true')
+    parser.add_argument('--contract',action='store_true');parser.add_argument('--repair-mode',choices=['chat','single_turn'],default='chat');args=parser.parse_args()
     manifest=json.loads((args.benchmark/'manifest.json').read_text())
     if sha(args.benchmark/'cases.jsonl')!=manifest['casesSha256']or sha(ROOT/'research/benchmarks/oss_source/callable.mjs')!=manifest['harnessSha256']:raise ValueError('Frozen final grader changed')
     cases=[row for row in load(args.benchmark/'cases.jsonl')if row['split']=='dev']
@@ -19,6 +21,7 @@ def main():
     args.output.mkdir(parents=True,exist_ok=True)
     spec={'cases_sha256':manifest['casesSha256'],'initial_responses_sha256':sha(args.initial/'responses.jsonl'),'split':'dev',
         'checkpoint':args.checkpoint,'label':args.label,'max_attempts':args.max_attempts,'max_tokens_per_attempt':8192,'temperature':0,
+        'system_prompt_sha256':hashlib.sha256((SYSTEM_V2 if args.contract else SYSTEM).encode()).hexdigest(),'repair_mode':args.repair_mode,
         'controller_sha256':sha(ROOT/'research/source_reconstruction.py'),'compiled_checker_sha256':sha(ROOT/'research/benchmarks/oss_source'/('effectful_check.mjs'if args.effects else'contextual_check.mjs'if args.contextual else'compiled_check.mjs')),
         'private_oracle_in_generation_or_feedback':False}
     specfile=args.output/'specification.json'
@@ -46,7 +49,8 @@ def main():
             return response
         # The controller receives compiled input only. The oracle is used below,
         # after generation/selection, to measure transfer to the frozen probes.
-        result=restore_checked(case['user'],sample,verify,max_attempts=args.max_attempts,initial_response=initial[case['id']])
+        result=restore_checked(case['user'],sample,verify,max_attempts=args.max_attempts,initial_response=initial[case['id']],
+            system=SYSTEM_V2 if args.contract else SYSTEM,repair_mode=args.repair_mode)
         grade=None
         if result['accepted']:
             process=subprocess.run([args.node,str(ROOT/'research/benchmarks/oss_source/grade.mjs')],

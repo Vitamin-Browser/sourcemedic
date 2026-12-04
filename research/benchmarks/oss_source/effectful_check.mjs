@@ -31,7 +31,10 @@ export function checkEffects(unit,candidate,{seed=11,feedback=true}={}){
   const repeated=execute(withEffects(original.code),probes);if(!repeated.ok||repeated._sig!==reference._sig)return {eligible:false,accepted:false,error:'compiled_reference_nondeterministic'};
   const checked=grade(candidate,{language:unit.requested_language,signature:'not-used-for-effects',probes});
   if(!checked.sourceCompiles)return {eligible:true,accepted:false,grade:checked,feedback:feedback?{error:checked.error||'source_compile_failed'}:undefined};
-  const obj=typeof candidate==='string'?JSON.parse(candidate):candidate,program=compileCallable(obj.source,obj.language,obj.suggested_name),observed=execute(withEffects(program.code),probes);
+  const obj=typeof candidate==='string'?JSON.parse(candidate):candidate,program=compileCallable(obj.source,obj.language,obj.suggested_name),observed=execute(withEffects((unit.execution_mode==='strict'?'"use strict";\n':'')+program.code),probes);
+  if(program.arity!==original.arity)return {eligible:true,accepted:false,grade:{...checked,behaviorPassed:false},
+   feedback:feedback?{error:'wrong_primary_function_interface',expected_declared_parameters:original.arity,actual_declared_parameters:program.arity,
+    required_scope:'entire primary compiled function, including any outer wrapper'}:undefined};
   const accepted=observed.ok&&observed._sig===reference._sig;
   const report={eligible:true,accepted,grade:{...checked,behaviorPassed:accepted},verificationSource:'compiled-code-only-with-effects',
    probes:probes.length,successfulReferenceProbes:useful.length,observes:['return value','argument mutation','returned argument identity','Map/Set/Date/RegExp/typed arrays'],semanticReadabilityReviewed:false};

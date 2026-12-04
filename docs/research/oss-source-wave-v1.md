@@ -1,5 +1,10 @@
 # Broad OSS source reconstruction: implemented first slice
 
+This describes the initial experiment. Its source candidate was rejected and
+deleted after scoring 58/61 behavior passes against base's 59/61. The current
+scope-qualified data, repair harness and next training cycle are documented in
+[the learning method](source-learning-method.md).
+
 The next candidate learns complete authored function/module bodies from real
 production JavaScript, rather than a single app's rename manifests. Canonical
 sources, pinned revisions, family splits and prior-use checks are recorded in
@@ -29,12 +34,13 @@ state was saved and reloaded, reproducing the post-update loss exactly. The
 temporary persistent checkpoint was deleted. This validates training machinery,
 not generalization.
 
-A fresh-base rank-32 LoRA source-output fit is now running for one epoch / 220
-updates at a peak learning rate of 1.5e-4. Its exact data are frozen privately.
-It does not initialize from a rejected V13 pilot or change the V11 production
-sampler. Superseded recovery checkpoints are pruned. A background continuation
-evaluates the final source candidate on the same frozen callable benchmark and
-refreshes the aggregate report; it does not promote the candidate.
+A fresh-base rank-32 LoRA source-output fit completed one epoch / 220 updates at
+a peak learning rate of 1.5e-4. It did not initialize from a rejected V13 pilot or
+change V11 production. Its final behavior result was 58/61, with all 61 source
+responses compiling. The candidate failed to beat base and failed two
+development repair loops, so its persistent state and sampler were deleted.
+Superseded training-data revisions were removed. The next cycle uses cleaner
+scope alignment, explicit effects, repair supervision and a lower learning rate.
 
 ## Benchmark change and baseline result
 

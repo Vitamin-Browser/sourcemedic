@@ -1,0 +1,93 @@
+{
+  "as_of_utc": "2026-12-04T23:34:49.728440+00:00",
+  "baseline_comparison": {
+    "base": {
+      "label": "inkling-mini-base",
+      "split": "dev",
+      "overall": {
+        "cases": 40,
+        "one_shot_passed": 39,
+        "verified_recovery_passed": 40,
+        "harness_accepted": 40,
+        "model_attempts_including_cached_first": 41
+      },
+      "by_family": {
+        "chartdb/chartdb": {
+          "cases": 20,
+          "one_shot_passed": 19,
+          "verified_recovery_passed": 20,
+          "harness_accepted": 20,
+          "model_attempts_including_cached_first": 21
+        },
+        "lissy93/dashy": {
+          "cases": 20,
+          "one_shot_passed": 20,
+          "verified_recovery_passed": 20,
+          "harness_accepted": 20,
+          "model_attempts_including_cached_first": 20
+        }
+      },
+      "complete": true,
+      "production_changed": false,
+      "readability_reviewed": false,
+      "whole_app_recovery_tested": false,
+      "budget_note": "One shot versus bounded three-attempt system; extra inference cost is explicit, not a pure weight comparison"
+    },
+    "source-sft-v1": {
+      "label": "oss-source-sft-v1",
+      "split": "dev",
+      "overall": {
+        "cases": 40,
+        "one_shot_passed": 38,
+        "verified_recovery_passed": 38,
+        "harness_accepted": 38,
+        "model_attempts_including_cached_first": 44
+      },
+      "by_family": {
+        "chartdb/chartdb": {
+          "cases": 20,
+          "one_shot_passed": 18,
+          "verified_recovery_passed": 18,
+          "harness_accepted": 18,
+          "model_attempts_including_cached_first": 24
+        },
+        "lissy93/dashy": {
+          "cases": 20,
+          "one_shot_passed": 20,
+          "verified_recovery_passed": 20,
+          "harness_accepted": 20,
+          "model_attempts_including_cached_first": 20
+        }
+      },
+      "complete": true,
+      "production_changed": false,
+      "readability_reviewed": false,
+      "whole_app_recovery_tested": false,
+      "budget_note": "One shot versus bounded three-attempt system; extra inference cost is explicit, not a pure weight comparison"
+    }
+  },
+  "first_source_candidate": {
+    "one_shot_behavior_passed": 58,
+    "cases": 61,
+    "base_one_shot_passed": 59,
+    "source_compilation_passed": 61,
+    "decision": "rejected",
+    "persistent_weights_deleted": true
+  },
+  "next_cycle": {
+    "stage": "fresh-base training after passing renderer and learning/reload checks",
+    "train_examples": 3727,
+    "train_families": 9,
+    "peak_lr": 3e-05,
+    "repair_examples": 40,
+    "repair_family_loss_share": 0.15,
+    "dataset_sha256": "55f34afdb50bcde535a6efd1164c1fdca26be1dc30df107b910d45de52e64371",
+    "production_changed": false,
+    "automatic_promotion": false
+  },
+  "limits": [
+    "Development measurements on closed functions",
+    "Blinded semantic readability review pending",
+    "Connected modules, project rebuilds and browser journeys remain release work"
+  ]
+}

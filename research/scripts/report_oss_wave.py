@@ -1,4 +1,5 @@
 """Summarize authoritative per-app receipts, including incomplete coverage."""
+import argparse
 import collections
 import hashlib
 import json
@@ -6,8 +7,9 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2];LOCAL=ROOT/'.local/oss-wave-v1'
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--dataset',type=Path,default=LOCAL/'dataset');args=parser.parse_args()
     wave=json.loads((ROOT/'research/oss_wave_v1/manifest.json').read_text())
-    dataset=LOCAL/'dataset/manifest.json';assembly=json.loads(dataset.read_text())if dataset.exists()else {}
+    dataset=args.dataset/'manifest.json';assembly=json.loads(dataset.read_text())if dataset.exists()else {}
     apps=[];totals=collections.Counter();licenses=[]
     for row in wave['apps']:
         directory=LOCAL/'apps'/row['repo'].lower().replace('/','__')
@@ -21,12 +23,14 @@ def main():
                 for name_,digest in data['license_files'].items():
                     original=Path(data['tree'])/name_
                     if sha(original)!=digest:raise ValueError('License file changed')
-                    dest=LOCAL/'dataset/notices'/row['repo'].lower().replace('/','__')/name_;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(original.read_bytes())
-                    licenses.append({'repo':row['repo'],'revision':row['revision'],'license':row['license'],'file':str(dest.relative_to(LOCAL/'dataset')),'sha256':digest})
+                    dest=args.dataset/'notices'/row['repo'].lower().replace('/','__')/name_;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(original.read_bytes())
+                    licenses.append({'repo':row['repo'],'revision':row['revision'],'license':row['license'],'file':str(dest.relative_to(args.dataset)),'sha256':digest})
             if name=='build':record.update(native_built=data['stage']=='native_built',build_stage=data['stage'])
             if name=='pairs-native-summary':record['raw_pairs']=data['pairs']
         family=assembly.get('families',{}).get(row['family'],{})
         record.update(selected_examples=family.get('selected',0),family_qualified=family.get('ready',False))
+        repairs=assembly.get('repair_curriculum',{}).get('families',{}).get(row['family'],0)
+        record['selected_examples']+=repairs
         if not record['acquired']:record['pending_reason']='Bounded acquisition failed'if(directory/'acquisition-failure.json').exists()else'Not acquired'
         elif not record['native_built']:record['pending_reason']='Native build needs repair'if record.get('build_stage')=='failed'else'Native adapter/build pending'
         elif not record['family_qualified']:record['pending_reason']='Source-body coverage below family threshold'
@@ -36,7 +40,7 @@ def main():
     report={'wave':wave['wave'],'reserved_app_families':len(apps),'totals':dict(totals),'dataset_splits':assembly.get('splits',{}),
         'apps':apps,'maps_in_model_inputs':False,'whole_app_recovery_qualified':False,'training_claim':'Native build/source-aligned supervision; runtime qualification is separate'}
     (LOCAL/'status.json').write_text(json.dumps(report,indent=2)+'\n')
-    (LOCAL/'dataset/notices.json').write_text(json.dumps(licenses,indent=2)+'\n')
+    (args.dataset/'notices.json').write_text(json.dumps(licenses,indent=2)+'\n')
     (ROOT/'research/oss_wave_v1/status.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({k:v for k,v in report.items()if k!='apps'},indent=2))
 if __name__=='__main__':main()

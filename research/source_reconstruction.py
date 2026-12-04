@@ -15,10 +15,11 @@ class CompiledVerifier:
             text=True,capture_output=True,timeout=40,check=True)
         return json.loads(process.stdout)
 
-def restore_checked(unit,sample,verify,*,max_attempts=3,initial_response=None):
+def restore_checked(unit,sample,verify,*,max_attempts=3,initial_response=None,system=SYSTEM,repair_mode='chat'):
     """Never accept unverified output; retained attempts can teach repair on train apps."""
     if not 1<=max_attempts<=4:raise ValueError('Bounded search requires 1..4 attempts')
-    messages=[{'role':'system','content':SYSTEM},{'role':'user','content':json.dumps(unit,separators=(',',':'))}]
+    if repair_mode not in ['chat','single_turn']:raise ValueError('Unknown repair mode')
+    messages=[{'role':'system','content':system},{'role':'user','content':json.dumps(unit,separators=(',',':'))}]
     attempts=[]
     for index in range(max_attempts):
         response=initial_response if index==0 and initial_response is not None else sample(messages)
@@ -35,6 +36,10 @@ def restore_checked(unit,sample,verify,*,max_attempts=3,initial_response=None):
             return {'accepted':False,'raw':None,'attempts':attempts,'reason':check.get('error','unverifiable_reference'),
                 'fallback':'retain compiled implementation; no readability recovery claim'}
         feedback=check.get('feedback')or{'error':'failed_independent_compiled_probes'}
+        if repair_mode=='single_turn':
+            request={**unit,'previous_failed_proposal':raw,'verification_feedback':feedback,'required_action':'Repair the entire primary unit; preserve its interface and effects. Return a different, corrected source object.'}
+            messages=[{'role':'system','content':system},{'role':'user','content':json.dumps(request,separators=(',',':'))}]
+            continue
         messages.extend([{'role':'assistant','content':raw},{'role':'user','content':
             'The proposed source failed verification against the compiled implementation. Repair it and return the complete JSON source object. '
             'Keep behavior, including invalid-input handling, unchanged. Verification feedback: '+json.dumps(feedback,separators=(',',':'))}])

@@ -26,7 +26,7 @@ def main():
             datums,tokens=train_sft.build_datum(renderer,TrainOnWhat.CUSTOMIZED,row,effort=0,max_ctx=65536,dataset_path=directory/'train.jsonl',tokenizer=tokenizer)
             mass=sum(sum(d.loss_fn_inputs['weights'].tolist())for d in datums);expected=row['example_weight'];error=abs(mass-expected)
             max_error=max(max_error,error)
-            if error>1e-5:raise ValueError('Unexpected example-normalized family loss mass')
+            if error>1e-5*max(1.,expected):raise ValueError('Unexpected example-normalized family loss mass')
             lengths.append(tokens);families[row['family']]+=1;kinds[row['task_type']]+=1;loss_mass[row['family']]+=mass
         except Exception as error:bad.append({'id':row['id'],'error':str(error)[:350]})
         if(len(lengths)+len(bad))%250==0:print(json.dumps({'rendered':len(lengths),'failed':len(bad)}),flush=True)

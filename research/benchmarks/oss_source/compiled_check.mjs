@@ -6,6 +6,7 @@ import {compileCallable,execute,usefulObservations,grade} from './callable.mjs';
 export function primaryCallable(unit){
  const primary=unit.compiled_units?.filter(u=>u.primary!==false)[0];
  if(!primary||unit.unit_kind!=='function')throw Error('callable_track_required');
+ const mode=result=>({...result,code:(unit.execution_mode==='strict'?'"use strict";\n':'')+result.code});
  if(unit.compiled_units.length>1&&unit.compiled_units.some(u=>u.primary===true)){
   if(new Set(unit.compiled_units.map(u=>u.asset)).size>1)throw Error('multi_asset_runtime_not_supported');
   let node,name,primaryCode=primary.code;
@@ -22,14 +23,14 @@ export function primaryCallable(unit){
   const pieces=[...unit.compiled_units].sort((a,b)=>a.emission_order-b.emission_order).map(part=>part===primary?primaryCode:
    part.kind==='variable_declarator'?(part.declaration_kind||'var')+' '+part.code+';':part.code);
   const body=pieces.join('\n')+`\nmodule.exports=function sourceUnit(...args){try{return {ok:true,value:${name}(...args)}}catch(e){return {ok:false,error:String(e.name)}}};`;
-  return {arity:node.params.length,code:body};
+  return mode({arity:node.params.length,code:body});
  }
- try{return compileCallable(primary.code,'js')}
+ try{return mode(compileCallable(primary.code,'js'))}
  catch{
   // A raw emitted VariableDeclarator has no "var"/"const" prefix.
   const parsed=parse('var '+primary.code+';',{sourceType:'script'});
   if(parsed.program.body.length!==1||parsed.program.body[0].declarations.length!==1)throw Error('one_primary_carrier_required');
-  return compileCallable('var '+primary.code+';','js');
+  return mode(compileCallable('var '+primary.code+';','js'));
  }
 }
 export function repairProbes(arity,seed=11){

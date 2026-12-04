@@ -65,12 +65,18 @@ export function extractPairs({code,map,sourceByHash,chunk,limits={}}){
  if(!sourceData.size)return {pairs:[],rejected};
  const mappings=decodedMappings(trace),generatedLines=starts(code);
  let ast;try{ast=parse(code,{sourceType:'unambiguous'})}catch{return {pairs:[],rejected:{compiled_parse:1}}}
- const functions=[];walk(ast,null,(node,parent)=>{
+ const functions=[],strictScopes=[];
+ const programStrict=ast.program.sourceType==='module'||ast.program.directives?.some(d=>d.value.value==='use strict');
+ walk(ast,null,(node,parent)=>{
+  if(['ClassDeclaration','ClassExpression'].includes(node.type)||['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type)&&node.body.directives?.some(d=>d.value.value==='use strict'))strictScopes.push({start:node.start,end:node.end});
   if(!['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type))return;
   const carrier=parent?.type==='VariableDeclarator'?parent:node;
   functions.push({start:carrier.start,end:carrier.end,functionStart:node.start,functionEnd:node.end,bodyStart:node.body.start,arity:node.params.length,
    binding:node.id?.name||(carrier.id?.type==='Identifier'?carrier.id.name:null)});
- });functions.sort((a,b)=>(a.end-a.start)-(b.end-b.start));
+ });
+ const strictOwner=functionOwner(strictScopes);
+ for(const fn of [...functions].sort((a,b)=>a.functionStart-b.functionStart))fn.strict=Boolean(programStrict||strictOwner(fn.functionStart));
+ functions.sort((a,b)=>(a.end-a.start)-(b.end-b.start));
  const generatedOwner=functionOwner(functions,'functionStart','functionEnd');
  const imports=ast.program.body.filter(n=>n.type==='ImportDeclaration').map(n=>code.slice(n.start,n.end));
  const carriers=ast.program.body.flatMap(node=>node.type==='VariableDeclaration'?node.declarations.map(declaration=>({start:declaration.start,end:declaration.end,kind:'variable_declarator'})):
@@ -119,7 +125,7 @@ export function extractPairs({code,map,sourceByHash,chunk,limits={}}){
    const forward=anchors/Math.max(1,direct.length),reverse=anchors/Math.max(1,carrier.mappedAnchors||0);
    if(anchors<4||forward<.8||reverse<.65){count('ambiguous_function_scope_alignment');continue;}
    if(segments.filter(s=>s.generated>=carrier.functionStart&&s.generated<carrier.functionEnd).length/segments.length<.95){count('function_body_crosses_compiled_boundary');continue;}
-   pairs.push({unitKind:'function',language:fn.language,
+   pairs.push({unitKind:'function',language:fn.language,executionMode:carrier.strict?'strict':'sloppy',
     authoredPath:src.path,authoredSha256:sha(src.text),authoredStart:fn.start,authoredEnd:fn.end,
     source:fn.source,suggestedName:fn.symbol,freeBindings:fn.free,arity:fn.arity,mappedLineFraction:coverage,
     boundaryAlignment:{directAnchorFraction:forward,reverseAnchorFraction:reverse,headerOwnerFraction:headerMatch,runtimeArityMatch:true},

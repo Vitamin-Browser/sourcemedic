@@ -3,25 +3,25 @@
   "reserved_app_families": 24,
   "totals": {
     "acquired": 22,
-    "native_built": 13,
-    "family_qualified": 11,
-    "raw_pairs": 28306
+    "native_built": 15,
+    "family_qualified": 13,
+    "raw_pairs": 21055
   },
   "dataset_splits": {
     "train": {
-      "examples": 3514,
-      "families": 8,
-      "sha256": "105e3326aa7029ccb1c0d750f3698226fe2405bf604ab827f247ddae1c97af25"
+      "examples": 3727,
+      "families": 9,
+      "sha256": "55f34afdb50bcde535a6efd1164c1fdca26be1dc30df107b910d45de52e64371"
     },
     "dev": {
-      "examples": 1046,
-      "families": 2,
-      "sha256": "2b64209d55d7b20bf5efb3a9bd5a7dd9d5f737d595ffe11d2688bc343233d92a"
+      "examples": 1481,
+      "families": 3,
+      "sha256": "84b5d5422fbe8be2f8eb30947b4858adb7320d651844e39c3d08b14fac02b63c"
     },
     "heldout": {
       "examples": 600,
       "families": 1,
-      "sha256": "510af24214dd1a5d3d636347b0035c0017d5515e38193124bd14d5df5e414ce3"
+      "sha256": "0a4a60cd13ceec6f89bb25455d207311ee8c87c38129da9257e5370139384d4d"
     }
   },
   "apps": [
@@ -32,13 +32,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 7626,
-      "selected_examples": 600,
+      "raw_pairs": 4820,
+      "selected_examples": 605,
       "runtime_qualified": false,
       "source_receipt_sha256": "0f34d9993c64f43644d52ccc9f54c2a7d8ac59b2dffe09f3e4b4439103109751",
       "build_receipt_sha256": "30d789d8eee852b7ad95ff0f8e0ac4b39c1a2ed85ae71fb51b02b417210549d9",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "284884f25ccf3c294de22eb629f37a62a1d252c4c94737e9098efb014deca6cb",
+      "pairs-native-summary_receipt_sha256": "eb7243f45be7cf58f280379fdb15edd9856861f6fa6cf3b4917baec3d5c76795",
       "family_qualified": true
     },
     {
@@ -47,13 +47,15 @@
       "split": "train",
       "license": "Apache-2.0",
       "acquired": true,
-      "native_built": false,
-      "raw_pairs": 0,
-      "selected_examples": 0,
+      "native_built": true,
+      "raw_pairs": 174,
+      "selected_examples": 149,
       "runtime_qualified": false,
       "source_receipt_sha256": "a22f3071d828820eec0adf6f6060c62524b33db2068769419b481fd13086f2d9",
-      "family_qualified": false,
-      "pending_reason": "Native adapter/build pending"
+      "build_receipt_sha256": "8846ca3a04b9cca57a47de406e36d3006ad1f3864bf8fd9d8fa953c21bae4bde",
+      "build_stage": "native_built",
+      "pairs-native-summary_receipt_sha256": "3492660472becb46f93b44896f0b13bb5c7e8773e7990d4644f5d8f11eb4fea2",
+      "family_qualified": true
     },
     {
       "repo": "drawdb-io/drawdb",
@@ -62,13 +64,13 @@
       "license": "AGPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 1495,
-      "selected_examples": 544,
+      "raw_pairs": 1142,
+      "selected_examples": 547,
       "runtime_qualified": false,
       "source_receipt_sha256": "329707bf171418ca7a4228828ab844bb7cd30014f97c69331ff9f4382b42198f",
       "build_receipt_sha256": "e7f0ba2a140f04d2f45241346cad46c00d31f294b78dc454e6dd68e794e1a250",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "2463df27d6d9e9322fbdba5703416a6ed27427f8b76778f2bb3c0fbd7aafd5fa",
+      "pairs-native-summary_receipt_sha256": "d3b18270f073aa29521451b0e54c20b225e2b551775fe47c7c2b3d66d76a2aed",
       "family_qualified": true
     },
     {
@@ -78,13 +80,13 @@
       "license": "AGPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 2146,
+      "raw_pairs": 1872,
       "selected_examples": 569,
       "runtime_qualified": false,
       "source_receipt_sha256": "62d0007e5482331b6e6ca25a9a38d0cf17b4514b5a4e17c28ac048555b88f2ee",
       "build_receipt_sha256": "35b368a7d6c83b6f15cff14ff7969de16936d9ae019d34900654764476987afb",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "35baedf2699038463c01a80c4002f25dbbc7d85c98b22d241de497a7b908ef78",
+      "pairs-native-summary_receipt_sha256": "2c3691ec6a8c52940c61ec57a1f53df3f55252259cf52a30218551fcacd2a6d6",
       "family_qualified": true
     },
     {
@@ -94,13 +96,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 117,
-      "selected_examples": 117,
+      "raw_pairs": 92,
+      "selected_examples": 122,
       "runtime_qualified": false,
       "source_receipt_sha256": "c3f1020c635319d5691c714b7233a617427c62236044fe5beb92977f781a2530",
       "build_receipt_sha256": "0fcf525d2e60186ce18e0932729d0154d75331f2dd9717f33b47ed31136c8a33",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "5c27f8b76b3b4f65f3e32325943d064f9e57d90dd9ce8b526a3d380e19fe8a33",
+      "pairs-native-summary_receipt_sha256": "71c285a2beaae6daf4b42a40831d8e424dd21a7341fe9f6fc63b68563b9da4fc",
       "family_qualified": true
     },
     {
@@ -110,13 +112,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 1807,
-      "selected_examples": 514,
+      "raw_pairs": 561,
+      "selected_examples": 604,
       "runtime_qualified": false,
       "source_receipt_sha256": "f6ebcdbc0822d24d62bd02f9767ebd48f76cc29f932f2fce6be7b09c65d3fdfc",
       "build_receipt_sha256": "4f62e8a2cb68e75bbe78da1a98f6739f8e8222c49285bfaa5646c5e4ab99c4ad",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "ff9409b37521a3a5267640e486f616003530887416ed6a9b077dbec338420daa",
+      "pairs-native-summary_receipt_sha256": "4f9b626b4d2cbe75081853844248bcf040e55e9caa0e90a0cc10f47564c50e91",
       "family_qualified": true
     },
     {
@@ -126,13 +128,13 @@
       "license": "GPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 398,
-      "selected_examples": 384,
+      "raw_pairs": 346,
+      "selected_examples": 357,
       "runtime_qualified": false,
       "source_receipt_sha256": "1762891fd1aba3d8acd5a293c9e3232c11fd229373aa99711db78df11c5cb8a7",
       "build_receipt_sha256": "25deecdef43c917eccb75513786472336896e6480600b77e10d968f4b75a4b91",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "9c7b6a3ea123a4a9015e9623f04fe27c7974350c39e8f9a7a35b90c3a724aa4b",
+      "pairs-native-summary_receipt_sha256": "59e3b7647f5872c95778c0d0a6fb7c5c98bcafb3c6c790688e94caf898e1195e",
       "family_qualified": true
     },
     {
@@ -142,13 +144,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 550,
-      "selected_examples": 477,
+      "raw_pairs": 471,
+      "selected_examples": 471,
       "runtime_qualified": false,
       "source_receipt_sha256": "4c550f8942ace81a2641c5e35b22b19252f093db3f0cae705da13e410fd9a48c",
       "build_receipt_sha256": "06121848cd0a27ec9f5d32d88ad5a8ea09145be90f720c5c97f69e5d5e892297",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "92400ea0a3dc0ed1f2fefd5c37061f8568f0f5f4160bac82325ca9a33907d8b2",
+      "pairs-native-summary_receipt_sha256": "81cb40f44019aad18a1b971c6f63db49db557c03820f26321b778ba2f60a8d8a",
       "family_qualified": true
     },
     {
@@ -158,13 +160,13 @@
       "license": "AGPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 29,
+      "raw_pairs": 28,
       "selected_examples": 0,
       "runtime_qualified": false,
       "source_receipt_sha256": "e0de00b72a1ff1080302721bd14c39f1740bef0187680e64af1345148785f7e3",
       "build_receipt_sha256": "dfea0b2e743e22b1bad27fef54028c32e5c63248c869ce08b3d9d5b9ea421b81",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "6c4c677a063e1c05390c5ed5e00b3b197d0753242df712843cbc9570cf56dbf3",
+      "pairs-native-summary_receipt_sha256": "d714d528b6ce290d22419512c91d841e61868b21f207ce6c356b000eb2deb7e6",
       "family_qualified": false,
       "pending_reason": "Source-body coverage below family threshold"
     },
@@ -175,13 +177,13 @@
       "license": "AGPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 7024,
+      "raw_pairs": 4439,
       "selected_examples": 600,
       "runtime_qualified": false,
       "source_receipt_sha256": "9403987476f902be7aad090d1d2a5d41f9011460810b12b3dd8e1eff216a0d84",
       "build_receipt_sha256": "6563b7f888fe6c78d0c1f148c08c146c62c203d9cd81c74d8fcd8e828daa380e",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "551c6cade6282b98f9c4125bd13468ecc901d8dcae5fa29a02910aa1ce3cb71c",
+      "pairs-native-summary_receipt_sha256": "24d30003cecb998d0bf664911260f6046552cd46210de3ce131d4833bd42fc30",
       "family_qualified": true
     },
     {
@@ -219,13 +221,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 1592,
-      "selected_examples": 542,
+      "raw_pairs": 1010,
+      "selected_examples": 549,
       "runtime_qualified": false,
       "source_receipt_sha256": "aa6c9c4014552a62462b45d952493c1e6e722ed972b57250861db75810becc27",
       "build_receipt_sha256": "e577ed98b7878fae3dcb35458be0d0b63ef79a308ea30fb2c1f72a493fa04192",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "d47e523f29ca60537b7a8ceca8ae98c944434660d450a9fec01fc680113de9a8",
+      "pairs-native-summary_receipt_sha256": "3e839354cc70b36215beb996e9c5b2b3ade12ada3aa2558e4692cbd6b2997f17",
       "family_qualified": true
     },
     {
@@ -261,13 +263,15 @@
       "split": "dev",
       "license": "AGPL-3.0",
       "acquired": true,
-      "native_built": false,
-      "raw_pairs": 0,
-      "selected_examples": 0,
+      "native_built": true,
+      "raw_pairs": 938,
+      "selected_examples": 441,
       "runtime_qualified": false,
       "source_receipt_sha256": "1e47fa3554b0a14b3e1af65ed553595b7738d8bb59426b66f217fc3d18223e20",
-      "family_qualified": false,
-      "pending_reason": "Native adapter/build pending"
+      "build_receipt_sha256": "60272da211fbb9a2426f587d6161f4cc05cec3df1d23684a9b8ae9baae78fa74",
+      "build_stage": "native_built",
+      "pairs-native-summary_receipt_sha256": "51c27f5d80c84f9f60fc650f6956be68d30d46f826aeb5970efc6e11edb0f464",
+      "family_qualified": true
     },
     {
       "repo": "elk-zone/elk",
@@ -290,13 +294,13 @@
       "license": "AGPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 12,
+      "raw_pairs": 9,
       "selected_examples": 0,
       "runtime_qualified": false,
       "source_receipt_sha256": "5e122586df52b505d05955a9ef54b7e2d2f4acfeefd778cf649f82f8dc8372e1",
       "build_receipt_sha256": "6f4d85c62f3ed8bf250bdbd59409241484b0117b7f6ab7b9b3de5774f8435e67",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "f6903df4f319191fa0f54446c5d69b784e8ba9e413a0aabc6a730e061acfb366",
+      "pairs-native-summary_receipt_sha256": "5e4f16ff4470a983353fef50633a8969e794532e37074c54f330b3d4f5eaa405",
       "family_qualified": false,
       "pending_reason": "Source-body coverage below family threshold"
     },
@@ -348,13 +352,13 @@
       "license": "MIT",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 5296,
-      "selected_examples": 600,
+      "raw_pairs": 4965,
+      "selected_examples": 606,
       "runtime_qualified": false,
       "source_receipt_sha256": "4c6f891a4ce8eedf8d2d6088ed0296e432e49de3d273b664fc3cf494b4d91565",
       "build_receipt_sha256": "955b48fd90f2bfe3d643f01af8dda4b8156107aebaf61beca4e52e27fb009ba7",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "db19b432951f0c4ca6b68b52adb7607c6121f9e6576c3e732fcfa26f928656ff",
+      "pairs-native-summary_receipt_sha256": "9e172c41a096525731a03045021bf19ad7ccd1e63d70d43a554ff81bef024943",
       "family_qualified": true
     },
     {
@@ -364,13 +368,13 @@
       "license": "GPL-3.0",
       "acquired": true,
       "native_built": true,
-      "raw_pairs": 214,
-      "selected_examples": 213,
+      "raw_pairs": 188,
+      "selected_examples": 188,
       "runtime_qualified": false,
       "source_receipt_sha256": "476525e06abf6f2503b7acb037127e4bdc3f24a7a0ab799ff72b735ab807b10b",
       "build_receipt_sha256": "4a06d01cf0fbe3be5a48501014be92ab372cb0e3097f498dd11a8e2373e3b6cf",
       "build_stage": "native_built",
-      "pairs-native-summary_receipt_sha256": "95895d57058758f5c1887a6c2ca0a887ad2525e4ef3a4059a32f634b34d817e6",
+      "pairs-native-summary_receipt_sha256": "f619c150f67031fea784c54eb868a095eb36ddfe673b9a4eab71c2d66f1fee6c",
       "family_qualified": true
     },
     {

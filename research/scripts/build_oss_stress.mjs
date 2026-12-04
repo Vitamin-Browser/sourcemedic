@@ -12,6 +12,7 @@ const args=process.argv.slice(2),repo=args[args.indexOf('--repo')+1],only=args.i
 if(!args.includes('--repo')||!repo.includes('/'))throw Error('Usage: build_oss_stress.mjs --repo OWNER/APP [--profile PROFILE]');
 const directory=path.join(local,'apps',repo.toLowerCase().replace('/','__')),nativeFile=path.join(directory,'build.json');
 const native=JSON.parse(fs.readFileSync(nativeFile));if(native.stage!=='native_built')throw Error('Native production build required');
+const authoredHashes=new Set(JSON.parse(fs.readFileSync(path.join(directory,'source.json'))).inventory.map(file=>file.sha256));
 const BUILDER_SHA=sha(fs.readFileSync(new URL(import.meta.url)));
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):[path.join(dir,e.name)]);
 const profiles=[
@@ -31,6 +32,13 @@ for(const profile of profiles){
  try{
   for(const file of walk(native.capture).filter(f=>/\.m?js$/.test(f))){
    const relative=path.relative(native.capture,file),input=fs.readFileSync(file,'utf8'),prior=path.join(native.evaluator_maps,relative+'.map');
+   const sourceMap=fs.existsSync(prior)?JSON.parse(fs.readFileSync(prior)):null;
+   if(profile.compiler==='javascript-obfuscator'&&!sourceMap?.sourcesContent?.some(text=>typeof text==='string'&&authoredHashes.has(sha(text)))){
+    inventory.push({path:relative,inputSha256:sha(input),outputSha256:sha(input),bytes:Buffer.byteLength(input),transformed:false,
+     reason:'No pinned first-party source in native map; retain real vendor/generated asset unchanged'});
+    if(sourceMap){const mapFile=path.join(stage,'maps',relative+'.map');fs.mkdirSync(path.dirname(mapFile),{recursive:true});fs.writeFileSync(mapFile,JSON.stringify(sourceMap));}
+    continue;
+   }
    const ast=parse(input,{sourceType:'unambiguous'}),module=ast.program.sourceType==='module';let code,map;
    if(profile.compiler==='terser'){
     const result=await minify({[relative]:input},{...profile.options,module,toplevel:module,
@@ -45,12 +53,13 @@ for(const profile of profiles){
    if(directive)code=code.slice(0,directive.start)+code.slice(directive.end);
    const output=path.join(stage,'capture',relative),mapFile=path.join(stage,'maps',relative+'.map');fs.mkdirSync(path.dirname(mapFile),{recursive:true});
    fs.writeFileSync(output,code);fs.writeFileSync(mapFile,JSON.stringify(map));
-   inventory.push({path:relative,inputSha256:sha(input),outputSha256:sha(code),mapSha256:sha(fs.readFileSync(mapFile)),bytes:Buffer.byteLength(code)});
+   inventory.push({path:relative,inputSha256:sha(input),outputSha256:sha(code),mapSha256:sha(fs.readFileSync(mapFile)),bytes:Buffer.byteLength(code),transformed:true});
    console.log(JSON.stringify({repo,profile:profile.id,file:relative,bytes:Buffer.byteLength(code)}));
   }
   const record={repo,revision:native.revision,split:native.split,profile:profile.id,stage:'stress_built',compiler:profile.compiler,
    compilerVersion:require(profile.compiler+'/package.json').version,options:profile.options,builderSha256:BUILDER_SHA,nativeReceiptSha256:sha(fs.readFileSync(nativeFile)),
    fullNativeCapture:true,sourceSampling:false,dependencyStubs:false,mapsComposedToAuthoredSource:true,
+   obfuscationSelection:'Whole assets containing pinned first-party source; real vendor/generated-only assets retained unchanged',
    runtimeQualified:false,sourceMapsInStudentInputs:false,files:inventory};
   fs.writeFileSync(path.join(stage,'build.json'),JSON.stringify(record,null,2)+'\n');fs.rmSync(target,{recursive:true,force:true});fs.renameSync(stage,target);completed=true;
   console.log(JSON.stringify({repo,profile:profile.id,stage:'stress_built',files:inventory.length}));

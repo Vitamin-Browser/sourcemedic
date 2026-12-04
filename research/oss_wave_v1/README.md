@@ -1,5 +1,11 @@
 # Broad OSS source reconstruction, first wave
 
+For the current scope-qualified curriculum and checked inference loop, see
+[the learning method](../../docs/research/source-learning-method.md). The
+numbers below describe the initial slice; `status.json` records current coverage.
+The active private `dataset` alias points to the current immutable revision.
+Use a new `--output` directory when assembling another revision.
+
 This pipeline creates production-build-to-source-body pairs from independently
 maintained OSS applications. It replaces the single-app naming-only data recipe
 for the next source-output candidate. It does not replace V11's production API.
