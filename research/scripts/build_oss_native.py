@@ -74,13 +74,14 @@ def build(row,recipe):
             install=['install','--ignore-scripts','--no-audit','--no-fund']
         else:install=['ci','--ignore-scripts','--no-audit','--no-fund']
         run=['exec','--','vite','build','--sourcemap','hidden']
-    node=tool('node-linux-x64','24.15.0')
+    node_version=recipe.get('node_version','24.15.0');node=tool('node-linux-x64',node_version)
     (cache/'bin').mkdir(exist_ok=True)
     launcher=cache/'bin'/kind;launcher.write_text('#!/bin/sh\nexec /node/bin/node /manager/'+cli+' "$@"\n');launcher.chmod(0o755)
     record={**row,'recipe':recipe,'package_manager':kind,'package_manager_version':version,'node':'24.15.0',
         'stage':'installing','lifecycle_scripts':False,'dependency_stubs':False,'source_maps_in_model_inputs':False,
         'native_configuration':True,'production_stage_only':True,'omitted_non_emitting_stages':['formatting','lint','standalone typecheck'],
         'runtime_qualified':False,'builder_sha256':LOADED_BUILDER_SHA}
+    record['node']=node_version
     write(status,record)
     environment={key:(row['revision']if value=='PINNED_REVISION'else'2026-12-04T00:00:00Z'if value=='PINNED_COMMIT_TIME'else value)for key,value in recipe.get('environment',{}).items()}
     def make_overlays(name):

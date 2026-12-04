@@ -1,4 +1,17 @@
 {
+  "nolanlawson/pinafore": {
+    "kind": "sapper-webpack", "workdir": ".", "output": "__sapper__/build/client", "node_version": "22.22.2",
+    "prepare_args": [["run", "before-build"]], "build_args": ["run", "sapper-build"],
+    "environment": {"NODE_ENV": "production"},
+    "scope": "Native Sapper production client/server compiler stage; static export crawling and backend journeys remain separate"
+  },
+  "jitsi/jitsi-meet": {
+    "kind": "webpack", "workdir": ".", "output": "build",
+    "prepare_args": [["exec", "--", "patch-package", "--error-on-fail"]],
+    "build_args": ["exec", "--", "webpack", "--mode", "production", "--devtool", "hidden-source-map"],
+    "environment": {"NODE_OPTIONS": "--max-old-space-size=6144"},
+    "scope": "Native Webpack production browser bundles and upstream dependency patches; Android preparation omitted"
+  },
   "actualbudget/actual": {
     "kind": "native-script",
     "workdir": ".",

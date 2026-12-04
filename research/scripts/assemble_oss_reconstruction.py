@@ -13,6 +13,12 @@ def content(row):
     user={'unit_kind':row['unitKind'],'requested_language':row['language'],'compiled_units':[
         {'asset':f'asset-{index+1}.js','kind':unit.get('kind','function_carrier'),'code':unit['code']}for index,unit in enumerate(row['compiled'])],
         'public_imports':row.get('moduleImports',[]),'context_kind':row['contextKind']}
+    if row.get('compiledContextComplete'):
+        assets={name:f'asset-{index+1}.js'for index,name in enumerate(dict.fromkeys(unit['asset']for unit in row['compiled']))}
+        order={key:i for i,key in enumerate(sorted({(unit['asset'],unit['start'],unit['end'])for unit in row['compiled']}))}
+        user['compiled_units']=[{'asset':assets[unit['asset']],'kind':unit.get('kind','function_carrier'),'code':unit['code'],
+            'primary':unit.get('primary',False),'declaration_kind':unit.get('declarationKind'),
+            'emission_order':order[(unit['asset'],unit['start'],unit['end'])]}for unit in row['compiled']]
     target={'unit_kind':row['unitKind'],'language':row['language'],'path':row['authoredPath'],'suggested_name':row.get('suggestedName'),'source':row['source']}
     return user,target
 def weighted(target):
@@ -37,7 +43,7 @@ def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50):
         if len(targets)>1:stats['conflicting_prompt_groups_excluded']+=1;continue
         if len({r['split']for r,_,_ in group})>1:stats['cross_split_duplicate_prompts_excluded']+=len(group);continue
         stats['exact_duplicates_collapsed']+=len(group)-1
-        accepted.append((key,*min(group,key=lambda x:(x[0]['family'],x[0]['authoredPath'],x[0]['authoredStart']))))
+        accepted.append((key,*min(group,key=lambda x:(x[0]['family'],x[0]['authoredPath'],x[0]['authoredStart'],x[0].get('profile','native-production')))))
     # A shared copied source body must not become a train/evaluation duplicate.
     by_body=collections.defaultdict(list)
     for entry in accepted:by_body[sha(entry[3]['source'].encode())].append(entry)
@@ -53,19 +59,29 @@ def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50):
     selected=[];family_reports={}
     for family,entries in sorted(families.items()):
         rng=random.Random('oss-source-v1:'+family)
-        rng.shuffle(entries);entries.sort(key=lambda x:x[1]['unitKind']!='module')
-        files=collections.Counter();take=[];kinds=collections.Counter()
-        for entry in entries:
+        rng.shuffle(entries)
+        buckets=collections.defaultdict(list)
+        for entry in entries:buckets[entry[1].get('profile','native-production')].append(entry)
+        for bucket in buckets.values():bucket.sort(key=lambda x:x[1]['unitKind']!='module')
+        queues=collections.deque(collections.deque(buckets[profile])for profile in sorted(buckets))
+        balanced=[]
+        while queues:
+            queue=queues.popleft();balanced.append(queue.popleft())
+            if queue:queues.append(queue)
+        files=collections.Counter();take=[];kinds=collections.Counter();units=collections.Counter();profiles=collections.Counter()
+        for entry in balanced:
             row=entry[1]
+            unit_key=(row['authoredPath'],row['authoredStart'],row['authoredEnd'])
+            if units[unit_key]>=2:stats['per_authored_unit_variant_cap']+=1;continue
             if files[row['authoredPath']]>=max_per_file:stats['per_file_cap']+=1;continue
             # Keep source modules represented without allowing them to erase
             # function supervision when a project has many tiny modules.
             if kinds[row['unitKind']]>=max_per_family*.7:continue
-            take.append(entry);files[row['authoredPath']]+=1;kinds[row['unitKind']]+=1
+            take.append(entry);files[row['authoredPath']]+=1;kinds[row['unitKind']]+=1;units[unit_key]+=1;profiles[row.get('profile','native-production')]+=1
             if len(take)>=max_per_family:break
         ready=len(take)>=min_per_family and len(files)>=5
         family_reports[family]={'split':entries[0][1]['split'],'qualified_candidates':len(entries),'selected':len(take)if ready else 0,
-            'authored_files':len(files),'unit_kinds':dict(kinds),'ready':ready,
+            'authored_files':len(files),'unit_kinds':dict(kinds),'compiler_profiles':dict(profiles),'ready':ready,
             'reason':None if ready else'insufficient distinct first-party source bodies for a representative family'}
         if ready:selected+=take
         else:stats['low_coverage_family_rows_deferred']+=len(take)
@@ -79,7 +95,7 @@ def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50):
             'loss_weights':weights,'example_weight':total/(len(family_sizes)*family_sizes[row['family']])if row['split']=='train'else 1.,
             'provenance':{'origin':row['origin'],'upstream':row['repo'],'project_id':row['projectId'],'revision':row['revision'],'split':row['split'],'wave':row['wave'],
                 'source_file':row['authoredPath'],'source_sha256':row['authoredSha256'],'source_start':row['authoredStart'],'source_end':row['authoredEnd'],
-                'compiled_sha256':row['compiledChunkSha256'],'map_sha256':row['mapSha256'],'license':row['license']},
+                'compiled_sha256':row['compiledChunkSha256'],'map_sha256':row['mapSha256'],'license':row['license'],'compiler_profile':row.get('profile','native-production')},
             'validation':{'native_build':True,'exact_pinned_source_alignment':True,'mapped_line_fraction':row['mappedLineFraction'],
                 'isolated_fragment_runtime_verified':False,'rl_eligible':False,'full_project_recovery_claim':False}}
         outputs[row['split']].append(record)
@@ -87,19 +103,25 @@ def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50):
         'family_balanced_loss_mass':True,'min_examples_per_family':min_per_family,'max_examples_per_family':max_per_family,
         'max_examples_per_authored_file':max_per_file,'source_maps_or_oracle_text_in_inputs':False}
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--max-per-family',type=int,default=600);args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--max-per-family',type=int,default=600)
+    parser.add_argument('--output',type=Path,default=LOCAL/'dataset');parser.add_argument('--include-stress',action='store_true');args=parser.parse_args()
     rows=[];receipts=[]
     for directory in sorted((LOCAL/'apps').iterdir()):
-        summary=directory/'pairs-native-summary.json';file=directory/'pairs-native.jsonl'
-        if not summary.exists()or not file.exists():continue
-        receipt=json.loads(summary.read_text())
-        if sha(file.read_bytes())!=receipt['pairsSha256']:raise ValueError('Pair file changed after audit')
-        build=directory/'build.json'
-        if not build.exists()or sha(build.read_bytes())!=receipt['buildReceiptSha256']or json.loads(build.read_text())['stage']!='native_built':
-            raise ValueError('Native build changed after source-pair extraction; re-extract this app')
-        rows.extend(json.loads(line)for line in file.read_text().splitlines()if line);receipts.append({'path':str(summary),'sha256':sha(summary.read_bytes())})
+        summaries=sorted(directory.glob('pairs-*-summary.json'))if args.include_stress else[directory/'pairs-native-summary.json']
+        for summary in summaries:
+            file=directory/(summary.name.removesuffix('-summary.json')+'.jsonl')
+            if not summary.exists()or not file.exists():continue
+            receipt=json.loads(summary.read_text());profile=receipt.get('profile','native')
+            if sha(file.read_bytes())!=receipt['pairsSha256']:raise ValueError('Pair file changed after audit')
+            build=directory/'build.json'if profile=='native'else directory/'profiles'/profile/'build.json'
+            if not build.exists()or sha(build.read_bytes())!=receipt['buildReceiptSha256']or json.loads(build.read_text())['stage']not in ['native_built','stress_built']:
+                raise ValueError('Compiler build changed after source-pair extraction; re-extract this app')
+            if profile!='native':
+                native=directory/'build.json'
+                if sha(native.read_bytes())!=json.loads(build.read_text())['nativeReceiptSha256']:raise ValueError('Stress input native build changed')
+            rows.extend(json.loads(line)for line in file.read_text().splitlines()if line);receipts.append({'path':str(summary),'sha256':sha(summary.read_bytes())})
     outputs,manifest=assemble(rows,args.max_per_family)
-    destination=LOCAL/'dataset';destination.mkdir(exist_ok=True)
+    destination=args.output;destination.mkdir(parents=True,exist_ok=True)
     manifest.update(wave='athelas-oss-source-v1',input_pairs=len(rows),input_receipts=receipts,builder_sha256=sha(Path(__file__).read_bytes()),splits={})
     for split in ['train','dev','heldout']:
         file=destination/(split+'.jsonl');file.write_text(''.join(json.dumps(row,separators=(',',':'))+'\n'for row in outputs[split]))
