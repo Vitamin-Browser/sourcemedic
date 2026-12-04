@@ -6,6 +6,8 @@ from importlib.metadata import version
 import json
 from pathlib import Path
 import re
+import sqlite3
+import sys
 from statistics import fmean
 
 REPO = "google/embeddinggemma-2"
@@ -26,7 +28,7 @@ def mean(values):
 
 
 class Encoder:
-    def __init__(self, path, threads):
+    def __init__(self, path, threads, cache_dir=None):
         import torch
         from sentence_transformers import SentenceTransformer
 
@@ -40,20 +42,40 @@ class Encoder:
             model_kwargs={"torch_dtype": torch.float32},
         )
         self.vectors = {}
+        self.cache=None
+        if cache_dir is not None:
+            cache_dir=Path(cache_dir);cache_dir.mkdir(parents=True,exist_ok=True)
+            identity=json.dumps({'repo':REPO,'revision':REVISION,'prompt':PROMPT,'dimension':DIMENSION,
+                'dtype':'float32','configuration':'text-only','versions':{name:version(name)for name in ['torch','transformers','sentence-transformers']}},sort_keys=True)
+            self.cache=sqlite3.connect(cache_dir/(sha256(identity.encode()).hexdigest()+'.sqlite'),timeout=120)
+            self.cache.execute('CREATE TABLE IF NOT EXISTS vectors (digest TEXT PRIMARY KEY, vector BLOB NOT NULL)')
 
     def add(self, texts):
         import numpy as np
 
         ordered = sorted(set(texts) - self.vectors.keys())
+        pending=[]
+        for text in ordered:
+            row=self.cache.execute('SELECT vector FROM vectors WHERE digest=?',(sha256(text.encode()).hexdigest(),)).fetchone()if self.cache else None
+            if row is not None:
+                vector=np.frombuffer(row[0],dtype='<f4').copy()
+                if vector.shape!=(DIMENSION,)or not np.isfinite(vector).all():raise ValueError('Invalid cached embedding')
+                self.vectors[text]=vector
+            else:pending.append(text)
+        ordered=sorted(pending,key=lambda text:(-len(text),text))
         if not ordered:
             return
-        vectors = self.model.encode(
-            ordered, prompt_name=PROMPT, truncate_dim=DIMENSION,
-            normalize_embeddings=True, batch_size=16, show_progress_bar=False,
-        )
-        if vectors.shape != (len(ordered), DIMENSION) or not np.isfinite(vectors).all():
-            raise ValueError("Unexpected or non-finite embeddings")
-        self.vectors.update(zip(ordered, vectors, strict=True))
+        for start in range(0,len(ordered),128):
+            batch=ordered[start:start+128]
+            vectors = self.model.encode(batch, prompt_name=PROMPT, truncate_dim=DIMENSION,
+                normalize_embeddings=True, batch_size=16, show_progress_bar=False)
+            if vectors.shape != (len(batch), DIMENSION) or not np.isfinite(vectors).all():
+                raise ValueError("Unexpected or non-finite embeddings")
+            self.vectors.update(zip(batch, vectors, strict=True))
+            if self.cache:
+                with self.cache:self.cache.executemany('INSERT OR REPLACE INTO vectors VALUES (?,?)',
+                    [(sha256(text.encode()).hexdigest(),np.asarray(vector,dtype='<f4').tobytes())for text,vector in zip(batch,vectors,strict=True)])
+            print(json.dumps({'embedding_texts_completed':min(start+128,len(ordered)),'uncached_texts':len(ordered)}),file=sys.stderr,flush=True)
 
     def cosine(self, a, b):
         if a == b:
@@ -98,6 +120,7 @@ def summarize(rows):
         "meanRenamedDelta": mean([row["delta"] for row in renamed]),
         "meanRenamedIdentifierCosine": mean([row["identifierCosine"] for row in renamed
                                             if row["identifierCosine"] is not None]),
+        "meanIdentifierCosine": mean([row["identifierCosine"] for row in rows if row["identifierCosine"]is not None]),
     }
 
 
@@ -163,6 +186,7 @@ def main():
     parser.add_argument("--download", action="store_true", help="Fetch the pinned model into the Hugging Face cache")
     parser.add_argument("--output", type=Path, help="Write a separate semantic report")
     parser.add_argument("--threads", type=int, default=4, help="CPU inference threads")
+    parser.add_argument('--cache-dir',type=Path,help='Private, resumable embedding cache keyed by model revision and library versions')
     args = parser.parse_args()
     calibrating = args.calibrate or args.calibration_file is not None
     if not (args.download or calibrating or args.results):
@@ -176,7 +200,7 @@ def main():
     if not (calibrating or args.results):
         print(path)
         return
-    encoder = Encoder(path, args.threads)
+    encoder = Encoder(path, args.threads,args.cache_dir)
     report = {"model": REPO, "revision": REVISION, "configuration": "270M text-only",
               "dtype": "float32", "device": "cpu", "prompt": PROMPT, "dimensions": DIMENSION,
               "versions": {package: version(package) for package in ("sentence-transformers", "transformers", "torch")},

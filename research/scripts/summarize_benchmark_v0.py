@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import random
 import statistics
+from compare_embedding_statistics import compare as compare_embeddings
 
 REPO=Path(__file__).resolve().parents[2]
 RUN=REPO/'.local/benchmark-comparison-v11-base'
@@ -54,7 +55,10 @@ def main():
     if calibration.exists():
         checked=json.loads(calibration.read_text())
         report['embedding_metric_calibration']={key:checked[key]for key in ['model','revision','configuration','dtype','device','versions','metric','calibration']}
-        report['embedding_metric_calibration']['full_benchmark_embedding_scores_withheld']=True
+        report['embedding_metric_calibration']['full_benchmark_embedding_scores_withheld']=False
+    semantic_files=[RUN/label/'semantic.json'for label in LABELS]
+    if all(file.exists()for file in semantic_files):
+        report['paired_embedding_diagnostic']=compare_embeddings(*(json.loads(file.read_text())for file in semantic_files))
     # Keep detailed runtime inventory and local artifact paths in the private run record.
     report['model_configuration']={k:v for k,v in report['model_configuration'].items()if k not in ['runtime_hashes']}
     destination=REPO/'benchmarks/results';destination.mkdir(exist_ok=True)
@@ -85,10 +89,21 @@ def main():
         'the base service explicitly used `--allow-base-model`.',
         '',f'Corpus SHA-256: `{a["manifestSha256"]}`. Qualification SHA-256: `{a["qualificationSha256"]}`.',
         '', 'The offline embedding sanity calibration was rerun and preferred the acceptable alternative in only '
-        '1/7 pairs. Full benchmark embedding scores were withheld; the metric does not determine the comparison.',
+        '1/7 pairs. Embedding scores are reported as diagnostics and do not determine semantic correctness.',
         '', '[Machine-readable aggregates](../../benchmarks/results/v0-athelas-v11-vs-inkling-mini.json). '
         'Private originals, oracle maps, per-binding excerpts and complete responses remain in the local run directory. '
         'These results do not establish reliable recovery of arbitrary production SPAs.','']
+    if 'paired_embedding_diagnostic'in report:
+        sa,sb=[aggregate[label]['semantic_diagnostic']['summary']for label in LABELS]
+        paired=report['paired_embedding_diagnostic'];lo,hi=paired['exploratory_family_bootstrap_95_percentile_interval']
+        lines[-1:-1]=['',f'On {paired["matched_bindings"]:,} matched observable bindings, output cosine is '
+            f'{sa["meanOutputCosine"]:.4f} for Athelas and {sb["meanOutputCosine"]:.4f} for base; '
+            f'the shared untouched-input cosine is {sa["meanInputCosine"]:.4f}. '
+            f'Athelas is higher in {sum(v>0 for v in paired["family_output_cosine_gaps"].values())}/{paired["families"]} families. '
+            f'The equal-family paired gap is {paired["family_macro_output_cosine_gap"]:.4f}, exploratory 95% '
+            f'paired-family bootstrap interval [{lo:.4f}, {hi:.4f}]. '
+            'The 694 unobserved bindings are excluded from both embedding scores. '
+            'These cosine values are not percentages correct; near-identical code structure dominates this diagnostic.','']
     docs=REPO/'docs/benchmarks';docs.mkdir(exist_ok=True)
     (docs/'v0-athelas-v11-vs-inkling-mini.md').write_text('\n'.join(lines))
     print(json.dumps({label:result['family_macro']for label,result in aggregate.items()},indent=2))

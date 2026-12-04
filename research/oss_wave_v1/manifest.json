@@ -1,0 +1,565 @@
+{
+  "wave": "athelas-oss-source-v1",
+  "origin": "Generated from fresh canonical OSS app families, not synthetic templates",
+  "apps": [
+    {
+      "repo": "actualbudget/actual",
+      "project_id": 486815039,
+      "family": "actualbudget/actual",
+      "revision": "53b3b132b6f5de145c8496151ed2c5994d5b1808",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "actualbudget/actual",
+        "actualbudget/actual-server",
+        "jlongster/actual"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "reuse_acquired_only_tree": "spa/benchmarks/training-sources/actualbudget_actual_53b3b132b6f5"
+    },
+    {
+      "repo": "jitsi/jitsi-meet",
+      "project_id": 15225670,
+      "family": "jitsi/jitsi-meet",
+      "revision": "fa45d7fcc55456c1ddd0b8e33fa6d15fca542212",
+      "license": "Apache-2.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "jitsi/jitsi-meet",
+        "jitsi/meet.jit.si"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "reuse_acquired_only_tree": "spa/benchmarks/training-sources/jitsi_jitsi-meet_fa45d7fcc554"
+    },
+    {
+      "repo": "drawdb-io/drawdb",
+      "project_id": 667110339,
+      "family": "drawdb-io/drawdb",
+      "revision": "e0832ef924842ec3e04181f58bde1b8b37410f27",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "drawdb-io/drawdb"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "chartdb/chartdb",
+      "project_id": 838212912,
+      "family": "chartdb/chartdb",
+      "revision": "ee95448d154cfdcf65264c45745f440c0480ef84",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "chartdb/chartdb"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "dullage/flatnotes",
+      "project_id": 392310812,
+      "family": "dullage/flatnotes",
+      "revision": "7f5b773c9cb37cc84978079ed4790e7de38d3970",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "dullage/flatnotes"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "cheeaun/phanpy",
+      "project_id": 575800196,
+      "family": "cheeaun/phanpy",
+      "revision": "261e68bf9bf2230ce603a1ab3e94f64d2ce89b7c",
+      "license": "MIT",
+      "framework_hint": "preact",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "cheeaun/phanpy"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "CorentinTh/it-tools",
+      "project_id": 253222599,
+      "family": "corentinth/it-tools",
+      "revision": "d505845f918e946ec300af7b36efc107e2f66e9e",
+      "license": "GPL-3.0",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "CorentinTh/it-tools"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "lissy93/dashy",
+      "project_id": 343078060,
+      "family": "lissy93/dashy",
+      "revision": "98fc80b765146445d00fd198e2cda0b239345a10",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "Lissy93/dashy",
+        "lissy93/dashy"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Yqnn/svg-path-editor",
+      "project_id": 260776764,
+      "family": "yqnn/svg-path-editor",
+      "revision": "a9ab6346a09af07b75c221e267c4cf87b3c9044e",
+      "license": "AGPL-3.0",
+      "framework_hint": "angular",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "heldout",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "Yqnn/svg-path-editor"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "docmost/docmost",
+      "project_id": 674295265,
+      "family": "docmost/docmost",
+      "revision": "9974682ab98b9bf1f7eb4f7f62fc475e07738c4a",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "heldout",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "docmost/docmost"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "firecamp-dev/firecamp",
+      "project_id": 641935358,
+      "family": "firecamp-dev/firecamp",
+      "revision": "00c9eae71e3cb442da878ff6bed458c67e4a2620",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "firecamp-dev/firecamp"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "usebruno/bruno",
+      "project_id": 542284380,
+      "family": "usebruno/bruno",
+      "revision": "72d6a7f575bb01ff3961263cae5ed1d4b9fd4b0c",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "usebruno/bruno"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "pocketbase/pocketbase",
+      "project_id": 510607652,
+      "family": "pocketbase/pocketbase",
+      "revision": "7f2773ec234b62d0b80ca47c508397cb3d0da3ea",
+      "license": "MIT",
+      "framework_hint": "svelte",
+      "archived": true,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "pocketbase/pocketbase"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "standardnotes/app",
+      "project_id": 75675698,
+      "family": "standardnotes/app",
+      "revision": "3caac22ffad767e1f1f7b6e9469e1de0204004e7",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "standardnotes/app"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "wg-easy/wg-easy",
+      "project_id": 369764441,
+      "family": "wg-easy/wg-easy",
+      "revision": "e4bf1b181e2ca0095c87b8a3ce6f6efdcf8821ee",
+      "license": "AGPL-3.0",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "heldout",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "wg-easy/wg-easy"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "nolanlawson/pinafore",
+      "project_id": 116539127,
+      "family": "nolanlawson/pinafore",
+      "revision": "eb975d82258f4e7d45f65b97c146e241c76a432d",
+      "license": "AGPL-3.0",
+      "framework_hint": "svelte",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "nolanlawson/pinafore",
+        "pinefore-org/pinefore"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "elk-zone/elk",
+      "project_id": 565661866,
+      "family": "elk-zone/elk",
+      "revision": "8b6ffc779891afa4282fd50545e90719a5e575b7",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "elk-zone/elk"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "cinnyapp/cinny",
+      "project_id": 359156123,
+      "family": "cinnyapp/cinny",
+      "revision": "cb72a2a5e75f11d3577d8a87587042604c1baabe",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "cinnyapp/cinny"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "makeplane/plane",
+      "project_id": 568098118,
+      "family": "makeplane/plane",
+      "revision": "3ad2c27f1c52160af396d7dfca207bdbdef37d1b",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "makeplane/plane",
+        "plane/plane"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "appsmithorg/appsmith",
+      "project_id": 275993885,
+      "family": "appsmithorg/appsmith",
+      "revision": "c15a27bc4f65be1d86e4af8186fcf9618a0ad058",
+      "license": "Apache-2.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "appsmithorg/appsmith"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "ToolJet/ToolJet",
+      "project_id": 352933140,
+      "family": "tooljet/tooljet",
+      "revision": "1457aa8d1df81736722478b1669bf0ef67fc216f",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "ToolJet/ToolJet"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "silverbulletmd/silverbullet",
+      "project_id": 459944886,
+      "family": "silverbulletmd/silverbullet",
+      "revision": "353bbaec598b4d55b918320bdab026f21a3a9866",
+      "license": "MIT",
+      "framework_hint": "typescript",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "silverbulletmd/silverbullet"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "beromir/Servas",
+      "project_id": 491013693,
+      "family": "beromir/servas",
+      "revision": "7a14dace02d837bde082beeb100d38cd03c41487",
+      "license": "GPL-3.0",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "beromir/Servas"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "liriliri/aya",
+      "project_id": 872380225,
+      "family": "liriliri/aya",
+      "revision": "44c02f752a50a0f4be473ba7de452f0d2050fc83",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v1",
+      "aliases_checked": [
+        "liriliri/aya"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    }
+  ],
+  "rejected_candidates": [
+    {
+      "repo": "bastienwirtz/homer",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "gristlabs/grist-core",
+      "reason": "prior project use in recorded history"
+    },
+    {
+      "repo": "requestly/requestly",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "xiaoju-survey/xiaoju-survey",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "Budibase/budibase",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "getredash/redash",
+      "reason": "prior project use in recorded history"
+    },
+    {
+      "repo": "metabase/metabase",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "johannesjo/super-productivity",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "plankanban/planka",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "vikunja/vikunja",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "mattermost/focalboard",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "windmill-labs/windmill",
+      "reason": "missing canonical identity or pinned revision"
+    },
+    {
+      "repo": "kestra-io/kestra",
+      "reason": "prior project use in recorded history"
+    },
+    {
+      "repo": "apache/superset",
+      "reason": "prior project use in recorded history"
+    }
+  ],
+  "history_audit_sha256": "fbf47b7cd66cb5d42d81d1d3fe8ed8c38bdd9b37ca839434c805be8fc6466110",
+  "canonical_metadata_sha256": "f2a84fd6b04a01f09b71e66e95baabbb9980d8b0c9173682f8440d5c14dfba10",
+  "pinned_metadata_sha256": "cd299f5a1e0c5f717f268d07c103a3291c67de8ae316ee1661e663b62893bf67",
+  "training_task": "compiled code to authored functions and modules; names are auxiliary targets",
+  "policy": {
+    "no_maps_or_authored_source_in_model_inputs": true,
+    "whole_app_split": true,
+    "no_positive_fragment_runtime_rewards": true,
+    "compiler_variants_not_independent_families": true,
+    "source_pair_validity": "successful complete native production build and exact pinned source-map alignment",
+    "runtime_coverage_reported_separately": true,
+    "no_single_app_dominates_training": true
+  }
+}

@@ -1,0 +1,110 @@
+"""Balance independent apps and keep executable source bodies as the SFT target."""
+import argparse
+import collections
+import hashlib
+import json
+from pathlib import Path
+import random
+
+ROOT=Path(__file__).resolve().parents[1];LOCAL=ROOT.parent/'.local/oss-wave-v1'
+SYSTEM='''Recover readable source from production JavaScript. Return one JSON object with unit_kind, language, path, suggested_name, and source. For a function, source must contain the complete function expression or declaration and path suggests its containing module. For a module, source must contain the complete authored-style module. Restore meaningful names and control structure while preserving the program's behavior. Use the compiled units and public imports as evidence. Output source code, not a rename manifest. Compiler optimizations can remove information, so exact original comments, types, paths and architecture are not uniquely recoverable. The supplied language is the requested output language.'''
+def sha(value):return hashlib.sha256(value).hexdigest()
+def content(row):
+    user={'unit_kind':row['unitKind'],'requested_language':row['language'],'compiled_units':[
+        {'asset':f'asset-{index+1}.js','kind':unit.get('kind','function_carrier'),'code':unit['code']}for index,unit in enumerate(row['compiled'])],
+        'public_imports':row.get('moduleImports',[]),'context_kind':row['contextKind']}
+    target={'unit_kind':row['unitKind'],'language':row['language'],'path':row['authoredPath'],'suggested_name':row.get('suggestedName'),'source':row['source']}
+    return user,target
+def weighted(target):
+    text=json.dumps(target,separators=(',',':'),ensure_ascii=True)
+    start=text.index('"source":')+len('"source":');end=start+len(json.dumps(target['source'],ensure_ascii=True))
+    return text,{'version':'semantic-values-v1','default':.15,'normalize':'example','spans':[
+        {'start':start,'end':end,'weight':1.5,'path':['source']},{'start':len(text)-1,'end':len(text),'weight':1.,'path':[]}]}
+def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50):
+    grouped=collections.defaultdict(list);counts=collections.Counter();stats=collections.Counter()
+    for row in rows:
+        user,target=content(row);encoded=json.dumps(user,sort_keys=True,separators=(',',':'))
+        if len(encoded)>56000:stats['oversize_complete_context']+=1;continue
+        # Bound the entire rendered conversation, including escaped target text.
+        # Non-ASCII dictionaries can expand substantially in JSON. No row is
+        # truncated to fit: complete source units are kept or excluded.
+        if len(SYSTEM.encode())+len(encoded.encode())+len(json.dumps(target,separators=(',',':'),ensure_ascii=True).encode())>60000:
+            stats['oversize_complete_conversation']+=1;continue
+        key=sha((SYSTEM+encoded).encode());grouped[key].append((row,user,target))
+    accepted=[]
+    for key,group in grouped.items():
+        targets={json.dumps(target,sort_keys=True)for _,_,target in group}
+        if len(targets)>1:stats['conflicting_prompt_groups_excluded']+=1;continue
+        if len({r['split']for r,_,_ in group})>1:stats['cross_split_duplicate_prompts_excluded']+=len(group);continue
+        stats['exact_duplicates_collapsed']+=len(group)-1
+        accepted.append((key,*min(group,key=lambda x:(x[0]['family'],x[0]['authoredPath'],x[0]['authoredStart']))))
+    # A shared copied source body must not become a train/evaluation duplicate.
+    by_body=collections.defaultdict(list)
+    for entry in accepted:by_body[sha(entry[3]['source'].encode())].append(entry)
+    filtered=[]
+    for entries in by_body.values():
+        splits={x[1]['split']for x in entries}
+        keep=max(splits,key=lambda s:{'train':0,'dev':1,'heldout':2}[s])
+        for entry in entries:
+            if entry[1]['split']!=keep:stats['cross_split_duplicate_targets_excluded']+=1
+            else:filtered.append(entry)
+    families=collections.defaultdict(list)
+    for entry in filtered:families[entry[1]['family']].append(entry)
+    selected=[];family_reports={}
+    for family,entries in sorted(families.items()):
+        rng=random.Random('oss-source-v1:'+family)
+        rng.shuffle(entries);entries.sort(key=lambda x:x[1]['unitKind']!='module')
+        files=collections.Counter();take=[];kinds=collections.Counter()
+        for entry in entries:
+            row=entry[1]
+            if files[row['authoredPath']]>=max_per_file:stats['per_file_cap']+=1;continue
+            # Keep source modules represented without allowing them to erase
+            # function supervision when a project has many tiny modules.
+            if kinds[row['unitKind']]>=max_per_family*.7:continue
+            take.append(entry);files[row['authoredPath']]+=1;kinds[row['unitKind']]+=1
+            if len(take)>=max_per_family:break
+        ready=len(take)>=min_per_family and len(files)>=5
+        family_reports[family]={'split':entries[0][1]['split'],'qualified_candidates':len(entries),'selected':len(take)if ready else 0,
+            'authored_files':len(files),'unit_kinds':dict(kinds),'ready':ready,
+            'reason':None if ready else'insufficient distinct first-party source bodies for a representative family'}
+        if ready:selected+=take
+        else:stats['low_coverage_family_rows_deferred']+=len(take)
+    family_sizes=collections.Counter(row['family']for _,row,_,_ in selected if row['split']=='train')
+    total=sum(family_sizes.values());outputs=collections.defaultdict(list)
+    for key,row,user,target in selected:
+        text,weights=weighted(target)
+        record={'id':'oss-source-'+sha((row['family']+key+text).encode())[:24],'split':row['split'],'family':row['family'],
+            'source_kind':'oss-authored-source-reconstruction-v1','task_type':row['unitKind'],'messages':[
+                {'role':'system','content':SYSTEM},{'role':'user','content':json.dumps(user,separators=(',',':'))},{'role':'assistant','content':text}],
+            'loss_weights':weights,'example_weight':total/(len(family_sizes)*family_sizes[row['family']])if row['split']=='train'else 1.,
+            'provenance':{'origin':row['origin'],'upstream':row['repo'],'project_id':row['projectId'],'revision':row['revision'],'split':row['split'],'wave':row['wave'],
+                'source_file':row['authoredPath'],'source_sha256':row['authoredSha256'],'source_start':row['authoredStart'],'source_end':row['authoredEnd'],
+                'compiled_sha256':row['compiledChunkSha256'],'map_sha256':row['mapSha256'],'license':row['license']},
+            'validation':{'native_build':True,'exact_pinned_source_alignment':True,'mapped_line_fraction':row['mappedLineFraction'],
+                'isolated_fragment_runtime_verified':False,'rl_eligible':False,'full_project_recovery_claim':False}}
+        outputs[row['split']].append(record)
+    return outputs,{'filters':dict(stats),'families':family_reports,'supervision':'complete authored function/module bodies; no legacy synthetic rehearsal',
+        'family_balanced_loss_mass':True,'min_examples_per_family':min_per_family,'max_examples_per_family':max_per_family,
+        'max_examples_per_authored_file':max_per_file,'source_maps_or_oracle_text_in_inputs':False}
+def main():
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--max-per-family',type=int,default=600);args=parser.parse_args()
+    rows=[];receipts=[]
+    for directory in sorted((LOCAL/'apps').iterdir()):
+        summary=directory/'pairs-native-summary.json';file=directory/'pairs-native.jsonl'
+        if not summary.exists()or not file.exists():continue
+        receipt=json.loads(summary.read_text())
+        if sha(file.read_bytes())!=receipt['pairsSha256']:raise ValueError('Pair file changed after audit')
+        build=directory/'build.json'
+        if not build.exists()or sha(build.read_bytes())!=receipt['buildReceiptSha256']or json.loads(build.read_text())['stage']!='native_built':
+            raise ValueError('Native build changed after source-pair extraction; re-extract this app')
+        rows.extend(json.loads(line)for line in file.read_text().splitlines()if line);receipts.append({'path':str(summary),'sha256':sha(summary.read_bytes())})
+    outputs,manifest=assemble(rows,args.max_per_family)
+    destination=LOCAL/'dataset';destination.mkdir(exist_ok=True)
+    manifest.update(wave='athelas-oss-source-v1',input_pairs=len(rows),input_receipts=receipts,builder_sha256=sha(Path(__file__).read_bytes()),splits={})
+    for split in ['train','dev','heldout']:
+        file=destination/(split+'.jsonl');file.write_text(''.join(json.dumps(row,separators=(',',':'))+'\n'for row in outputs[split]))
+        manifest['splits'][split]={'examples':len(outputs[split]),'families':len({r['family']for r in outputs[split]}),'sha256':sha(file.read_bytes())}
+    (destination/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    print(json.dumps({'splits':manifest['splits'],'filters':manifest['filters']},indent=2))
+
+if __name__=='__main__':main()

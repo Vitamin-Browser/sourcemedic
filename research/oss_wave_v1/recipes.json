@@ -1,0 +1,149 @@
+{
+  "actualbudget/actual": {
+    "kind": "native-script",
+    "workdir": ".",
+    "output": "packages/desktop-client/build",
+    "build_args": [
+      "workspace", "@actual-app/web", "exec", "vite", "build", "--mode=browser", "--sourcemap", "hidden"
+    ],
+    "prepare_args": [["workspace", "@actual-app/crdt", "run", "build"], ["workspace", "plugins-service", "run", "build"], ["workspace", "@actual-app/core", "run", "build"]],
+    "scope": "Native workspace dependency builds and browser Vite production stage invoked directly; archive has no git metadata for Lage cache. Native identifier-mangling policy retained; not a hard-mangled profile."
+  },
+  "docmost/docmost": {
+    "kind": "vite", "workdir": "apps/client", "install_workdir": ".", "output": "apps/client/dist",
+    "prepare_args": [["--filter", "@docmost/base-formula", "run", "build"], ["--filter", "@docmost/editor-ext", "run", "build"]],
+    "environment": {"NODE_OPTIONS": "--max-old-space-size=8192"},
+    "scope": "Native production client compiler and actual workspace dependencies; server deployment is separate"
+  },
+  "drawdb-io/drawdb": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist"
+  },
+  "chartdb/chartdb": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist",
+    "environment": {
+      "NODE_OPTIONS": "--max-old-space-size=8192"
+    }
+  },
+  "dullage/flatnotes": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "client/dist"
+  },
+  "cheeaun/phanpy": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist",
+    "environment": {
+      "PHANPY_COMMIT_HASH": "PINNED_REVISION",
+      "PHANPY_COMMIT_TIME": "PINNED_COMMIT_TIME",
+      "PHANPY_BUILD_TIME": "PINNED_COMMIT_TIME"
+    }
+  },
+  "CorentinTh/it-tools": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist"
+  },
+  "lissy93/dashy": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist"
+  },
+  "pocketbase/pocketbase": {
+    "kind": "vite",
+    "workdir": "ui",
+    "output": "ui/dist"
+  },
+  "cinnyapp/cinny": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist"
+  },
+  "beromir/Servas": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "public/build"
+  },
+  "liriliri/aya": {
+    "kind": "vite",
+    "workdir": ".",
+    "output": "dist/renderer",
+    "scope": "complete Electron renderer production stage; desktop backend is separate",
+    "allow_generated_lock": true,
+    "install_json_overrides": {
+      "package.json": [
+        {
+          "path": [
+            "devDependencies",
+            "custom-electron-titlebar"
+          ],
+          "value": "4.2.8"
+        }
+      ]
+    },
+    "dependency_resolution_note": "Select the declared compatible lower-bound release within upstream ^4.2.8 instead of a later release whose Electron peer range excludes upstream Electron 30"
+  },
+  "Yqnn/svg-path-editor": {
+    "kind": "angular",
+    "workdir": ".",
+    "output": "dist",
+    "build_args": [
+      "run",
+      "build-prod"
+    ],
+    "json_overrides": {
+      "angular.json": [
+        {
+          "path": [
+            "projects",
+            "svg-path-editor",
+            "architect",
+            "build",
+            "configurations",
+            "production",
+            "optimization"
+          ],
+          "value": {
+            "scripts": true,
+            "styles": true,
+            "fonts": {
+              "inline": false
+            }
+          }
+        },
+        {
+          "path": [
+            "projects",
+            "svg-path-editor",
+            "architect",
+            "build",
+            "configurations",
+            "production",
+            "sourceMap"
+          ],
+          "value": {
+            "scripts": true,
+            "styles": true,
+            "vendor": true,
+            "hidden": true
+          }
+        }
+      ]
+    },
+    "instrumentation_reason": "Keep upstream font URL external during offline build; native production script/style optimizations remain enabled, maps are private"
+  },
+  "silverbulletmd/silverbullet": {
+    "kind": "native-script",
+    "workdir": ".",
+    "output": "client_bundle/client",
+    "build_args": [
+      "run",
+      "build"
+    ],
+    "scope": "Native minified esbuild client and plug build; native linked source maps retained privately"
+  }
+}

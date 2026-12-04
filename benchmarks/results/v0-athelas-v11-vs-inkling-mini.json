@@ -86,7 +86,65 @@
       },
       "median_service_latency_ms": 11180.38,
       "median_response_tokens": 881,
-      "results_sha256": "f5eee0508bed320eff6923cae4c080925ce48f178b455eb9fee6c5c9b104f3b0"
+      "results_sha256": "f5eee0508bed320eff6923cae4c080925ce48f178b455eb9fee6c5c9b104f3b0",
+      "semantic_diagnostic": {
+        "model": "google/embeddinggemma-2",
+        "revision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+        "configuration": "270M text-only",
+        "dtype": "float32",
+        "device": "cpu",
+        "prompt": "SentenceSimilarity",
+        "dimensions": 256,
+        "versions": {
+          "sentence-transformers": "6.3.0",
+          "transformers": "5.26.0",
+          "torch": "2.15.0+cpu"
+        },
+        "metric": "diagnostic-only",
+        "resultsSha256": "f5eee0508bed320eff6923cae4c080925ce48f178b455eb9fee6c5c9b104f3b0",
+        "scorer_sha256": "a2f42942f8bffd4f1aa18ca0642f2f05d02d7a3ddd02b048026c31fca387c4fc",
+        "matched_coverage_required": true,
+        "calibration_gate": {
+          "headline_eligible": false,
+          "reason": "Existing sanity calibration ranked only 1/7 pairs correctly; no calibrated semantic-quality claim"
+        },
+        "summary": {
+          "grounded": 2360,
+          "excludedByBrowser": 0,
+          "unobserved": 694,
+          "scored": 1666,
+          "meanInputCosine": 0.9122758276608526,
+          "meanOutputCosine": 0.9419855587765807,
+          "meanDelta": 0.029709731115728152,
+          "renamed": 1317,
+          "meanRenamedDelta": 0.032772224421924775,
+          "meanRenamedIdentifierCosine": 0.9397205348476642,
+          "meanIdentifierCosine": 0.9196708211420517,
+          "familyMacroDelta": 0.028378121233259414,
+          "byProfile": {
+            "compiled": {
+              "scored": 841,
+              "meanInputCosine": 0.911860556650672,
+              "meanOutputCosine": 0.9383090840792118,
+              "meanDelta": 0.026448527428539696,
+              "renamed": 665,
+              "meanRenamedDelta": 0.030472923042182635,
+              "meanRenamedIdentifierCosine": 0.9391700914356766,
+              "meanIdentifierCosine": 0.9193163449427763
+            },
+            "minified": {
+              "scored": 825,
+              "meanInputCosine": 0.9126991524118365,
+              "meanOutputCosine": 0.9457333348014137,
+              "meanDelta": 0.03303418238957723,
+              "renamed": 652,
+              "meanRenamedDelta": 0.035117370767827415,
+              "meanRenamedIdentifierCosine": 0.9402803656666778,
+              "meanIdentifierCosine": 0.9200309446337176
+            }
+          }
+        }
+      }
     },
     "inkling-mini-base": {
       "cases": 24,
@@ -142,7 +200,65 @@
       },
       "median_service_latency_ms": 26296.3,
       "median_response_tokens": 4096,
-      "results_sha256": "a1365555a590b98fe6ff55729238130a43a9a945bc012ca9c42a74e24f0efa62"
+      "results_sha256": "a1365555a590b98fe6ff55729238130a43a9a945bc012ca9c42a74e24f0efa62",
+      "semantic_diagnostic": {
+        "model": "google/embeddinggemma-2",
+        "revision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+        "configuration": "270M text-only",
+        "dtype": "float32",
+        "device": "cpu",
+        "prompt": "SentenceSimilarity",
+        "dimensions": 256,
+        "versions": {
+          "sentence-transformers": "6.3.0",
+          "transformers": "5.26.0",
+          "torch": "2.15.0+cpu"
+        },
+        "metric": "diagnostic-only",
+        "resultsSha256": "a1365555a590b98fe6ff55729238130a43a9a945bc012ca9c42a74e24f0efa62",
+        "scorer_sha256": "a2f42942f8bffd4f1aa18ca0642f2f05d02d7a3ddd02b048026c31fca387c4fc",
+        "matched_coverage_required": true,
+        "calibration_gate": {
+          "headline_eligible": false,
+          "reason": "Existing sanity calibration ranked only 1/7 pairs correctly; no calibrated semantic-quality claim"
+        },
+        "summary": {
+          "grounded": 2360,
+          "excludedByBrowser": 0,
+          "unobserved": 694,
+          "scored": 1666,
+          "meanInputCosine": 0.9122758276608526,
+          "meanOutputCosine": 0.9180178269475591,
+          "meanDelta": 0.005741999286706565,
+          "renamed": 85,
+          "meanRenamedDelta": 0.034554022901198446,
+          "meanRenamedIdentifierCosine": 0.9273720142387208,
+          "meanIdentifierCosine": 0.8566881040707865,
+          "familyMacroDelta": 0.006031942419552763,
+          "byProfile": {
+            "compiled": {
+              "scored": 841,
+              "meanInputCosine": 0.911860556650672,
+              "meanOutputCosine": 0.9161548634346544,
+              "meanDelta": 0.004294306783982321,
+              "renamed": 22,
+              "meanRenamedDelta": 0.03201140056956898,
+              "meanRenamedIdentifierCosine": 0.9319694177670912,
+              "meanIdentifierCosine": 0.8547867435642136
+            },
+            "minified": {
+              "scored": 825,
+              "meanInputCosine": 0.9126991524118365,
+              "meanOutputCosine": 0.9199169206619263,
+              "meanDelta": 0.0072177682500897036,
+              "renamed": 63,
+              "meanRenamedDelta": 0.0354419227630373,
+              "meanRenamedIdentifierCosine": 0.9257406775028475,
+              "meanIdentifierCosine": 0.8586174600694808
+            }
+          }
+        }
+      }
     }
   },
   "paired_family_macro_f1_difference": 0.28186588651659966,
@@ -238,6 +354,32 @@
         }
       ]
     },
-    "full_benchmark_embedding_scores_withheld": true
+    "full_benchmark_embedding_scores_withheld": false
+  },
+  "paired_embedding_diagnostic": {
+    "matched_bindings": 1666,
+    "families": 8,
+    "family_output_cosine_gaps": {
+      "crossword": 0.0285800766314704,
+      "history-map": 0.028614611993002338,
+      "knitting": 0.025462338636661398,
+      "oral-history": 0.027512475138618833,
+      "planning": 0.0030914325823729067,
+      "pottery": 0.016355824939320595,
+      "timing": 0.02203274608313382,
+      "volunteer": 0.027119924505072904
+    },
+    "family_macro_output_cosine_gap": 0.02234617881370665,
+    "exploratory_family_bootstrap_95_percentile_interval": [
+      0.015900269754487283,
+      0.027152658350587118
+    ],
+    "bootstrap": {
+      "unit": "paired family",
+      "resamples": 100000,
+      "seed": 8743
+    },
+    "exploratory_exact_family_sign_flip_two_sided_p": 0.0078125,
+    "interpretation": "Conditional exploratory comparison on these existing families. Correlated bindings are not independent samples. Uncalibrated cosine does not establish semantic correctness or population generalization."
   }
 }

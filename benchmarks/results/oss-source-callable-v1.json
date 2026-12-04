@@ -1,0 +1,171 @@
+{
+  "protocol": "oss-source-callable-v1",
+  "cases": 61,
+  "coverage": {
+    "chartdb/chartdb": {
+      "split": "dev",
+      "availableFunctionPairs": 1997,
+      "examined": 809,
+      "attempted": 72,
+      "qualified": 20
+    },
+    "lissy93/dashy": {
+      "split": "dev",
+      "availableFunctionPairs": 493,
+      "examined": 422,
+      "attempted": 63,
+      "qualified": 20
+    },
+    "yqnn/svg-path-editor": {
+      "split": "heldout",
+      "availableFunctionPairs": 28,
+      "examined": 28,
+      "attempted": 3,
+      "qualified": 1
+    },
+    "docmost/docmost": {
+      "split": "heldout",
+      "availableFunctionPairs": 6176,
+      "examined": 1529,
+      "attempted": 109,
+      "qualified": 20
+    }
+  },
+  "cases_sha256": "5bc0e9e2d243bb0ebc456842de46377aaeb3c4593c5a117be7287442ed9cee20",
+  "harness_sha256": "4402ca34c4b2d87f10c5db59c937b75ee60c6492fb007fda651c12cc7be2f65a",
+  "inference_budget": {
+    "max_tokens": 8192,
+    "temperature": 0,
+    "effort": 0,
+    "attempts": 1
+  },
+  "models": {
+    "inkling-mini-base": {
+      "label": "inkling-mini-base",
+      "complete": true,
+      "overall": {
+        "cases": 61,
+        "errors": 0,
+        "source_compiles": 60,
+        "behavior_passed": 59,
+        "readability_reviewed": 0,
+        "whole_app_recovery_tested": false
+      },
+      "by_family": {
+        "chartdb/chartdb": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 19,
+          "behavior_passed": 19,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "docmost/docmost": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 19,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "lissy93/dashy": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 20,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "yqnn/svg-path-editor": {
+          "cases": 1,
+          "errors": 0,
+          "source_compiles": 1,
+          "behavior_passed": 1,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        }
+      },
+      "limits": [
+        "Closed callable functions only; selection excludes closures and browser dependencies",
+        "Generic probes are finite, not an equivalence proof",
+        "No full SPA rebuild, browser journey, module decomposition or architecture claim",
+        "Small development/held-out family subset; no arbitrary-SPA generalization claim"
+      ],
+      "semantic_quality_claim": false,
+      "production_changed": false,
+      "app_macro_behavior_pass_fraction": 0.975,
+      "results_sha256": "a8d88c1a59f5451ae56f0efbb516cab5d40dce076d4ac86023365cad7208d4aa",
+      "responses_sha256": "464f35f2be29c90c59b128d958deebae8ba9a0967c869b0fe454ca2548039344"
+    },
+    "athelas-v11": {
+      "label": "athelas-v11",
+      "complete": true,
+      "overall": {
+        "cases": 61,
+        "errors": 0,
+        "source_compiles": 55,
+        "behavior_passed": 44,
+        "readability_reviewed": 0,
+        "whole_app_recovery_tested": false
+      },
+      "by_family": {
+        "chartdb/chartdb": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 14,
+          "behavior_passed": 11,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "docmost/docmost": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 19,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "lissy93/dashy": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 13,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "yqnn/svg-path-editor": {
+          "cases": 1,
+          "errors": 0,
+          "source_compiles": 1,
+          "behavior_passed": 1,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        }
+      },
+      "limits": [
+        "Closed callable functions only; selection excludes closures and browser dependencies",
+        "Generic probes are finite, not an equivalence proof",
+        "No full SPA rebuild, browser journey, module decomposition or architecture claim",
+        "Small development/held-out family subset; no arbitrary-SPA generalization claim"
+      ],
+      "semantic_quality_claim": false,
+      "production_changed": false,
+      "app_macro_behavior_pass_fraction": 0.7875,
+      "results_sha256": "117803d925aaeec6ee7335af4c34834d65e67e7021f2462d1326549e0a32cf6d",
+      "responses_sha256": "6a11be5e9313f088e1bca4196e99ee16d9151e23933f74df7ee07b224a2888ad"
+    }
+  },
+  "readability_review_status": "not reviewed",
+  "embeddings_headline_eligible": false,
+  "limits": [
+    "Closed callable functions only; selection excludes closures and browser dependencies",
+    "Generic probes are finite, not an equivalence proof",
+    "No full SPA rebuild, browser journey, module decomposition or architecture claim",
+    "Small development/held-out family subset; no arbitrary-SPA generalization claim",
+    "Source-map authored targets and finite probes are grading-only",
+    "V11 uses a different training/output protocol; this tests transfer, not only naming",
+    "Public OSS exposure in base pretraining is unknown",
+    "Small four-app subset; one family has only one qualified case"
+  ],
+  "production_changed": false
+}

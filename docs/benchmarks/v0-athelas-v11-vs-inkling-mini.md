@@ -24,6 +24,8 @@ Runtime commit: `8a6c4d1d08441ea857e29116d74567ddb11b8eec`. Browser: `158.0.8127
 
 Corpus SHA-256: `7c38670cc14ff19874d6616f7534b763962cba7433025227c501d901b45df18d`. Qualification SHA-256: `37cb18b10f4556128ce1c1b9b18e67bbb0bc9c9826b09afe5828ae21b766bdde`.
 
-The offline embedding sanity calibration was rerun and preferred the acceptable alternative in only 1/7 pairs. Full benchmark embedding scores were withheld; the metric does not determine the comparison.
+The offline embedding sanity calibration was rerun and preferred the acceptable alternative in only 1/7 pairs. Embedding scores are reported as diagnostics and do not determine semantic correctness.
 
 [Machine-readable aggregates](../../benchmarks/results/v0-athelas-v11-vs-inkling-mini.json). Private originals, oracle maps, per-binding excerpts and complete responses remain in the local run directory. These results do not establish reliable recovery of arbitrary production SPAs.
+
+On 1,666 matched observable bindings, output cosine is 0.9420 for Athelas and 0.9180 for base; the shared untouched-input cosine is 0.9123. Athelas is higher in 8/8 families. The equal-family paired gap is 0.0223, exploratory 95% paired-family bootstrap interval [0.0159, 0.0272]. The 694 unobserved bindings are excluded from both embedding scores. These cosine values are not percentages correct; near-identical code structure dominates this diagnostic.
