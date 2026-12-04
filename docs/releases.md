@@ -25,3 +25,6 @@ Before a stable service release, verify a clean service install, a complete
 transformation with a local inference fixture and a live transformation with
 the pinned Athelas artifact. Record the runtime version, checkpoint revision and
 verification result.
+
+See the [Athelas handoff](athelas-handoff.md) for runtime ownership, checkpoint
+compatibility metadata, and the model release evidence.

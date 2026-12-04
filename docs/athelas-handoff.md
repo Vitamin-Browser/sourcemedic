@@ -1,0 +1,32 @@
+# Athelas and SourceMedic handoff
+
+The standalone repository owns the shared verification runtime, inference
+client, and prompt contract. Vitamin owns model training and evaluation. While
+Vitamin retains local runtime copies, it compares them with a pinned SourceMedic
+commit. When updating that pin, inspect the differences first and bring over
+only the reviewed runtime changes. Keep local fixes in a patch or commit while
+deciding whether they belong upstream. Changes in either repo require an
+explicit update to the other checkout.
+
+## Model compatibility record
+
+[The compatibility record](../service/config/athelas-compatibility.json)
+starts in `pending` status. After the Hugging Face artifact is available and
+has passed a clean-install smoke test, set it to `verified` and fill in these
+objects:
+
+| Object | Fields |
+| --- | --- |
+| `checkpoint` | `repository`, full Hub commit `revision`, `artifact_kind`, `base_model`, `base_model_revision`, and `tokenizer_revision` |
+| `runtime` | Tested SourceMedic Git `commit`, npm `client_version`, `prompt_version`, and `manifest_version` |
+| `verification` | Test `date`, serving `backend` and `backend_version`, and a `run_url` or repository path to evidence for the clean-install heal |
+
+Use the runtime commit that was actually tested. Include the serving command in
+the deployment guide and link it from the Hugging Face model card. The
+verification evidence should show a complete heal and its static verification
+result. If you request runtime parity, record the probes and result as well.
+
+When training needs a prompt or manifest change, land the reviewed runtime
+change, test it with the exported checkpoint, then update the model compatibility
+record and Vitamin's runtime pin. A client release can reuse a previously
+verified runtime and checkpoint combination.
