@@ -94,3 +94,9 @@ Use `--calibration-file PATH` with reviewed pairs in the same format as
 [the bundled examples](semantic-calibration.json).
 The semantic report never changes the primary lexical or behavior scores.
 [EmbeddingGemma 2 model card](https://huggingface.co/google/embeddinggemma-2)
+
+The initial CPU sanity check ranked the acceptable alternative above the hard
+negative in **1 of 7 pairs**. A known-good SourceMedic rename increased mean
+chunk cosine from 0.941 to 0.977 across two aligned bindings. These small probes
+show why delta is useful for inspection and why cosine should stay out of the
+headline score. The sample is too small to estimate agreement with human review.
