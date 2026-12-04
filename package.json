@@ -21,7 +21,7 @@
   "engines": {
     "node": ">=22"
   },
-  "license": "ISC",
+  "license": "MIT",
   "scripts": {
     "test": "node --test test.js"
   },
