@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {checkEffects} from '../benchmarks/oss_source/effectful_check.mjs';
+const unit={unit_kind:'function',requested_language:'js',compiled_units:[{code:'(state,item)=>(state[item.id]=0,state)'}]};
+const answer={unit_kind:'function',language:'js',path:'state.js',suggested_name:'updateState',source:'(state,item)=>{state[item.id]=0;return state}'};
+assert.equal(checkEffects(unit,answer).accepted,true);
+const immutable=checkEffects(unit,{...answer,source:'(state,item)=>({...state,[item.id]:0})'});
+assert.equal(immutable.accepted,false);assert.equal(immutable.eligible,true);assert.ok(immutable.feedback.counterexamples.length);
+const alias={...unit,compiled_units:[{code:'state=>state'}]};
+assert.equal(checkEffects(alias,{...answer,source:'state=>Array.isArray(state)?[...state]:typeof state==="object"&&state!==null?{...state}:state'}).accepted,false);
+const maps={...unit,compiled_units:[{code:'x=>new Map([["value",x]])'}]};
+assert.equal(checkEffects(maps,{...answer,source:'x=>new Map([["other",x]])'}).accepted,false);
+console.log('Effect checks reject immutable copies, lost object identity and wrong Map contents');

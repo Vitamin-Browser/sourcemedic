@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {checkContextual} from '../benchmarks/oss_source/contextual_check.mjs';
+const source='rows=>[...rows].sort((a,b)=>(a.usageLevel||3)-(b.usageLevel||3)||a.name.localeCompare(b.name))';
+const unit={unit_kind:'function',requested_language:'js',compiled_units:[{code:'f='+source}]};
+const answer={unit_kind:'function',language:'js',path:'sort.js',suggested_name:'sortByUsage',source};
+const correct=checkContextual(unit,answer);assert.equal(correct.eligible,true);assert.equal(correct.accepted,true);
+const wrong=checkContextual(unit,{...answer,source:'rows=>[...rows].sort((a,b)=>a.name.localeCompare(b.name))'});
+assert.equal(wrong.accepted,false);assert.ok(wrong.feedback.counterexamples.length);
+const matching='(text,query,aliases)=>aliases?.length&&aliases.some(alias=>alias.includes(query))||text.includes(query)?1:0';
+const check=checkContextual({...unit,compiled_units:[{code:matching}]},{...answer,source:matching});
+assert.equal(check.eligible,true);assert.equal(check.accepted,true);
+console.log('Structure-guided probes exercise object arrays and optional arguments and detect wrong sorting');

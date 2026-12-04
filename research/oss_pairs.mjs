@@ -29,13 +29,23 @@ function parseFunctions(text,filename){
    if(!['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type))return;
    const start=node.start+section.offset,end=node.end+section.offset;
    const symbol=node.id?.name||(parent?.type==='VariableDeclarator'&&parent.id.type==='Identifier'?parent.id.name:null);
-   result.push({start,end,bodyStart:node.body.start+section.offset,symbol,source:text.slice(start,end),arity:node.params.length,free:null,
+   result.push({start,end,bodyStart:node.body.start+section.offset,symbol,source:text.slice(start,end),arity:node.params.filter(p=>p.type!=='Identifier'||p.name!=='this').length,free:null,
     language:section.filename.endsWith('.tsx')?'tsx':section.filename.endsWith('.jsx')?'jsx':section.filename.endsWith('.ts')?'ts':'js'});
   });
  }
  return result;
 }
 const lowerBound=(array,value)=>{let l=0,r=array.length;while(l<r){const m=(l+r)>>1;if(array[m].original<value)l=m+1;else r=m}return l};
+// Monotonic offsets can be assigned to their innermost lexical function in a
+// single sweep. Nested callback anchors must not supervise an enclosing API.
+function functionOwner(functions,startKey='start',endKey='end'){
+ const sorted=[...functions].sort((a,b)=>a[startKey]-b[startKey]||b[endKey]-a[endKey]);let index=0;const stack=[];
+ return offset=>{
+  while(index<sorted.length&&sorted[index][startKey]<=offset){const fn=sorted[index++];
+   while(stack.length&&stack.at(-1)[endKey]<=fn[startKey])stack.pop();stack.push(fn);}
+  while(stack.length&&stack.at(-1)[endKey]<=offset)stack.pop();return stack.at(-1)||null;
+ };
+}
 export function extractPairs({code,map,sourceByHash,chunk,limits={}}){
  // Remove only terminal parsed map directives, never matching inside strings.
  // All remaining source-map coordinates continue to address the same bytes.
@@ -58,25 +68,37 @@ export function extractPairs({code,map,sourceByHash,chunk,limits={}}){
  const functions=[];walk(ast,null,(node,parent)=>{
   if(!['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression'].includes(node.type))return;
   const carrier=parent?.type==='VariableDeclarator'?parent:node;
-  functions.push({start:carrier.start,end:carrier.end,functionStart:node.start,functionEnd:node.end,arity:node.params.length,
+  functions.push({start:carrier.start,end:carrier.end,functionStart:node.start,functionEnd:node.end,bodyStart:node.body.start,arity:node.params.length,
    binding:node.id?.name||(carrier.id?.type==='Identifier'?carrier.id.name:null)});
  });functions.sort((a,b)=>(a.end-a.start)-(b.end-b.start));
+ const generatedOwner=functionOwner(functions,'functionStart','functionEnd');
  const imports=ast.program.body.filter(n=>n.type==='ImportDeclaration').map(n=>code.slice(n.start,n.end));
  const carriers=ast.program.body.flatMap(node=>node.type==='VariableDeclaration'?node.declarations.map(declaration=>({start:declaration.start,end:declaration.end,kind:'variable_declarator'})):
   [{start:node.start,end:node.end,kind:node.type}]).sort((a,b)=>a.start-b.start);
  const carrierAt=offset=>{let l=0,r=carriers.length;while(l<r){const m=(l+r)>>1;if(carriers[m].start<=offset)l=m+1;else r=m}const c=carriers[l-1];return c&&offset<c.end?c:null};
  for(let line=0;line<mappings.length;line++)for(const segment of mappings[line]){
-  if(segment.length<4||!sourceData.has(segment[1]))continue;
-  const src=sourceData.get(segment[1]),original=position(src.lines,segment[2],segment[3]),generated=position(generatedLines,line,segment[0]);
+  if(segment.length<4)continue;
+  const generated=position(generatedLines,line,segment[0]);if(generated===null)continue;
+  const owner=generatedOwner(generated);if(owner){owner.mappedAnchors=(owner.mappedAnchors||0)+1;
+   if(generated<owner.bodyStart)owner.headerAnchorCount=(owner.headerAnchorCount||0)+1;}
+  if(!sourceData.has(segment[1]))continue;
+  const src=sourceData.get(segment[1]),original=position(src.lines,segment[2],segment[3]);
   if(original===null||generated===null||original>=src.text.length||generated>=code.length)continue;
-  src.segments.push({original,generated,line:segment[2]});src.mappedLines.add(segment[2]);
+  const item={original,generated,line:segment[2],generatedOwner:owner};src.segments.push(item);src.mappedLines.add(segment[2]);
+  if(owner&&generated<owner.bodyStart)(owner.headerSegments||=([])).push(item);
  }
  const pairs=[];
  const compiled=(start,end)=>({asset:chunk,start,end,code:code.slice(start,end)});
+ // Assign original owners for every file before examining compiled headers;
+ // an optimizer can place anchors from several authored files in one chunk.
  for(const src of sourceData.values()){
   src.segments.sort((a,b)=>a.original-b.original);
-  const originalFunctions=parseFunctions(src.text,src.path);
-  for(const fn of originalFunctions){
+  src.functions=parseFunctions(src.text,src.path);
+  const originalOwner=functionOwner(src.functions);
+  for(const segment of src.segments)segment.originalOwner=originalOwner(segment.original);
+ }
+ for(const src of sourceData.values()){
+  for(const fn of src.functions){
    if(fn.source.length<100||fn.source.length>maxTarget){count('function_target_size');continue}
    // Export aliases can map back to the declaration identifier outside its
    // emitted function. Body anchors avoid treating those aliases as code.
@@ -86,12 +108,21 @@ export function extractPairs({code,map,sourceByHash,chunk,limits={}}){
     .filter(x=>x.line&&!/^(?:\/\/|\/\*|\*|\*\/)/.test(x.line));
    const observed=new Set(segments.map(s=>s.line));const coverage=meaningfulLines.filter(x=>observed.has(x.number)).length/Math.max(1,meaningfulLines.length);
    if(coverage<minCoverage){count('low_function_line_alignment');continue}
-   const min=Math.min(...segments.map(s=>s.generated)),max=Math.max(...segments.map(s=>s.generated));
-   const carrier=functions.find(f=>f.start<=min&&f.end>max);
+   const direct=segments.filter(s=>s.originalOwner===fn),votes=new Map();
+   for(const segment of direct)if(segment.generatedOwner)votes.set(segment.generatedOwner,(votes.get(segment.generatedOwner)||0)+1);
+   const ranked=[...votes].sort((a,b)=>b[1]-a[1]||(a[0].end-a[0].start)-(b[0].end-b[0].start));
+   const [carrier,anchors]=ranked[0]||[];
    if(!carrier||carrier.end-carrier.start>maxContext){count('no_bounded_complete_compiled_carrier');continue}
+   if(fn.arity!==carrier.arity){count('function_interface_arity_mismatch');continue;}
+   const headerMatch=(carrier.headerSegments||[]).filter(s=>s.originalOwner===fn).length/Math.max(1,carrier.headerAnchorCount||0);
+   if(!carrier.headerAnchorCount||headerMatch<.8){count('function_header_owner_mismatch');continue;}
+   const forward=anchors/Math.max(1,direct.length),reverse=anchors/Math.max(1,carrier.mappedAnchors||0);
+   if(anchors<4||forward<.8||reverse<.65){count('ambiguous_function_scope_alignment');continue;}
+   if(segments.filter(s=>s.generated>=carrier.functionStart&&s.generated<carrier.functionEnd).length/segments.length<.95){count('function_body_crosses_compiled_boundary');continue;}
    pairs.push({unitKind:'function',language:fn.language,
     authoredPath:src.path,authoredSha256:sha(src.text),authoredStart:fn.start,authoredEnd:fn.end,
     source:fn.source,suggestedName:fn.symbol,freeBindings:fn.free,arity:fn.arity,mappedLineFraction:coverage,
+    boundaryAlignment:{directAnchorFraction:forward,reverseAnchorFraction:reverse,headerOwnerFraction:headerMatch,runtimeArityMatch:true},
     compiled:[compiled(carrier.start,carrier.end)],compiledFunctionSource:code.slice(carrier.functionStart,carrier.functionEnd),
     compiledArity:carrier.arity,moduleImports:imports,contextKind:'complete emitted function carrier; enclosing module dependencies may be outside context',
     runtimeVerified:false,rlEligible:false});

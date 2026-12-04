@@ -153,6 +153,63 @@
       "app_macro_behavior_pass_fraction": 0.7875,
       "results_sha256": "117803d925aaeec6ee7335af4c34834d65e67e7021f2462d1326549e0a32cf6d",
       "responses_sha256": "6a11be5e9313f088e1bca4196e99ee16d9151e23933f74df7ee07b224a2888ad"
+    },
+    "oss-source-sft-v1": {
+      "label": "oss-source-sft-v1",
+      "complete": true,
+      "overall": {
+        "cases": 61,
+        "errors": 0,
+        "source_compiles": 61,
+        "behavior_passed": 58,
+        "readability_reviewed": 0,
+        "whole_app_recovery_tested": false
+      },
+      "by_family": {
+        "chartdb/chartdb": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 18,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "docmost/docmost": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 19,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "lissy93/dashy": {
+          "cases": 20,
+          "errors": 0,
+          "source_compiles": 20,
+          "behavior_passed": 20,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "yqnn/svg-path-editor": {
+          "cases": 1,
+          "errors": 0,
+          "source_compiles": 1,
+          "behavior_passed": 1,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        }
+      },
+      "limits": [
+        "Closed callable functions only; selection excludes closures and browser dependencies",
+        "Generic probes are finite, not an equivalence proof",
+        "No full SPA rebuild, browser journey, module decomposition or architecture claim",
+        "Small development/held-out family subset; no arbitrary-SPA generalization claim"
+      ],
+      "semantic_quality_claim": false,
+      "production_changed": false,
+      "app_macro_behavior_pass_fraction": 0.9625,
+      "results_sha256": "144824b07a581a537fc6f9960f26107ef77b7bbe0c001eb4a9e54845808a8d8e",
+      "responses_sha256": "0966e74ce8bddc1096876913df65bf334cf9f733e8040d212d63a3665a8064b0"
     }
   },
   "readability_review_status": "not reviewed",

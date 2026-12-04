@@ -9,7 +9,8 @@ def load(path):return [json.loads(line)for line in path.read_text().splitlines()
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--benchmark',type=Path,required=True);parser.add_argument('--initial',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True);parser.add_argument('--checkpoint',required=True);parser.add_argument('--label',required=True)
-    parser.add_argument('--node',default='node');parser.add_argument('--max-attempts',type=int,default=3);parser.add_argument('--concurrency',type=int,default=3);args=parser.parse_args()
+    parser.add_argument('--node',default='node');parser.add_argument('--max-attempts',type=int,default=3);parser.add_argument('--concurrency',type=int,default=3)
+    parser.add_argument('--contextual',action='store_true');parser.add_argument('--effects',action='store_true');args=parser.parse_args()
     manifest=json.loads((args.benchmark/'manifest.json').read_text())
     if sha(args.benchmark/'cases.jsonl')!=manifest['casesSha256']or sha(ROOT/'research/benchmarks/oss_source/callable.mjs')!=manifest['harnessSha256']:raise ValueError('Frozen final grader changed')
     cases=[row for row in load(args.benchmark/'cases.jsonl')if row['split']=='dev']
@@ -18,14 +19,21 @@ def main():
     args.output.mkdir(parents=True,exist_ok=True)
     spec={'cases_sha256':manifest['casesSha256'],'initial_responses_sha256':sha(args.initial/'responses.jsonl'),'split':'dev',
         'checkpoint':args.checkpoint,'label':args.label,'max_attempts':args.max_attempts,'max_tokens_per_attempt':8192,'temperature':0,
-        'controller_sha256':sha(ROOT/'research/source_reconstruction.py'),'compiled_checker_sha256':sha(ROOT/'research/benchmarks/oss_source/compiled_check.mjs'),
+        'controller_sha256':sha(ROOT/'research/source_reconstruction.py'),'compiled_checker_sha256':sha(ROOT/'research/benchmarks/oss_source'/('effectful_check.mjs'if args.effects else'contextual_check.mjs'if args.contextual else'compiled_check.mjs')),
         'private_oracle_in_generation_or_feedback':False}
     specfile=args.output/'specification.json'
     if specfile.exists()and json.loads(specfile.read_text())!=spec:raise ValueError('Checked inference specification changed')
     specfile.write_text(json.dumps(spec,indent=2)+'\n')
     target=args.output/'results.jsonl';done={row['id']for row in load(target)}
     journal=args.output/'responses.jsonl';cache={row['key']:row['response']for row in load(journal)};lock=threading.Lock()
-    sampler=SourceSampler(args.checkpoint);verify=CompiledVerifier(args.node)
+    sampler=SourceSampler(args.checkpoint)
+    if args.effects:
+        from effectful_source_verifier import EffectfulVerifier
+        verify=EffectfulVerifier(args.node)
+    elif args.contextual:
+        from contextual_source_verifier import ContextualVerifier
+        verify=ContextualVerifier(args.node)
+    else:verify=CompiledVerifier(args.node)
     def evaluate(case):
         def sample(messages):
             key=hashlib.sha256(json.dumps(messages,sort_keys=True).encode()).hexdigest()
