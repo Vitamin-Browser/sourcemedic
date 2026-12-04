@@ -1,5 +1,16 @@
 import { createRequire } from 'node:module';
 
+const CHUNK_RADIUS = 180;
+
+function excerpts(code, sites) {
+  const starts = [0];
+  for (const newline of code.matchAll(/\n/g)) starts.push(newline.index + 1);
+  return sites.map(([line, column]) => {
+    const offset = starts[line] + column;
+    return code.slice(Math.max(0, offset - CHUNK_RADIUS), offset + CHUNK_RADIUS).trim();
+  });
+}
+
 export function createNamingGrader(adapterUrl) {
   const require = createRequire(adapterUrl);
   const { parse } = require('@babel/parser');
@@ -57,21 +68,26 @@ export function createNamingGrader(adapterUrl) {
       throw new Error('Build map points to different original source');
     }
     const matches = match(inputBindings, bindings(original), map);
+    const pairs = [...matches].filter(([from, to]) => from.name !== to.name);
+    const inputChunks = excerpts(input, pairs.map(([from]) => from.positions[0]));
+    const referenceChunks = excerpts(original, pairs.map(([, to]) => to.positions[0]));
     return {
       inputBindings,
-      labels: [...matches].filter(([from, to]) => from.name !== to.name)
-        .map(([from, to]) => ({ id: from.id, input: from.name, reference: to.name })),
+      labels: pairs.map(([from, to], index) => ({
+        id: from.id, input: from.name, reference: to.name,
+        inputChunk: inputChunks[index], referenceChunk: referenceChunks[index],
+      })),
       aligned: matches.size,
     };
   }
 
   function grade(reference, input, result) {
     const scores = [];
-    let outputNames = new Map();
+    let outputBindings = new Map();
     let outputAlignment = 'rejected';
     if (result?.code === input) {
       outputAlignment = 'identity';
-      outputNames = new Map(reference.inputBindings.map(binding => [binding.id, binding.name]));
+      outputBindings = new Map(reference.inputBindings.map(binding => [binding.id, binding]));
     } else if (typeof result?.code === 'string') {
       outputAlignment = 'unavailable';
       const maps = result.sourcemaps ?? [];
@@ -83,21 +99,25 @@ export function createNamingGrader(adapterUrl) {
             outputAlignment = 'exact-positions';
             const ambiguous = new Set();
             for (const [output, from] of match(bindings(result.code), reference.inputBindings, map)) {
-              if (outputNames.has(from.id)) ambiguous.add(from.id);
-              outputNames.set(from.id, output.name);
+              if (outputBindings.has(from.id)) ambiguous.add(from.id);
+              outputBindings.set(from.id, output);
             }
-            for (const id of ambiguous) outputNames.delete(id);
+            for (const id of ambiguous) outputBindings.delete(id);
           }
         } catch {
           outputAlignment = 'unavailable';
-          outputNames.clear();
+          outputBindings.clear();
         }
       }
     }
+    const located = reference.labels.filter(label => outputBindings.has(label.id));
+    const outputChunks = excerpts(result?.code ?? '',
+      located.map(label => outputBindings.get(label.id).positions[0]));
+    const chunksById = new Map(located.map((label, index) => [label.id, outputChunks[index]]));
     for (const label of reference.labels) {
-      const output = outputNames.get(label.id) ?? null;
+      const output = outputBindings.get(label.id)?.name ?? null;
       const renamed = output !== null && output !== label.input;
-      scores.push({ ...label, output, renamed,
+      scores.push({ ...label, output, outputChunk: chunksById.get(label.id) ?? null, renamed,
         exact: renamed && output === label.reference,
         subtokenF1: renamed ? subtokenF1(output, label.reference) : 0 });
     }

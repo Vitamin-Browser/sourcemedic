@@ -59,12 +59,38 @@ individual bindings in private review artifacts.
 
 ## Semantic similarity experiment
 
-Keep similarity outside the primary scores until it agrees with blind reviewers
-on short identifiers. The 270M text-only EmbeddingGemma 2 configuration is small
-enough to try offline. Compare normalized identifier subtokens with the symmetric
-similarity prompt, pin the model and revision, and record the cosine score
-separately. Include acceptable synonyms and hard negatives such as
-`isOpen` / `isClosed` and `minPrice` / `maxPrice` in calibration. Sample across
-app families and add blinded context for human judgments. Report calibration
-agreement before considering thresholds. Embeddings cannot override binding
-identity, browser parity, or abstention. [EmbeddingGemma 2 model card](https://huggingface.co/google/embeddinggemma-2)
+The separate semantic scorer embeds bounded code excerpts centered on each
+source-map-aligned lexical declaration. For each match, it compares the readable
+source excerpt against both the minified input and landed output. The report
+gives both cosine values and their difference, plus a separate identifier-only
+score. Source maps provide anchors. The scorer sends no maps, source, or
+identifiers to an external service.
+
+Use a Python 3.12 environment with CPU PyTorch, matching Torchvision, Pillow,
+SentenceTransformers 6.3.0 and Transformers 5.26.0. The Hugging Face processor
+needs Torchvision during initialization even when the encoder runs in text-only
+mode. The Hugging Face artifact contains the full
+checkpoint. The scorer disables the vision and audio encoders and runs the
+270M text-only configuration in float32. It hashes the scored results file
+and records the model revision and library versions.
+
+```sh
+python benchmarks/v0/semantic.py --download
+python benchmarks/v0/semantic.py --calibrate
+python benchmarks/v0/semantic.py --results /tmp/sourcemedic-v0-example/results.jsonl \
+  --output /tmp/sourcemedic-v0-example/semantic.json
+```
+
+Rebuild and qualify corpora created before the runner saved aligned excerpts.
+Only results that pass the browser checks and have all three aligned excerpts
+receive an embedding score. Inspect the excluded and unobserved counts when
+comparing runs. Identical input and output excerpts have a delta of zero.
+The report gives an equally weighted family mean alongside per-profile results.
+
+The bundled calibration pairs are authored sanity checks. Expect some visually
+similar wrong answers to rank above valid rewrites. Validate the metric against
+a separate blinded review sample before interpreting it as naming quality.
+Use `--calibration-file PATH` with reviewed pairs in the same format as
+[the bundled examples](semantic-calibration.json).
+The semantic report never changes the primary lexical or behavior scores.
+[EmbeddingGemma 2 model card](https://huggingface.co/google/embeddinggemma-2)

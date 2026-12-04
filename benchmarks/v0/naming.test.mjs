@@ -33,6 +33,9 @@ test('repeated mangled names match by binding scope and actual output', () => {
   const output = rename(input.code, (_, offset) => offset < input.code.indexOf('\n') ? 'firstCount' : 'countLast');
   const result = grader.grade(oracle, input.code, { code: output.code, sourcemaps: [{ map: output.map }] });
   assert.deepEqual(result.scores.map(score => score.output), ['firstCount', 'countLast']);
+  assert.ok(result.scores[1].referenceChunk.includes('return lastCount'));
+  assert.ok(result.scores[1].inputChunk.includes('return a'));
+  assert.ok(result.scores[1].outputChunk.includes('return countLast'));
   const summary = summarizeNaming([result]);
   assert.equal(summary.exactMatch, 0.5);
   assert.equal(summary.subtokenF1, 1);

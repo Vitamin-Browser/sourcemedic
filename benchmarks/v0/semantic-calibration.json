@@ -1,0 +1,9 @@
+[
+  {"id":"floor-alias","kind":"identifier","reference":"minPrice","acceptable":"priceFloor","wrong":"maxPrice"},
+  {"id":"boolean-polarity","kind":"identifier","reference":"isOpen","acceptable":"isExpanded","wrong":"isClosed"},
+  {"id":"count-alias","kind":"identifier","reference":"remainingAttempts","acceptable":"triesLeft","wrong":"attemptsUsed"},
+  {"id":"timestamp-direction","kind":"identifier","reference":"startedAt","acceptable":"startTimestamp","wrong":"endedAt"},
+  {"id":"shallow-copy","kind":"chunk","reference":"function copyItems(items) { return items.slice(); }","acceptable":"function cloneArray(entries) { return [...entries]; }","wrong":"function copyItems(items) { return items; }"},
+  {"id":"lower-bound","kind":"chunk","reference":"function clampMinimum(value, minPrice) { return Math.max(value, minPrice); }","acceptable":"function enforceFloor(price, floor) { return price < floor ? floor : price; }","wrong":"function clampMinimum(value, minPrice) { return Math.min(value, minPrice); }"},
+  {"id":"basket-sum","kind":"chunk","reference":"function totalPrice(items) { return items.reduce((sum, item) => sum + item.price, 0); }","acceptable":"function cartTotal(rows) { let total = 0; for (const row of rows) total += row.price; return total; }","wrong":"function totalPrice(items) { return items.reduce((sum, item) => sum - item.price, 0); }"}
+]
