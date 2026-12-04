@@ -13,7 +13,7 @@ PARENT='tinker://2bb5b01b-86bb-5a72-9d43-251345dd200f:train:0/weights/web-demini
 
 def main():
     RUN.mkdir(exist_ok=True)
-    env={**os.environ,'TINKER_API_KEY':(Path.home()/'tinker2').read_text().strip()}
+    env={**os.environ,'TINKER_API_KEY':(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())}
     recipe={'parent':PARENT,'changed_factor':'training parent only; same 128 examples, Adam schedule, batch size, seed and LR as V13-parent pilot',
         'dataset_sha256':hashlib.sha256((ROOT/'data_athelas_spa_pilot/train.jsonl').read_bytes()).hexdigest(),
         'production_changed':False}

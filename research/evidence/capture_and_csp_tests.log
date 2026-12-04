@@ -1,0 +1,14 @@
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.336s
+
+OK
+[PASS] H1: Multimodal Screenshot + Top-2 -> Z3 MaxSMT Optimal Conflict-Free Solve (0 repair calls!)
+[PASS] H2+H3: Stage 3A Subtree-Locked Repair + Stage 3B Monotonic Low-Conf Semantic Refinement verified!
+[PASS] H4: Stage 3C fast-check Shrunk Counterexample Repair converged 0.0 -> 1.0!
+[PASS] H5: Soft-Pinned Retraceable Refactoring + Selective Merkle Cache Invalidation + Atomic Rollback + Cycle Guard!
+[PASS] H6: Multi-Segment Unbundled CSP Search (2 segs, coupled+glossary, cross_repairs=1, global_retraces=1, arch_map=True, multi_chunk_formal=True)!
+[PASS] H7: Layer 5A Oversized-Unit Sub-Slice Map-Reduce (2 sub-slices mapped -> full class reduced & formally certified)!
+[PASS] H8: Automatic Difficulty-Triggered CSP Escalation verified (simple=off, closure=['closure_mode'] -> topk=2, retrace=1)!
+[PASS] H9: Soft-hints overridable by LLM+Z3 (weight <= 0.45) & thread-safe max_retrace_rounds_override verified!
+ALL 9 MULTIMODAL SUBTREE-LOCKED CSP HARNESS TESTS PASSED!

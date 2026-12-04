@@ -188,6 +188,19 @@ may be reused only when source, data and runtime fingerprints match; that reuse
 is explicit in the next report. No weaker parent or partially improved model is
 automatically promoted.
 
+The restoration-only run completed 32 updates in 489.9 seconds. It restored mean
+pin preservation to 1.0 and increased general-development binding F1 to 0.273,
+but difficult Closure binding F1 remained 0.304 and WASM exact parity remained
+8/15. All 45 exercised JavaScript cases passed runtime checks, with seven
+exclusions. The protected baseline measurements were reused only after matching
+source, dataset and runtime fingerprints. This candidate also failed the gates;
+both final checkpoints were deleted. The decision and deletion receipts are in
+`research/evidence/athelas-retention-evaluation/decision.json` and
+`research/evidence/athelas-retention-repair-rejection-and-deletion.json`.
+The experiment does not establish a single cause for the remaining regression.
+No Athelas training job is currently running.
+
+
 Standard-schema Memos naming proposals are a separate training-family probe:
 both V11 and the reference pilot produced three valid JSON samples and 30 changed
 consensus assignments from 38 requested bindings. Their naming accuracy and the

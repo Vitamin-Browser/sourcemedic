@@ -24,7 +24,7 @@ def main():
     models={'v11':'tinker://829ae968-2e70-5905-8688-d1b596e3ee2e:train:0/sampler_weights/athelas-26b-v11-sampler',
         'v13':'tinker://9cacbec8-2d24-5f9d-9620-a702e2f931b4:train:0/sampler_weights/athelas-v13-recovery-rl-step16-sampler',
         args.candidate_label:candidate}
-    env={**os.environ,'TINKER_API_KEY':(Path.home()/'tinker2').read_text().strip()}
+    env={**os.environ,'TINKER_API_KEY':(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())}
     tasks=[]
     for label,checkpoint in models.items():
         if args.baseline_results and label in {'v11','v13'}:continue

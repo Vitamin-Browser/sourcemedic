@@ -34,5 +34,5 @@ The eight synthetic families previously existed in Vitamin's training collection
 Athelas-specific exposure has not been established. Keep that limitation explicit.
 
 See [the development evidence](../docs/research/spa-recovery-progress.md). Production
-remains Athelas V11; neither failed pilot was promoted, and rejected weights were
+remains Athelas V11; no rejected pilot was promoted, and rejected weights were
 deleted. Training and model exports are separate from an npm release.

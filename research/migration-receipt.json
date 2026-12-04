@@ -101,6 +101,10 @@
     {
       "from": "/home/werg/vitamin/runs/athelas-spa-pilot-evaluation",
       "to": "/home/werg/sourcemedic/research/runs/athelas-spa-pilot-evaluation"
+    },
+    {
+      "from": "/home/werg/vitamin/runs/athelas-retention-evaluation",
+      "to": "/home/werg/sourcemedic/research/runs/athelas-retention-evaluation"
     }
   ],
   "research_python_files": [
@@ -166,5 +170,13 @@
   },
   "superseded_checkpoints_copied": false,
   "secrets_copied": false,
-  "active_artifacts_moved_not_backed_up": true
+  "active_artifacts_moved_not_backed_up": true,
+  "layout_adaptations": [
+    "Research scripts use research/spa instead of .worktrees/sourcemedic-spa",
+    "History auditors require VITAMIN_HISTORY_ROOT for external collection history",
+    "Research core modules link to service/src; SPA sandbox copy is audited for equality",
+    "Research Node dependencies are installed independently; the SPA node_modules link points inside SourceMedic",
+    "Original generated manifests retain their original source hashes and historical paths; compatibility links preserve active references",
+    "Research account wrappers prefer TINKER_API_KEY from the environment, with the original second-account key file as fallback"
+  ]
 }

@@ -31,7 +31,7 @@ def main():
     from tinker_cookbook import model_info
     from tinker_cookbook.renderers import TrainOnWhat,get_renderer
     from tinker_cookbook.tokenizer_utils import get_tokenizer
-    os.environ['TINKER_API_KEY']=(Path.home()/'tinker2').read_text().strip()
+    os.environ['TINKER_API_KEY']=(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())
     RUN.mkdir(exist_ok=True)
     config={'parent':PARENT,'teacher':TEACHER,'dataset_sha256':sha(DATA),'trainer_sha256':sha(Path(__file__)),
         'helpers_sha256':{name:sha(ROOT/'scripts'/name)for name in ['train_sft.py','athelas_reference_loss.py','athelas_semantic_loss.py','train_rl_grpo_manifest.py']},

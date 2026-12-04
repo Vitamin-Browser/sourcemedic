@@ -1,0 +1,10 @@
+✔ repeated mangled names match by binding scope and actual output (10.083668ms)
+✔ identity, rejected output and a map from another input cannot earn naming credit (4.416493ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.546346

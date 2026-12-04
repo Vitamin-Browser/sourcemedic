@@ -29,7 +29,7 @@ def main():
         if state not in ['active','activating']:raise RuntimeError('Training stopped without a final checkpoint; inspect its log')
         if time.monotonic()-began>5400:raise TimeoutError('Training monitor deadline')
         time.sleep(5)
-    env={**os.environ,'TINKER_API_KEY':(Path.home()/'tinker2').read_text().strip()}
+    env={**os.environ,'TINKER_API_KEY':(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())}
     command=[sys.executable,'-u','scripts/eval_athelas_spa_pilot.py','--candidate-dir',str(RUN),
         '--candidate-label',LABEL,'--output-dir',str(EVAL)]
     if args.baseline_results:command+=['--baseline-results',str(args.baseline_results)]

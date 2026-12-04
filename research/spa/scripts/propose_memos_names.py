@@ -41,7 +41,7 @@ def main():
         if response['request']!=request:raise ValueError('Refusing stale model responses')
         samples=response['samples']
     else:
-        os.environ['TINKER_API_KEY']=(Path.home()/'tinker2').read_text().strip()
+        os.environ['TINKER_API_KEY']=(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())
         client=UnifiedManifestClient(checkpoint=args.checkpoint,tinker_timeout_s=180)
         try:samples=client.sample_manifest(messages=request['messages'],temperature=.4,num_samples=3,max_tokens=4096)
         finally:client.close()

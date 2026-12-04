@@ -1,0 +1,78 @@
+{
+  "model": "google/embeddinggemma-2",
+  "revision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+  "configuration": "270M text-only",
+  "dtype": "float32",
+  "device": "cpu",
+  "prompt": "SentenceSimilarity",
+  "dimensions": 256,
+  "versions": {
+    "sentence-transformers": "6.3.0",
+    "transformers": "5.26.0",
+    "torch": "2.15.0+cpu"
+  },
+  "metric": "diagnostic-only",
+  "calibration": {
+    "sha256": "43c3d3550159f52c9f86171613ec80a129c6b6e02034730772b44921dc5c7ac2",
+    "rankedCorrectly": 1,
+    "total": 7,
+    "pairs": [
+      {
+        "id": "floor-alias",
+        "kind": "identifier",
+        "acceptableCosine": 0.9134066104888916,
+        "wrongCosine": 0.919957160949707,
+        "margin": -0.00655055046081543,
+        "rankedCorrectly": false
+      },
+      {
+        "id": "boolean-polarity",
+        "kind": "identifier",
+        "acceptableCosine": 0.8781898021697998,
+        "wrongCosine": 0.9236770868301392,
+        "margin": -0.045487284660339355,
+        "rankedCorrectly": false
+      },
+      {
+        "id": "count-alias",
+        "kind": "identifier",
+        "acceptableCosine": 0.8931883573532104,
+        "wrongCosine": 0.9395925402641296,
+        "margin": -0.04640418291091919,
+        "rankedCorrectly": false
+      },
+      {
+        "id": "timestamp-direction",
+        "kind": "identifier",
+        "acceptableCosine": 0.9265376329421997,
+        "wrongCosine": 0.913640022277832,
+        "margin": 0.012897610664367676,
+        "rankedCorrectly": true
+      },
+      {
+        "id": "shallow-copy",
+        "kind": "chunk",
+        "acceptableCosine": 0.8905670642852783,
+        "wrongCosine": 0.9658761024475098,
+        "margin": -0.07530903816223145,
+        "rankedCorrectly": false
+      },
+      {
+        "id": "lower-bound",
+        "kind": "chunk",
+        "acceptableCosine": 0.898527979850769,
+        "wrongCosine": 0.9917832612991333,
+        "margin": -0.09325528144836426,
+        "rankedCorrectly": false
+      },
+      {
+        "id": "basket-sum",
+        "kind": "chunk",
+        "acceptableCosine": 0.9251540899276733,
+        "wrongCosine": 0.9882996082305908,
+        "margin": -0.06314551830291748,
+        "rankedCorrectly": false
+      }
+    ]
+  }
+}

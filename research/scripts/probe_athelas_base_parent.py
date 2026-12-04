@@ -32,7 +32,7 @@ def main():
             'wasm':['scripts/eval_manifest.py','--bench','wasm','--eval','data_v13/eval_v13_wasm_dev.jsonl'],
             'pins':['scripts/eval_manifest.py','--bench','sticky','--eval','data_v13/eval_v13_sticky_dev.jsonl'],
         }.items():tasks.append((label,checkpoint,suite,command))
-    env={**os.environ,'TINKER_API_KEY':(Path.home()/'tinker2').read_text().strip()}
+    env={**os.environ,'TINKER_API_KEY':(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())}
     report={'purpose':manifest['purpose'],'results':{},'training_updates_performed':0,'production_changed':False}
     def run(task):
         label,checkpoint,suite,command=task;directory=RUN/label/suite

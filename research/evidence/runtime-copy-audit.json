@@ -1,0 +1,73 @@
+{
+  "canonical_runtime_copies_checked": [
+    "research/src/ast_rename_engine.mjs",
+    "research/spa/src/ast_rename_engine.mjs",
+    "research/src/ast_rpc_daemon.mjs",
+    "research/spa/src/ast_rpc_daemon.mjs",
+    "research/src/closure_shape_analyzer.mjs",
+    "research/spa/src/closure_shape_analyzer.mjs",
+    "research/src/cross_module_prop_aggregator.mjs",
+    "research/spa/src/cross_module_prop_aggregator.mjs",
+    "research/src/csp_refinement_harness.py",
+    "research/spa/src/csp_refinement_harness.py",
+    "research/src/deobfuscator_unbundler.mjs",
+    "research/spa/src/deobfuscator_unbundler.mjs",
+    "research/src/deterministic_prenamer.mjs",
+    "research/spa/src/deterministic_prenamer.mjs",
+    "research/src/formal_equivalence_checker.mjs",
+    "research/spa/src/formal_equivalence_checker.mjs",
+    "research/src/guided_inference.py",
+    "research/spa/src/guided_inference.py",
+    "research/src/incremental_correspondence.mjs",
+    "research/spa/src/incremental_correspondence.mjs",
+    "research/src/isolated_execution.mjs",
+    "research/spa/src/isolated_execution.mjs",
+    "research/src/isolated_execution_worker.mjs",
+    "research/spa/src/isolated_execution_worker.mjs",
+    "research/src/manifest_prompt.py",
+    "research/spa/src/manifest_prompt.py",
+    "research/src/model_release.py",
+    "research/spa/src/model_release.py",
+    "research/src/node_rpc_pool.py",
+    "research/spa/src/node_rpc_pool.py",
+    "research/src/obfuscated_segmenter.mjs",
+    "research/spa/src/obfuscated_segmenter.mjs",
+    "research/src/rebundle_verifier.mjs",
+    "research/spa/src/rebundle_verifier.mjs",
+    "research/src/reflection_rewriter.mjs",
+    "research/spa/src/reflection_rewriter.mjs",
+    "research/src/rename_hazards.mjs",
+    "research/spa/src/rename_hazards.mjs",
+    "research/src/runtime_parity_verifier.mjs",
+    "research/spa/src/runtime_parity_verifier.mjs",
+    "research/src/sticky_ast_matcher.mjs",
+    "research/spa/src/sticky_ast_matcher.mjs",
+    "research/src/ui_context_pack.mjs",
+    "research/spa/src/ui_context_pack.mjs",
+    "research/src/utf8_codec.mjs",
+    "research/spa/src/utf8_codec.mjs",
+    "research/src/wasm_decompiler.mjs",
+    "research/spa/src/wasm_decompiler.mjs",
+    "research/src/z3_maxsmt_solver.py",
+    "research/spa/src/z3_maxsmt_solver.py"
+  ],
+  "server_copy_matches": true,
+  "active_training_datasets": {
+    "data_athelas_reference_pilot": {
+      "sha256": "4d1a027c59e796829494f59327f29eff5a275f4367fcaff9f3899dd27e1d88fb",
+      "manifest_hash_checked": true
+    },
+    "data_athelas_retention_repair": {
+      "sha256": "746aa09f3078f5ef1902e7faabc8a19cf16636d8b906c20a1f8a38e891f7b489",
+      "manifest_hash_checked": true
+    },
+    "data_athelas_spa_pilot": {
+      "sha256": "c7bede950aaf5ef5a935be471feab9d01be4218902c246002974941936352b69",
+      "manifest_hash_checked": true
+    },
+    "data_athelas_spa_verified": {
+      "sha256": "886b8e87dbbbb3d7310649403dd58619b23936defd7e0ff8cc21ba87385fe95f",
+      "manifest_hash_checked": true
+    }
+  }
+}

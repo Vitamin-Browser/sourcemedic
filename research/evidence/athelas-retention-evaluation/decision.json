@@ -1,0 +1,49 @@
+{
+  "metrics": {
+    "v11": {
+      "closure_binding_f1": 0.535545,
+      "general_binding_f1": 0.22909166666666667,
+      "wasm_exact_parity": 0.9333,
+      "pin_preservation": 1.0,
+      "js_errors": 0,
+      "js_runtime_passed": 45,
+      "js_runtime_exercised": 45,
+      "js_runtime_excluded": 7
+    },
+    "v13": {
+      "closure_binding_f1": 0.3066325,
+      "general_binding_f1": 0.2548916666666667,
+      "wasm_exact_parity": 0.8,
+      "pin_preservation": 1.0,
+      "js_errors": 0,
+      "js_runtime_passed": 45,
+      "js_runtime_exercised": 45,
+      "js_runtime_excluded": 7
+    },
+    "retention-repair": {
+      "closure_binding_f1": 0.30439000000000005,
+      "general_binding_f1": 0.27299999999999996,
+      "wasm_exact_parity": 0.5333,
+      "pin_preservation": 1.0,
+      "js_errors": 0,
+      "js_runtime_passed": 45,
+      "js_runtime_exercised": 45,
+      "js_runtime_excluded": 7
+    }
+  },
+  "gates": {
+    "closure_binding_f1": false,
+    "general_binding_f1": true,
+    "wasm_exact_parity": false,
+    "pin_preservation": true,
+    "protocol_unchanged": true,
+    "complete_counts": true,
+    "no_js_errors": true,
+    "all_exercised_runtime_passed": true
+  },
+  "development_protections_passed": false,
+  "production_changed": false,
+  "public_release_ready": false,
+  "scope": "Repeated development protections; one new SPA training family does not establish arbitrary-SPA recovery",
+  "paired_results_sha256": "cf7e2a9e43b403293c0ebc4414965cf96f270eabf8339d05f0ffbef343734d26"
+}

@@ -26,7 +26,7 @@ def main():
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip()
     subprocess.run(['git','diff','--exit-code','HEAD','--','service','benchmarks/v0'],cwd=REPO,check=True,stdout=subprocess.DEVNULL)
     frozen=fingerprint()
-    env={**os.environ,'TINKER_API_KEY':(Path.home()/'tinker2').read_text().strip(),
+    env={**os.environ,'TINKER_API_KEY':(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip()),
         'SOURCEMEDIC_BENCHMARK_ADAPTER':str(REPO/'research/benchmarks/v0/adapter.mjs'),
         'CHROMIUM_PATH':str(REPO/'research/spa/benchmarks/build-toolchain/chrome-158.0.8127.107/chrome-linux64/chrome')}
     metadata={'runtime_commit':commit,'runtime_hashes':frozen,'base_model':MODEL,'athelas_checkpoint':CHECKPOINT,

@@ -57,3 +57,5 @@ Report vulnerabilities through the [security policy](https://github.com/Vitamin-
 The software in this repository is available under the [MIT License](https://github.com/Vitamin-Browser/sourcemedic/blob/main/LICENSE).
 
 The [experimental recovery and training workspace](research/README.md) contains the SPA lab, dataset builders, model experiments, and local benchmark adapter. It is separate from the published client and supported service.
+
+See the [Athelas V11 versus base Inkling Mini benchmark](docs/benchmarks/v0-athelas-v11-vs-inkling-mini.md) for matched synthetic-v0 results and the source-map coverage limitation.

@@ -1,0 +1,243 @@
+{
+  "benchmark": "synthetic-v0",
+  "independent_families": 8,
+  "variants": 24,
+  "runtime_commit": "8a6c4d1d08441ea857e29116d74567ddb11b8eec",
+  "completed_at_utc": "2026-12-04T20:33:55.966046+00:00",
+  "runtime_unchanged": true,
+  "browser": "158.0.8127.107",
+  "manifest_sha256": "7c38670cc14ff19874d6616f7534b763962cba7433025227c501d901b45df18d",
+  "qualification_sha256": "37cb18b10f4556128ce1c1b9b18e67bbb0bc9c9826b09afe5828ae21b766bdde",
+  "request": {
+    "use_csp": false,
+    "timeoutMs": 120000
+  },
+  "model_configuration": {
+    "runtime_commit": "8a6c4d1d08441ea857e29116d74567ddb11b8eec",
+    "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+    "athelas_checkpoint": "tinker://829ae968-2e70-5905-8688-d1b596e3ee2e:train:0/sampler_weights/athelas-26b-v11-sampler",
+    "manifest_sha256": "7c38670cc14ff19874d6616f7534b763962cba7433025227c501d901b45df18d",
+    "qualification_sha256": "37cb18b10f4556128ce1c1b9b18e67bbb0bc9c9826b09afe5828ae21b766bdde",
+    "settings": {
+      "temperature": 0.0,
+      "effort": 0.0,
+      "max_tokens": 2048,
+      "use_csp": false,
+      "benchmark_request_timeout_ms": 120000
+    },
+    "sdk": {
+      "tinker": "0.41.0",
+      "tinker-cookbook": "0.7.1"
+    },
+    "scope": "24 variants of eight existing synthetic families; model training exposure is not established; not an unseen production-SPA benchmark"
+  },
+  "results": {
+    "athelas-v11": {
+      "cases": 24,
+      "verified": 24,
+      "browser_passed": 24,
+      "errors": 0,
+      "family_macro": {
+        "renameCoverage": 0.5513387344317223,
+        "exactMatch": 0.2532272205988027,
+        "subtokenF1": 0.3017250690480583
+      },
+      "binding_totals": {
+        "inputBindings": 3179,
+        "alignedInputBindings": 2779,
+        "grounded": 2360,
+        "renamed": 1317,
+        "unobserved": 694,
+        "renameCoverage": 0.5580508474576271,
+        "exactMatch": 0.26016949152542374,
+        "subtokenF1": 0.31077683615819157
+      },
+      "by_profile": {
+        "minified": {
+          "inputBindings": 916,
+          "alignedInputBindings": 916,
+          "grounded": 825,
+          "renamed": 652,
+          "unobserved": 0,
+          "renameCoverage": 0.7903030303030303,
+          "exactMatch": 0.36848484848484847,
+          "subtokenF1": 0.4423838383838386
+        },
+        "compiled": {
+          "inputBindings": 994,
+          "alignedInputBindings": 932,
+          "grounded": 841,
+          "renamed": 665,
+          "unobserved": 0,
+          "renameCoverage": 0.7907253269916765,
+          "exactMatch": 0.3686087990487515,
+          "subtokenF1": 0.43812921125644083
+        },
+        "obfuscated": {
+          "inputBindings": 1269,
+          "alignedInputBindings": 931,
+          "grounded": 694,
+          "renamed": 0,
+          "unobserved": 694,
+          "renameCoverage": 0,
+          "exactMatch": 0,
+          "subtokenF1": 0
+        }
+      },
+      "median_service_latency_ms": 11180.38,
+      "median_response_tokens": 881,
+      "results_sha256": "f5eee0508bed320eff6923cae4c080925ce48f178b455eb9fee6c5c9b104f3b0"
+    },
+    "inkling-mini-base": {
+      "cases": 24,
+      "verified": 24,
+      "browser_passed": 24,
+      "errors": 0,
+      "family_macro": {
+        "renameCoverage": 0.042139259808956685,
+        "exactMatch": 0.0036307053941908715,
+        "subtokenF1": 0.019859182531458627
+      },
+      "binding_totals": {
+        "inputBindings": 3179,
+        "alignedInputBindings": 2779,
+        "grounded": 2360,
+        "renamed": 85,
+        "unobserved": 694,
+        "renameCoverage": 0.036016949152542374,
+        "exactMatch": 0.0029661016949152543,
+        "subtokenF1": 0.01786723163841807
+      },
+      "by_profile": {
+        "minified": {
+          "inputBindings": 916,
+          "alignedInputBindings": 916,
+          "grounded": 825,
+          "renamed": 63,
+          "unobserved": 0,
+          "renameCoverage": 0.07636363636363637,
+          "exactMatch": 0.008484848484848486,
+          "subtokenF1": 0.03660606060606062
+        },
+        "compiled": {
+          "inputBindings": 994,
+          "alignedInputBindings": 932,
+          "grounded": 841,
+          "renamed": 22,
+          "unobserved": 0,
+          "renameCoverage": 0.026159334126040427,
+          "exactMatch": 0,
+          "subtokenF1": 0.014229092350376536
+        },
+        "obfuscated": {
+          "inputBindings": 1269,
+          "alignedInputBindings": 931,
+          "grounded": 694,
+          "renamed": 0,
+          "unobserved": 694,
+          "renameCoverage": 0,
+          "exactMatch": 0,
+          "subtokenF1": 0
+        }
+      },
+      "median_service_latency_ms": 26296.3,
+      "median_response_tokens": 4096,
+      "results_sha256": "a1365555a590b98fe6ff55729238130a43a9a945bc012ca9c42a74e24f0efa62"
+    }
+  },
+  "paired_family_macro_f1_difference": 0.28186588651659966,
+  "exploratory_family_bootstrap_95_percentile_interval": [
+    0.22462943097482257,
+    0.34505845188099804
+  ],
+  "bootstrap": {
+    "unit": "paired family",
+    "families": 8,
+    "resamples": 10000,
+    "seed": 20261204
+  },
+  "limitations": [
+    "Existing synthetic families; contender-specific training exposure remains unknown",
+    "Unobserved landed names receive zero credit; deobfuscation maps can end at intermediate code",
+    "Passing browser exercises does not establish arbitrary-SPA recovery or restored architecture",
+    "Embedding similarity is diagnostic only; the bundled sanity calibration preferred the acceptable alternative in only 1 of 7 pairs"
+  ],
+  "production_changed": false,
+  "embedding_metric_calibration": {
+    "model": "google/embeddinggemma-2",
+    "revision": "f9972ac22e696a105c482202646979e33e4b5a1e",
+    "configuration": "270M text-only",
+    "dtype": "float32",
+    "device": "cpu",
+    "versions": {
+      "sentence-transformers": "6.3.0",
+      "transformers": "5.26.0",
+      "torch": "2.15.0+cpu"
+    },
+    "metric": "diagnostic-only",
+    "calibration": {
+      "sha256": "43c3d3550159f52c9f86171613ec80a129c6b6e02034730772b44921dc5c7ac2",
+      "rankedCorrectly": 1,
+      "total": 7,
+      "pairs": [
+        {
+          "id": "floor-alias",
+          "kind": "identifier",
+          "acceptableCosine": 0.9134066104888916,
+          "wrongCosine": 0.919957160949707,
+          "margin": -0.00655055046081543,
+          "rankedCorrectly": false
+        },
+        {
+          "id": "boolean-polarity",
+          "kind": "identifier",
+          "acceptableCosine": 0.8781898021697998,
+          "wrongCosine": 0.9236770868301392,
+          "margin": -0.045487284660339355,
+          "rankedCorrectly": false
+        },
+        {
+          "id": "count-alias",
+          "kind": "identifier",
+          "acceptableCosine": 0.8931883573532104,
+          "wrongCosine": 0.9395925402641296,
+          "margin": -0.04640418291091919,
+          "rankedCorrectly": false
+        },
+        {
+          "id": "timestamp-direction",
+          "kind": "identifier",
+          "acceptableCosine": 0.9265376329421997,
+          "wrongCosine": 0.913640022277832,
+          "margin": 0.012897610664367676,
+          "rankedCorrectly": true
+        },
+        {
+          "id": "shallow-copy",
+          "kind": "chunk",
+          "acceptableCosine": 0.8905670642852783,
+          "wrongCosine": 0.9658761024475098,
+          "margin": -0.07530903816223145,
+          "rankedCorrectly": false
+        },
+        {
+          "id": "lower-bound",
+          "kind": "chunk",
+          "acceptableCosine": 0.898527979850769,
+          "wrongCosine": 0.9917832612991333,
+          "margin": -0.09325528144836426,
+          "rankedCorrectly": false
+        },
+        {
+          "id": "basket-sum",
+          "kind": "chunk",
+          "acceptableCosine": 0.9251540899276733,
+          "wrongCosine": 0.9882996082305908,
+          "margin": -0.06314551830291748,
+          "rankedCorrectly": false
+        }
+      ]
+    },
+    "full_benchmark_embedding_scores_withheld": true
+  }
+}

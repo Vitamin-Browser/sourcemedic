@@ -1,0 +1,11 @@
+
+> test
+> node tests/test_reflection_rewriter.mjs && node tests/test_compiled_state_pairs.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs
+
+PASS reflection-code rewriting, real renames, original names/source, aliasing, TDZ, global accessors, and mutation/escape exclusions
+PASS compiler-emitted sequence calls retain state/setter coupling
+PASS reflected keys, aliased methods, nested observable containers, exact training counterexamples, and closed-object control
+PASS reflection and unresolved dynamic property guards
+PASS runtime failures, CommonJS values, callable probes, and binding-only verification
+PASS host filesystem/environment isolation, private writes, deadline, and decoder operation
+PASS isolated WASM vectors, missing coverage rejection, and separated original/lift contexts

@@ -1,0 +1,8 @@
+{
+  "decision": "/home/werg/vitamin/runs/athelas-retention-evaluation/decision.json",
+  "deleted_checkpoints": [
+    "tinker://7a92d3d7-6f1b-5473-b599-ffb91835d063:train:0/sampler_weights/athelas-retention-repair-sampler",
+    "tinker://7a92d3d7-6f1b-5473-b599-ffb91835d063:train:0/weights/athelas-retention-repair-state"
+  ],
+  "production_changed": false
+}

@@ -16,7 +16,7 @@ STUDENT='tinker://9cacbec8-2d24-5f9d-9620-a702e2f931b4:train:0/sampler_weights/a
 def read(path):return [json.loads(line)for line in path.read_text().splitlines()if line.strip()]
 
 def main():
-    os.environ['TINKER_API_KEY']=(Path.home()/'tinker2').read_text().strip()
+    os.environ['TINKER_API_KEY']=(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())
     old=read(ROOT/'data_v13/train_runtime_semantic_sft.jsonl')
     followup=read(ROOT/'data_v13_followup/optimizer_pilot_sft.jsonl')
     select=lambda rows:min((r for r in rows if not r.get('image_path')),key=lambda r:len(r['messages'][1]['content']))

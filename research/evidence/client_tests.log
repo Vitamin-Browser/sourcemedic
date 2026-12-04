@@ -1,0 +1,15 @@
+
+> @vitamin-browser/sourcemedic@0.1.0-alpha.1 test
+> node --test test.js
+
+✔ sends authenticated wire format and accepts verified manifest-only results (18.098457ms)
+✔ rejects mock, incomplete, unexercised parity, and HTTP rejection (1.539076ms)
+✔ preserves verified bundle manifests (0.375591ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.899319

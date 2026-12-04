@@ -16,7 +16,7 @@ def main():
     request={**reference['request'],'checkpoint':checkpoint}
     output=LAB/'runs/memos-recovery/pilot-token-format-probe.json'
     if output.exists():raise ValueError('Refusing to overwrite an actual sampling receipt')
-    os.environ['TINKER_API_KEY']=(Path.home()/'tinker2').read_text().strip()
+    os.environ['TINKER_API_KEY']=(os.environ.get('TINKER_API_KEY')or (Path.home()/'tinker2').read_text().strip())
     client=UnifiedManifestClient(checkpoint=checkpoint,tinker_timeout_s=180)
     try:
         prompt=client._renderer.build_generation_prompt(request['messages'],effort=client.effort)
