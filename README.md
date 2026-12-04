@@ -1,9 +1,9 @@
 # SourceMedic for Node.js
 
-Call a running SourceMedic service from your backend. This ESM package requires Node 22+ and includes TypeScript declarations. The prerelease can be installed from a local npm tarball.
+Call a running SourceMedic service from your backend. This ESM package requires Node 22+ and includes TypeScript declarations. Install the current prerelease from a local tarball with `npm install ./vitamin-browser-sourcemedic-0.1.0-alpha.0.tgz`. After registry publication, use `npm install @vitamin-browser/sourcemedic@0.1.0-alpha.0` for this version.
 
 ```js
-import { createClient } from 'sourcemedic';
+import { createClient } from '@vitamin-browser/sourcemedic';
 
 const client = createClient({
   baseUrl: process.env.SOURCEMEDIC_URL,

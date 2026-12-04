@@ -1,5 +1,5 @@
 {
-  "name": "sourcemedic",
+  "name": "@vitamin-browser/sourcemedic",
   "version": "0.1.0-alpha.0",
   "description": "Typed HTTP client and file CLI for the SourceMedic verification service",
   "type": "module",
@@ -27,6 +27,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/werg/sourcemedic.git"
+    "url": "git+https://github.com/Vitamin-Browser/sourcemedic.git"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
