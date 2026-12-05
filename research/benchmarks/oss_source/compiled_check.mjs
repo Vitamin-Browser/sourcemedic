@@ -38,7 +38,9 @@ export function repairProbes(arity,seed=11){
  // inference. Values exercise different code paths and input shapes.
  let state=seed>>>0;const rand=()=>{state=(1664525*state+1013904223)>>>0;return state/2**32};
  const integer=()=>1+Math.floor(rand()*999),a=integer(),b=integer(),c=integer();
- const values=[-12.75-rand(),3.125+rand(),a,b,-c,integer(),`repair-check-${seed}`,`a_${seed}_c`,`a${seed}; b${a}; c${b}`,
+ // Boundary values stay in every pool: random nonzero/nonempty samples cannot
+ // distinguish truthiness guards from null-only guards.
+ const values=[0,-0,'',' ', -12.75-rand(),3.125+rand(),a,b,-c,integer(),`repair-check-${seed}`,`a_${seed}_c`,`a${seed}; b${a}; c${b}`,
   `https://example.net/path${seed}?x=${a}`,'#'+integer().toString(16).padStart(6,'0'),`  two words ${seed}  `,true,false,null,[],[a,-b,c],[`alpha${seed}`,`beta${a}`,`gamma${b}`],
   {id:`test-${seed}`,name:`Review ${a}`,value:b},{x:-a,y:b,width:c,height:integer()},{enabled:false,count:a},{foo:`bar${seed}`,items:[a,b],title:`Example ${c}`}];
  const probes=[{target:'module.exports',args:[]}];

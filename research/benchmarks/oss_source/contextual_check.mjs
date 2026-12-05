@@ -15,14 +15,20 @@ export function contextualProbes(unit,arity,seed){
  }catch{}
  const value=(key,index)=>/children|items|rows|tables|columns|nodes|edges|list|values|entries/i.test(key)?[]:
   /count|level|usage|size|index|position|width|height|value|amount|total|price|rate|^x$|^y$/i.test(key)?seed+[2,0,1][index%3]:
-  /^(?:is|has)[A-Z]|enabled|active|checked/i.test(key)?Boolean(index%2):`${key}-${seed}-${index}`;
+  /^(?:is|has)[A-Z]|enabled|disabled|active|checked/i.test(key)?Boolean(index%2):`${key}-${seed}-${index}`;
  const objects=[0,1,2].map(index=>Object.fromEntries([...keys].map(key=>[key,value(key,index)])));
  for(const object of objects)for(const key of keys)if(/children|items|rows|nodes/i.test(key))object[key]=[{...objects[0],[key]:[]}];
  const structured=[...objects,[objects[1],objects[0]],[objects[2],objects[1],objects[0]],{...objects[0],items:objects,rows:objects}];
+ // Exercise optional fields independently instead of making every observed
+ // property present and truthy on all generated objects.
+ for(const key of [...keys].slice(0,8)){
+  const missing={...objects[0]};delete missing[key];structured.push(missing);
+  for(const boundary of [null,'',0,false,[]])structured.push({...objects[0],[key]:boundary});
+ }
  const add=args=>original.push({target:'module.exports',args});
  for(const shape of structured){add(Array.from({length:Math.max(1,arity)},()=>shape));if(arity>1)add([shape,objects[0],...Array(Math.max(0,arity-2)).fill(null)]);}
  if(arity>=2){
-  const strings=[`left-${seed}`,`left-${seed}-tail`,`other-${seed}`];
+  const strings=['',`left-${seed}`,`left-${seed}-tail`,`other-${seed}`];
   for(const a of strings)for(const b of strings)for(const tail of [null,[],[strings[0]]])
    add([a,b,...Array(Math.max(0,arity-2)).fill(tail)]);
  }

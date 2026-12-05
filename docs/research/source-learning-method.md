@@ -92,6 +92,24 @@ plus full-state reload must pass before training. Its canary loss fell from
 0.311408 to 0.107980 and reproduced exactly after reload; the canary state was
 deleted. This is machinery validation, not a model-quality result.
 
+That second cycle has now completed **233 updates**. Under its revised contract
+prompt, both base Inkling and the new candidate passed **36/40** one-shot
+development cases and **38/40** after checked repair. Accepted source units were
+36/40 for base and 39/40 for the candidate; the candidate needed four additional
+responses versus six for base. These results do not demonstrate a behavioral
+quality advantage, and the candidate was not promoted. They use a different
+prompt from the earlier table and must not be read as a direct regression from
+that earlier baseline.
+
+The audit also found one candidate accepted by repair probes but rejected by
+the independent final probes: it changed empty-string falsy behavior into a
+null-only guard. Mandatory zero/empty-string probes and independently varied
+optional object fields now cover that failure. Regression checks pass; the
+historical scores above have not been regraded or resampled with the new
+checker. Evaluation cache specifications now fingerprint imported verifier and
+probe modules as well as the top-level checker, preventing stale judgments
+from being reused after a dependency changes.
+
 [run_oss_learning_cycle.py](../../research/scripts/run_oss_learning_cycle.py)
 runs validation, the canary, training and paired base/candidate development
 evaluation under the same prompt and budgets, then measures checked inference.

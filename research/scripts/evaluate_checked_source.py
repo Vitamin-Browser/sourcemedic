@@ -24,6 +24,17 @@ def main():
         'system_prompt_sha256':hashlib.sha256((SYSTEM_V2 if args.contract else SYSTEM).encode()).hexdigest(),'repair_mode':args.repair_mode,
         'controller_sha256':sha(ROOT/'research/source_reconstruction.py'),'compiled_checker_sha256':sha(ROOT/'research/benchmarks/oss_source'/('effectful_check.mjs'if args.effects else'contextual_check.mjs'if args.contextual else'compiled_check.mjs')),
         'private_oracle_in_generation_or_feedback':False}
+    # A checker module can stay unchanged while its imported probe generator or
+    # OS verifier changes. Cached judgments require the full local dependency set.
+    dependencies=['research/source_reconstruction.py','research/scripts/evaluate_checked_source.py',
+        'research/benchmarks/oss_source/compiled_check.mjs','research/benchmarks/oss_source/contextual_check.mjs',
+        'research/benchmarks/oss_source/effectful_check.mjs','research/benchmarks/oss_source/callable.mjs',
+        'research/effectful_source_verifier.py','research/contextual_source_verifier.py',
+        'service/src/runtime_parity_verifier.mjs','service/src/isolated_execution.mjs','service/src/isolated_execution_worker.mjs',
+        'research/package-lock.json','service/package-lock.json']
+    spec['specification_version']=2
+    spec['verification_dependencies_sha256']={name:sha(ROOT/name)for name in dependencies}
+    spec['node_version']=subprocess.check_output([args.node,'--version'],text=True).strip()
     specfile=args.output/'specification.json'
     if specfile.exists()and json.loads(specfile.read_text())!=spec:raise ValueError('Checked inference specification changed')
     specfile.write_text(json.dumps(spec,indent=2)+'\n')

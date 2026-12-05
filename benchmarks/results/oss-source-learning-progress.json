@@ -1,5 +1,5 @@
 {
-  "as_of_utc": "2026-12-04T23:34:49.728440+00:00",
+  "as_of_utc": "2026-12-05T11:30:52.760684+00:00",
   "baseline_comparison": {
     "base": {
       "label": "inkling-mini-base",
@@ -75,7 +75,7 @@
     "persistent_weights_deleted": true
   },
   "next_cycle": {
-    "stage": "fresh-base training after passing renderer and learning/reload checks",
+    "stage": "completed-evaluated-not-promoted",
     "train_examples": 3727,
     "train_families": 9,
     "peak_lr": 3e-05,
@@ -83,7 +83,53 @@
     "repair_family_loss_share": 0.15,
     "dataset_sha256": "55f34afdb50bcde535a6efd1164c1fdca26be1dc30df107b910d45de52e64371",
     "production_changed": false,
-    "automatic_promotion": false
+    "automatic_promotion": false,
+    "training_updates": 233,
+    "results": {
+      "base": {
+        "one_shot": {
+          "cases": 40,
+          "errors": 0,
+          "source_compiles": 36,
+          "behavior_passed": 36,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "checked": {
+          "cases": 40,
+          "one_shot_passed": 36,
+          "verified_recovery_passed": 38,
+          "harness_accepted": 38,
+          "model_attempts_including_cached_first": 46
+        }
+      },
+      "source-v2": {
+        "one_shot": {
+          "cases": 40,
+          "errors": 0,
+          "source_compiles": 39,
+          "behavior_passed": 36,
+          "readability_reviewed": 0,
+          "whole_app_recovery_tested": false
+        },
+        "checked": {
+          "cases": 40,
+          "one_shot_passed": 36,
+          "verified_recovery_passed": 38,
+          "harness_accepted": 39,
+          "model_attempts_including_cached_first": 44
+        }
+      }
+    },
+    "conclusion": "No demonstrated behavioral advantage over the matched base run; retain as a development candidate, not production",
+    "comparison_note": "This cycle uses a revised contract prompt; do not compare its counts directly with the earlier prompt/probe protocol",
+    "verifier_audit": {
+      "false_accepts_observed": 1,
+      "finding": "Empty-string falsy behavior was missed by repair probes but caught by independent final probes",
+      "fixed_in_code": true,
+      "historical_scores_regraded": false,
+      "new_model_sampling_performed": false
+    }
   },
   "limits": [
     "Development measurements on closed functions",
