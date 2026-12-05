@@ -1,0 +1,183 @@
+{
+  "schema": "sourcemedic.source-system-audit.v1",
+  "date": "2026-12-05",
+  "purpose": "Offline diagnosis of training context, source-output evaluation and expanded benchmark",
+  "productionChanged": false,
+  "officialScoresChanged": false,
+  "modelCalls": 0,
+  "trainingStarted": false,
+  "heldoutModelOutputsInspected": false,
+  "controls": {
+    "unchangedCompiledInput": {
+      "cases": 40,
+      "behaviorPassed": 40,
+      "interpretation": "Behavior safety is necessary but does not measure source restoration gain."
+    },
+    "returnFirstArgument": {
+      "cases": 40,
+      "frozenProbePasses": 1,
+      "currentEffectfulCheckerRejectsPassingStub": true
+    },
+    "baseOrdinarySourceForms": {
+      "strictGateRejects": 3,
+      "sameFrozenProbePassesWithModuleFacade": 3,
+      "entryChosenFromModelDeclaredName": true,
+      "meaning": "Counterfactual diagnostic, not replacement benchmark scores"
+    }
+  },
+  "matchedDevelopment": {
+    "cases": 40,
+    "apps": 2,
+    "base": {
+      "oneShotOfficialPasses": 36,
+      "checkedSealedPasses": 38
+    },
+    "sourceV2": {
+      "oneShotOfficialPasses": 36,
+      "checkedSealedPasses": 38,
+      "oneShotBehaviorErrors": 3,
+      "oneShotFramingError": 1
+    },
+    "productionSpaRecoveryEstablished": false
+  },
+  "trainingComposition": {
+    "rows": 3727,
+    "apps": 9,
+    "tasks": {
+      "module": 1420,
+      "function": 2307
+    },
+    "profiles": {
+      "native-production": 3360,
+      "obfuscated-control-flow": 33,
+      "terser-dense": 334
+    },
+    "roles": {
+      "source": 3687,
+      "verified_repair": 40
+    }
+  },
+  "nativeContextAudit": [
+    {
+      "profile": "native-production",
+      "task": "function",
+      "rows": 2015,
+      "parsed": 2004,
+      "withMissingBindings": 1675,
+      "noPublicImports": 1289
+    },
+    {
+      "profile": "native-production",
+      "task": "module",
+      "rows": 1309,
+      "parsed": 1309,
+      "withMissingBindings": 1072,
+      "noPublicImports": 521
+    }
+  ],
+  "contextMethod": "Static referenced identifiers after supplying all carriers/imports, excluding JS/Node/browser globals; diagnostic, not semantic proof",
+  "contextLimitations": [
+    "Static unresolved names are a context diagnostic, not proof of semantic mismatch or impossibility.",
+    "Stress carrier scope/duplicate binding parse exclusions prevent extending the native percentages to all profiles."
+  ],
+  "inspection": {
+    "kind": "Agent code inspection; not blinded human ratings",
+    "cases": 11,
+    "selection": "All seven distinct failures plus two jointly passing cases per dev app, random seed 5081",
+    "observedSuccesses": [
+      "Array comparison",
+      "SQL validation",
+      "List normalization",
+      "Path normalization"
+    ],
+    "observedRegressions": [
+      "In-place update changed to immutable object copy",
+      "Query/value argument roles and numeric return convention changed",
+      "Empty-string falsy behavior changed to null-only check"
+    ],
+    "otherGaps": [
+      "Undeclared TypeScript types survive the syntax-erasing function grader",
+      "Generic snippet context omits domain clues needed for specific names"
+    ],
+    "literalTrainingBodyMatchForThreeBehaviorRegressions": false
+  },
+  "expandedBenchmark": {
+    "origin": "sourcemedic-authored-synthetic",
+    "apps": 22,
+    "declaredWorkflowChecks": 398,
+    "javascriptBytes": 25053014,
+    "verifiedByThisAudit": {
+      "procurement-react": {
+        "originalBrowserPassed": true,
+        "checksExecuted": 3,
+        "errors": 0,
+        "originalTypescriptCheckPassed": true,
+        "logSha256": "47ad2e4721107fe53e5d42a0c3a3089695e295bea58268375f9f8eb216bb3210",
+        "profiles": {
+          "minified": "PASS",
+          "compiled": "PASS",
+          "obfuscated": "PASS"
+        }
+      },
+      "warehouse-ts": {
+        "originalBrowserPassed": true,
+        "checksExecuted": 83,
+        "errors": 0,
+        "originalTypescriptCheckPassed": true,
+        "logSha256": "927a8b52c91141cf45355d0563b97b9a735e399035eb81b4054e3a28c69d2953"
+      }
+    },
+    "allAppsQualifiedByThisAudit": false,
+    "newModelComparisonRun": false,
+    "protocol": "Existing naming-manifest /v1/heal API; use_csp false",
+    "sourceOutputProjectRebuildTrack": false,
+    "procurementMinifiedScoredLabels": {
+      "app.js": 3754,
+      "vendor.js": 8062
+    },
+    "vendorShare": 0.6822951929587001,
+    "issues": [
+      "First-party/vendor labels are pooled.",
+      "Gold identifiers come from emitted JavaScript, not original framework source.",
+      "Shared runner still labels split and wave v0.",
+      "Compiler profile is ES2015 plus Terser, not Closure ADVANCED.",
+      "Exposure audit remains pending; canary does not establish model non-exposure."
+    ]
+  },
+  "nextExperiments": [
+    {
+      "order": 1,
+      "change": "Version connected-module/build/browser evaluation; separate behavior safety and source utility",
+      "successCriteria": "Ordinary helpers/exports accepted; identity is safety-only; rebuilt project and semantic quality explicitly scored"
+    },
+    {
+      "order": 2,
+      "change": "Supply linked compiled dependencies and preserve original asset identity",
+      "successCriteria": "Every required external binding has a provided interface/context or an explicit unresolved status; unsupported standalone targets quarantined"
+    },
+    {
+      "order": 3,
+      "change": "Matched no-training ablations: normalization, context, bounded edits; naming CSP on/off separately",
+      "successCriteria": "Same cases/prompts/budgets, app-level paired quality gains with measured safety and cost"
+    },
+    {
+      "order": 4,
+      "change": "Train on the best observable task with verified repairs and more diverse hard OSS cases",
+      "successCriteria": "One changed factor at a time; improved source utility against both base and V2 without safety regression"
+    },
+    {
+      "order": 5,
+      "change": "Blind code review and maintenance tasks followed by sealed app-level evaluation",
+      "successCriteria": "Consistent dev gains before held-out use; cosine is supporting evidence, not the selection gate"
+    }
+  ],
+  "evidence": {
+    "privateDirectory": ".local/source-system-audit-v1",
+    "reproducer": "research/scripts/audit_source_learning.mjs",
+    "methodDocument": "docs/research/source-learning-method.md",
+    "auditScriptSha256": "705c4776ce525d0d0118d8c04009a9bc14157097b5c739ae08e4c452d3903c01",
+    "privateAuditSummarySha256": "3f46974d5d021477384788c51aef6499552c63f32b3928f2693bfb33e6a4da49",
+    "benchmarkAdapterSha256": "b005d3222f9dc01ea9ad6505536b3dc7eb6accceb55dd34035ab90987d344603",
+    "benchmarkCheckerSha256": "7cd7cd9f4e151e092e67b23e8514963ef4ffb683532078b708c9bd648cac560f"
+  }
+}
