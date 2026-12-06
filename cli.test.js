@@ -69,3 +69,22 @@ test('uses distinct exit codes for usage, rejection and service errors', async (
   assert.equal((await run(['heal', '-', '--probes', 'p.json'], { stdin: 'x' })).code, 1);
   assert.equal((await run(['--help'], {})).code, 0);
 });
+
+test('maps a build directory and writes maps, sources and a report', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-map-'));
+  await writeFile(path.join(dir, 'app.js'), 'var a=1;\n//# sourceMappingURL=app.js.map\n');
+  await writeFile(path.join(dir, 'app.js.map'), '{"version":3}');
+  const map = { version: 3, sources: ['../../src/app.js'], sourcesContent: ['const answer = 1;\n'], names: [], mappings: 'AAAA' };
+  const { url, requests } = await serve(body => [200, { ok: true, schema_version: 'sourcemedic.map.v1', filename: body.filename,
+    origin: 'native', source_map: map, report: { coverage: 1 }, attempts: [] }]);
+  const out = path.join(dir, 'out');
+  const result = await run(['map', dir, '-o', out, '--no-csp', '-q'], { url });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { native: 1 });
+  assert.deepEqual(requests[0], { code: 'var a=1;\n//# sourceMappingURL=app.js.map\n', filename: 'app.js', sourcemap: '{"version":3}', use_csp: false });
+  assert.equal(JSON.parse(await readFile(path.join(out, 'app.js.map'), 'utf8')).file, 'app.js');
+  // Source paths cannot leave the output directory.
+  assert.equal(await readFile(path.join(out, 'sources/app.js/src/app.js'), 'utf8'), 'const answer = 1;\n');
+  assert.equal(JSON.parse(await readFile(path.join(out, 'sourcemedic-report.json'), 'utf8')).assets[0].origin, 'native');
+  assert.equal((await run(['map', dir], { url })).code, 1);
+});

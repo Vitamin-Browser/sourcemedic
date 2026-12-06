@@ -69,7 +69,7 @@ export function detectObfuscation(code) {
  * Deterministic de-obfuscation via `webcrack` with strict AST parse verification.
  * Returns { ok, code, deobfuscated, orig_len, out_len }.
  */
-export async function deobfuscateJs(code, { force = false, timeoutMs = 8000 } = {}) {
+export async function deobfuscateJs(code, { force = false, timeoutMs = 8000, withMap = false, sourceFileName = 'input.js' } = {}) {
   const src = String(code || '');
   if (!src.trim()) return { ok: true, code: src, deobfuscated: false, orig_len: 0, out_len: 0 };
   if (!force && !detectObfuscation(src)) {
@@ -81,7 +81,7 @@ export async function deobfuscateJs(code, { force = false, timeoutMs = 8000 } = 
   try {
     const res = runIsolated('webcrack', { code: src, options: {
       jsx: false, unpack: false, deobfuscate: true, unminify: true, mangle: false,
-    } }, { timeoutMs });
+    }, withMap, sourceFileName }, { timeoutMs });
     const out = String(res?.code || '').trim();
     if (!out || out.length < Math.min(40, src.length * 0.1)) {
       return { ok: true, code: src, deobfuscated: false, orig_len: src.length, out_len: src.length };
@@ -91,6 +91,8 @@ export async function deobfuscateJs(code, { force = false, timeoutMs = 8000 } = 
     return {
       ok: true,
       code: out,
+      // Deobfuscated code (generated) -> input (source), when requested.
+      map: withMap && res?.map && String(res.code) === out ? { ...res.map, file: undefined } : null,
       deobfuscated: true,
       orig_len: src.length,
       out_len: out.length,

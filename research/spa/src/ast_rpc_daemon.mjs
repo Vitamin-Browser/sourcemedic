@@ -29,6 +29,17 @@ import { checkIncrementalCorrespondence, verifyBehavioralDifferential } from './
 import { segmentObfuscatedOrFlatBundle } from './obfuscated_segmenter.mjs';
 import { verifyWasmLiftParity, applyWasmManifest } from './wasm_decompiler.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
+import { buildShippedMap, buildReadableMap, validateShippedMap, checkNativeMap } from './source_map_tools.mjs';
+import remapping from '@jridgewell/remapping';
+
+function composeMaps(outer, inner) {
+  if (!outer || !inner) return outer || null;
+  try {
+    return remapping([outer, inner], () => null);
+  } catch {
+    return outer;
+  }
+}
 
 async function dispatch(method, params = {}) {
   const useDeobf = params.deobfuscate !== false;
@@ -50,10 +61,12 @@ async function dispatch(method, params = {}) {
     case 'extract-js': {
       let srcCode = params.code || '';
       let deobf = false;
+      let deobfMap = null;
       if (useDeobf && !params.rewrite_reflection && detectObfuscation(srcCode)) {
-        const d = await deobfuscateJs(srcCode);
+        const d = await deobfuscateJs(srcCode, { withMap: Boolean(params.chain_sourcemap), sourceFileName: params.filename || 'original.min.js' });
         srcCode = d.code;
         deobf = d.deobfuscated;
+        deobfMap = d.deobfuscated ? d.map : null;
       }
       if (params.rewrite_reflection) {
         const prepared=prepareReflectionAwareJs(srcCode, {
@@ -71,7 +84,9 @@ async function dispatch(method, params = {}) {
       return {
         ok: norm.ok && ext.ok,
         normalized_code: norm.code,
-        norm_sourcemap: norm.sourcemap || null,
+        // With deobfuscation the normalizer's map ends at the deobfuscated text; compose it with
+        // webcrack's map so the chain reaches the original input when one is available.
+        norm_sourcemap: composeMaps(norm.sourcemap, deobfMap),
         bindings: ext.bindings,
         mangled_props: ext.mangled_props || [],
         ambiguous_sites: ext.ambiguous_sites || [],
@@ -136,6 +151,40 @@ async function dispatch(method, params = {}) {
         enableDecoderGlossary: params.enable_decoder_glossary !== false,
         enableSubUnitSlicing: params.enable_sub_unit_slicing !== false,
       });
+    case 'shipped-map': {
+      // Map for the shipped asset (generated) to the recovered files (sources), plus a readable
+      // map per recovered file back to the shipped asset.
+      const built = buildShippedMap({ shipped: params.shipped || '', file: params.file || '', modules: params.modules || [] });
+      const readable = params.readable === false ? [] : (params.modules || []).map((mod) => ({
+        virtualPath: mod.path,
+        map: buildReadableMap({ recovered: mod.code, recoveredPath: mod.path, shipped: params.shipped || '',
+          shippedPath: params.file || 'shipped.js', includeShippedContent: params.include_shipped_content !== false,
+          map: mod.map || null }),
+      }));
+      return { ok: Boolean(built.map), map: built.map, report: built.report, readable };
+    }
+    case 'check-native-map':
+      return checkNativeMap(params.shipped || '', params.map || {}, { minCoverage: params.min_coverage ?? 0.5 });
+    case 'normalized-map': {
+      // Deterministic map without a model: deobfuscate (with its map) and normalize, keeping names.
+      const shipped = params.code || '';
+      let code = shipped;
+      let deobfMap = null;
+      let deobfuscated = false;
+      if (params.deobfuscate !== false && detectObfuscation(shipped)) {
+        const d = await deobfuscateJs(shipped, { withMap: true, sourceFileName: params.file || 'shipped.js' });
+        code = d.code;
+        deobfuscated = d.deobfuscated;
+        deobfMap = d.deobfuscated ? d.map : null;
+      }
+      const norm = normalizeJs(code, { sourceMap: true, sourceFileName: params.file || 'shipped.js' });
+      if (!norm.ok) return { ok: false, error: 'normalize_failed' };
+      const path = params.virtual_path || 'src/app.js';
+      const built = buildShippedMap({ shipped, file: params.file || '', modules: [{ path, code: norm.code, map: composeMaps(norm.sourcemap, deobfMap) }] });
+      return { ok: Boolean(built.map), code: norm.code, virtual_path: path, deobfuscated, map: built.map, report: built.report };
+    }
+    case 'validate-map':
+      return validateShippedMap(params.shipped || '', params.map || {});
     case 'cross-props':
       return aggregateCrossModuleProps(params.modules || []);
     case 'verify-formal':

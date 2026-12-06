@@ -16,6 +16,14 @@ const fields = {
   maxSegments: 'max_segments', maxSubSlices: 'max_sub_slices',
 };
 
+const mapFields = {
+  code: 'code', filename: 'filename', sourcemap: 'sourcemap', mode: 'mode', nativeMinCoverage: 'native_min_coverage',
+  useCsp: 'use_csp', maxSegments: 'max_segments', maxSubSlices: 'max_sub_slices', pinnedSymbols: 'pinned_v1_symbols',
+  pinnedVirtualPath: 'pinned_virtual_path', verifyParity: 'verify_parity', parityHarness: 'parity_harness',
+  functionProbes: 'function_probes',
+};
+const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
+
 // 429 and 503 are refused before inference starts (rate limit, busy or draining service), so a retry
 // cannot repeat an inference charge. Other failures are never retried automatically.
 const RETRYABLE = new Set([429, 503]);
@@ -88,6 +96,20 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeo
             ? Array.isArray(result.modules) && object(result.manifests_by_module)
             : object(result.manifest)))
         throw new SourceMedicError('invalid_response', 'Incomplete or unverified SourceMedic result');
+      return result;
+    },
+    async map(input, { signal } = {}) {
+      if (!object(input) || typeof input.code !== 'string' || !input.code.trim())
+        throw new TypeError('Supply a nonempty code string');
+      const body = {};
+      for (const [key, value] of Object.entries(input)) {
+        if (!Object.hasOwn(mapFields, key)) throw new TypeError('Unknown map option: ' + key);
+        if (value !== undefined) body[mapFields[key]] = value;
+      }
+      const result = await request('/v1/map', body, signal);
+      if (result?.schema_version !== 'sourcemedic.map.v1' || result.ok !== true || !MAP_ORIGINS.has(result.origin) ||
+          !object(result.source_map) || result.source_map.version !== 3)
+        throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic map result');
       return result;
     },
   };

@@ -55,3 +55,28 @@ test('surfaces the service request id on errors', async () => {
     { status: 422, headers: { 'x-request-id': 'req-1' } }) });
   await assert.rejects(client.heal({ code: '42' }), { code: 'rejected', requestId: 'req-1' });
 });
+
+const mapped = { ok: true, schema_version: 'sourcemedic.map.v1', filename: 'app.js', origin: 'normalized',
+  source_map: { version: 3, sources: ['src/app.js'], sourcesContent: ['x'], names: [], mappings: 'AAAA' }, report: {}, attempts: [] };
+
+test('maps one asset and validates the map result', async () => {
+  const client = createClient({ fetch: async (url, init) => {
+    assert.equal(url, 'http://127.0.0.1:47822/v1/map');
+    assert.deepEqual(JSON.parse(init.body), { code: 'x', filename: 'app.js', sourcemap: '{}', use_csp: false, mode: 'auto' });
+    return Response.json(mapped);
+  } });
+  assert.equal((await client.map({ code: 'x', filename: 'app.js', sourcemap: '{}', useCsp: false, mode: 'auto' })).origin, 'normalized');
+  await assert.rejects(clientFor({ ...mapped, origin: 'guess' }).map({ code: 'x' }), { code: 'invalid_response' });
+  await assert.rejects(clientFor({ ...mapped, source_map: { version: 2 } }).map({ code: 'x' }), { code: 'invalid_response' });
+  await assert.rejects(clientFor(mapped).map({ code: 'x', manifestOnly: true }), TypeError);
+});
+
+test('collects literal same-origin module imports only', async () => {
+  const { moduleImports, safeRelative, sourceMappingURL } = await import('./app.js');
+  const code = 'import a from "./a.js";export * from "../b.js";import("/c.js");import("https://cdn.example/d.js");import(x);import "e";';
+  assert.deepEqual(moduleImports(code, 'https://site.example/js/main.js').sort(),
+    ['https://site.example/b.js', 'https://site.example/c.js', 'https://site.example/js/a.js']);
+  assert.equal(safeRelative('../../etc/passwd'), 'etc/passwd');
+  assert.equal(safeRelative('webpack:///./src/x.ts'.replace(/^webpack:\/\/\//, '')), 'src/x.ts');
+  assert.equal(sourceMappingURL('x\n//# sourceMappingURL=a.map\n'), 'a.map');
+});

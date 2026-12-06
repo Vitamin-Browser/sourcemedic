@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SourceMedic HTTP service (default `127.0.0.1:47822`).
 
-Routes: `GET /v1/health`, `GET /metrics` and `POST /v1/heal`. Inference uses
+Routes: `GET /v1/health`, `GET /metrics`, `POST /v1/heal` and `POST /v1/map`. Inference uses
 Tinker, vLLM / SGLang / OpenAI-compatible servers, llama.cpp or Ollama, or the
 deterministic zero-network `--mock-mode` for connectivity checks and CI.
 """
@@ -33,6 +33,7 @@ from heal_service import (  # noqa: E402
     PayloadTooLargeError,
     check_runtime_isolation,
 )
+from map_service import map_asset  # noqa: E402
 from model_release import resolve_athelas_checkpoint  # noqa: E402
 
 SERVICE_NAME = "sourcemedic"
@@ -275,6 +276,9 @@ class ModelServerRuntime:
     def handle_heal(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.heal_service.heal(body)
 
+    def handle_map(self, body: dict[str, Any]) -> dict[str, Any]:
+        return map_asset(self.heal_service, body)
+
 
 def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandler]:
     extra_cors = {
@@ -408,10 +412,10 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if not authed:
                 self._send_json(401, {"ok": False, "error": auth_err}, "other", close_conn=True)
                 return
-            if path != "/v1/heal":
+            if path not in ("/v1/heal", "/v1/map"):
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other", close_conn=True)
                 return
-            route = "/v1/heal"
+            route = path
             if runtime.draining:
                 self._send_json(503, {"ok": False, "error": "server_draining"}, route, close_conn=True)
                 return
@@ -436,7 +440,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 return
             runtime.begin_request()
             try:
-                out = runtime.handle_heal(body)
+                out = runtime.handle_heal(body) if route == "/v1/heal" else runtime.handle_map(body)
                 succeeded = out.get("ok") is not False
                 if not runtime.mock_mode:
                     runtime.record_inference(succeeded)

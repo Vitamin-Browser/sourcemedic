@@ -60,6 +60,13 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((status, body['status']), (200, 'verified'), body)
         self.assertEqual(body['verification']['static_rename_checks'], 'passed')
         self.assertIn('addOne', body['code'])
+        # The map's generated file is the shipped input; its source is the recovered file.
+        self.assertEqual(body['verification']['source_map'], 'passed', body.get('source_map_report'))
+        self.assertEqual(body['source_map']['sources'], ['src/app.js'])
+        self.assertEqual(body['source_map']['sourcesContent'], [body['code']])
+        self.assertIn('addOne', body['source_map']['names'])
+        self.assertEqual(body['source_map_report']['identifier_coverage'], 1)
+        self.assertEqual(body['sourcemaps'][0]['anchored_to'], 'shipped_input')
 
     def test_runtime_parity(self):
         if not self.isolated:

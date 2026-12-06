@@ -307,6 +307,40 @@ def validate_csp_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
     return dict(overrides)
 
 
+def first_map(sourcemaps: Any) -> dict[str, Any] | None:
+    """The map of a single-entry `sourcemaps` list, else None."""
+    if isinstance(sourcemaps, list) and len(sourcemaps) == 1 and isinstance(sourcemaps[0], dict):
+        return sourcemaps[0].get("map") if isinstance(sourcemaps[0].get("map"), dict) else None
+    return None
+
+
+def attach_source_maps(rpc: Any, out: dict[str, Any], *, shipped: str, filename: str,
+                       modules: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Add `source_map` (for the shipped asset) and its check to a heal response.
+
+    The map's generated file is the shipped input and its sources are the recovered files, so it
+    can be attached to the deployed asset. `sourcemaps` becomes one readable map per recovered file
+    back to the shipped input. Returns the readable maps in module order.
+    """
+    built = rpc.call("shipped-map", {"shipped": shipped, "file": Path(filename).name or "shipped.js", "modules": modules})
+    report = built.get("report") or {}
+    verification = out.setdefault("verification", {}) or {}
+    out["verification"] = verification
+    if built.get("map"):
+        out["source_map"] = built["map"]
+        verification["source_map"] = "passed" if report.get("ok") else "failed"
+    else:
+        verification["source_map"] = "unavailable"
+    out["source_map_report"] = {k: report.get(k) for k in (
+        "coverage", "tokens", "mapped", "identifier_coverage", "identifiers", "identifiers_mapped", "mismatches", "error")
+        if k in report}
+    readable = built.get("readable") or []
+    if len(modules) == 1 and readable and readable[0].get("map"):
+        out["sourcemaps"] = [{"script_idx": 0, "virtualPath": modules[0]["path"], "map": readable[0]["map"],
+                              "anchored_to": "shipped_input"}]
+    return readable
+
+
 def validate_heal_request(body: dict[str, Any]) -> None:
     """Reject wrongly typed fields with `BadRequestError`; unknown fields are ignored."""
     for field in ("code", "html", "filename", "parity_harness", "pinned_virtual_path", "screenshot_data_url"):
@@ -450,6 +484,11 @@ class HealService:
                     "provenance": provenance, "fuzzy_warm_used": bool(soft_hints), "tokens": result["total_tokens"], "csp": csp}
                 if not manifest_only:
                     out["code"] = rebundle["rebundled_code"]
+                    readable = attach_source_maps(harness.rpc, out, shipped=code, filename=ui_context["filename"],
+                        modules=[{"path": item["virtualPath"], "code": item["code"], "map": first_map(mod.get("sourcemaps"))}
+                                 for item, mod in zip(module_outputs, modules, strict=True)])
+                    for item, entry in zip(module_outputs, readable, strict=True):
+                        item["sourcemap"] = entry.get("map")
                 return finish(out)
             reflection_input = harness.rpc.call("extract-js", {"code": code, "rewrite_reflection": True}) if rewrite_reflection else None
             result = harness.run_module_or_page(html or code, is_js_only=not bool(html.strip()),
@@ -471,6 +510,11 @@ class HealService:
                 if not manifest_only:
                     out["code"] = result["code"]
                     out["sourcemaps"] = result.get("sourcemaps") or []
+                    if not html.strip():
+                        virtual_path = str(result["manifest"].get("virtualPath") or "src/app.js")
+                        attach_source_maps(harness.rpc, out, shipped=code, filename=ui_context["filename"],
+                                           modules=[{"path": virtual_path, "code": result["code"],
+                                                     "map": first_map(result.get("sourcemaps"))}])
             else:
                 out["error"] = result.get("error") or "verification_failed"
             return finish(out)

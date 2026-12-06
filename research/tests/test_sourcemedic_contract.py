@@ -19,6 +19,8 @@ from model_release import resolve_athelas_checkpoint
 from node_rpc_pool import get_rpc_pool
 import deminify
 import sliverback_model_server as server
+import heal_service
+from heal_service import HealService
 from train_rl_grpo_manifest import _score_wasm_rollout
 
 
@@ -47,8 +49,7 @@ BUNDLE = """(()=>{var modules={
 class Contracts(unittest.TestCase):
     def runtime(self, client):
         runtime = server.ModelServerRuntime(server.parse_args(["--mock-mode", "--athelas-only"]))
-        runtime.mock_mode = False
-        runtime.get_client = lambda alias: client
+        runtime.heal_service = HealService(get_client=lambda: client, provenance={"backend": "vllm"})
         return runtime
 
     def test_pinned_release_and_explicit_base(self):
@@ -122,12 +123,12 @@ class Contracts(unittest.TestCase):
         self.assertEqual(response["reflection_original_runtime"]["status"], "excluded")
         self.assertNotIn("code", response)
         self.assertNotIn("manifest", response)
-        with patch.object(server, "UNBUNDLE_THRESHOLD_CHARS", 1):
+        with patch.object(heal_service, "UNBUNDLE_THRESHOLD_CHARS", 1):
             response = self.runtime(client).handle_heal({"code": 'function a(){}console.log(a.name)', "rewrite_reflection": True})
         self.assertEqual(response["error"], "reflection_rewrite_requires_single_js_module_or_browser_workspace")
 
     def test_api_complete_bundle_and_scoped_manifests(self):
-        with patch.object(server, "UNBUNDLE_THRESHOLD_CHARS", 100):
+        with patch.object(heal_service, "UNBUNDLE_THRESHOLD_CHARS", 100):
             response = self.runtime(Client()).handle_heal({"code": BUNDLE, "use_csp": False})
         self.assertTrue(response["ok"], response)
         self.assertTrue(response["complete"])
@@ -139,7 +140,12 @@ class Contracts(unittest.TestCase):
         for manifest in response["manifests_by_module"].values():
             self.assertEqual(manifest["bindings"]["s0:a"], "value")
         self.assertTrue(get_rpc_pool().call("extract-js", {"code": response["code"], "deobfuscate": False})["ok"])
-        with patch.object(server, "UNBUNDLE_THRESHOLD_CHARS", 100):
+        # One map for the shipped bundle, with every recovered module as a source.
+        self.assertEqual(response["verification"]["source_map"], "passed", response.get("source_map_report"))
+        self.assertEqual(sorted(response["source_map"]["sources"]), sorted(m["virtualPath"] for m in response["modules"]))
+        self.assertGreater(response["source_map_report"]["coverage"], 0.5)
+        self.assertTrue(all(m["sourcemap"] for m in response["modules"]))
+        with patch.object(heal_service, "UNBUNDLE_THRESHOLD_CHARS", 100):
             response = self.runtime(Client()).handle_heal({"code": BUNDLE, "use_csp": False, "manifest_only": True})
         self.assertTrue(response["ok"], response)
         self.assertNotIn("code", response)
@@ -147,7 +153,7 @@ class Contracts(unittest.TestCase):
 
     def test_bundle_budget_rejects_before_model_sampling(self):
         client = Client()
-        with patch.object(server, "UNBUNDLE_THRESHOLD_CHARS", 100):
+        with patch.object(heal_service, "UNBUNDLE_THRESHOLD_CHARS", 100):
             response = self.runtime(client).handle_heal({"code": BUNDLE, "max_segments": 1})
         self.assertFalse(response["ok"], response)
         self.assertFalse(response["complete"])

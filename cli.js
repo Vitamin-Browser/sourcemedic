@@ -1,11 +1,26 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createClient, SourceMedicError } from './index.js';
+import { collectFromDirectory, collectFromUrl, mapAssets, writeMapOutput } from './app.js';
 
 const help = `Usage:
   sourcemedic health
+  sourcemedic map <build-dir|url|file.js> -o <out-dir> [options]
   sourcemedic heal <file|-> [options]
+
+map writes, for every script of the app: the script with a sourceMappingURL comment, its .map
+(generated file: the shipped script), the map's sources under sources/, and sourcemedic-report.json.
+A shipped map that checks out is kept; otherwise the script is healed; if healing is unavailable or
+rejected, the map points at deobfuscated, formatted code with the shipped names.
+
+Options for map:
+  -o, --output <dir>    Output directory (required)
+      --mode <mode>     auto (default), native, recovered or normalized
+      --no-csp          Skip the CSP refinement stages when healing
+      --concurrency <n> Scripts mapped in parallel (default 2)
+      --max-assets <n>  Stop collecting after n scripts (default 200 for URLs, 500 for directories)
 
 Options for heal:
   -o, --output <file>   Write the result to a file instead of stdout
@@ -28,8 +43,41 @@ const options = {
   output: { type: 'string', short: 'o' }, code: { type: 'boolean' }, 'manifest-only': { type: 'boolean' },
   html: { type: 'boolean' }, filename: { type: 'string' }, 'verify-parity': { type: 'boolean' },
   probes: { type: 'string' }, harness: { type: 'string' }, quiet: { type: 'boolean', short: 'q' },
-  help: { type: 'boolean', short: 'h' },
+  help: { type: 'boolean', short: 'h' }, mode: { type: 'string' }, 'no-csp': { type: 'boolean' },
+  concurrency: { type: 'string' }, 'max-assets': { type: 'string' },
 };
+
+function positiveInteger(value, name) {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) throw new UsageError(`${name} must be a positive integer`);
+  return n;
+}
+
+async function mapCommand(client, target, flags) {
+  if (!flags.output) throw new UsageError('map requires -o <out-dir>');
+  if (flags.mode && !['auto', 'native', 'recovered', 'normalized'].includes(flags.mode))
+    throw new UsageError('--mode must be auto, native, recovered or normalized');
+  const maxAssets = positiveInteger(flags['max-assets'], '--max-assets');
+  const concurrency = positiveInteger(flags.concurrency, '--concurrency') ?? 2;
+  let collected;
+  if (/^https?:\/\//i.test(target)) collected = await collectFromUrl(target, { maxAssets });
+  else if ((await stat(target)).isDirectory()) collected = await collectFromDirectory(target, { maxAssets });
+  else collected = { assets: [{ path: basename(target), code: await readFile(target, 'utf8') }], skipped: [] };
+  if (!collected.assets.length) throw new UsageError(`No scripts found at ${target}`);
+  const options = {};
+  if (flags.mode) options.mode = flags.mode;
+  if (flags['no-csp']) options.useCsp = false;
+  const quiet = flags.quiet;
+  const results = await mapAssets(client, collected.assets, { concurrency, options, onResult: (asset, result) => {
+    if (!quiet) console.error(result.ok ? `${asset.path}: ${result.origin}, coverage ${result.report?.coverage ?? '?'}`
+      : `${asset.path}: failed (${result.error})`);
+  } });
+  const report = await writeMapOutput(flags.output, collected.assets, results, {
+    target, skipped: collected.skipped, ...(collected.inline_scripts ? { inline_scripts_not_mapped: collected.inline_scripts } : {}) });
+  if (report.summary.failed) process.exitCode = 2;
+  return { text: JSON.stringify(report.summary) };
+}
 
 class UsageError extends Error {}
 
@@ -55,6 +103,7 @@ async function main(argv) {
     apiKey: process.env.SOURCEMEDIC_API_KEY || undefined, timeoutMs });
 
   if (command === 'health' && !file) return { text: JSON.stringify(await client.health()) };
+  if (command === 'map' && file && !extra.length) return mapCommand(client, file, flags);
   if (command !== 'heal' || !file || extra.length) throw new UsageError(help);
   if (flags.code && flags['manifest-only']) throw new UsageError('--code and --manifest-only cannot be combined');
   if ((flags.probes || flags.harness) && !flags['verify-parity'])

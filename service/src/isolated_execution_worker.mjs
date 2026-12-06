@@ -20,8 +20,24 @@ try {
     const { webcrack } = await import('webcrack');
     // Keep webcrack's evaluated decoder code behind the same OS boundary.
     const context = vm.createContext({});
-    result = await webcrack(p.code, { ...p.options, sandbox: async (code) => vm.runInContext(code, context, { timeout: 500 }) });
-    result = { code: result.code }; // bundle unpacking outside this worker never enables evaluation
+    // Capture the final AST so the output can be generated with a map back to the input. Nodes
+    // webcrack keeps from the parse carry their input positions; synthesized nodes stay unmapped.
+    let file = null;
+    const capture = () => ({ visitor: { Program(path) { file = path.parent; path.stop(); } } });
+    const options = { ...p.options, sandbox: async (code) => vm.runInContext(code, context, { timeout: 500 }) };
+    if (p.withMap) options.plugins = { ...(p.options?.plugins || {}), afterUnpack: [capture] };
+    const cracked = await webcrack(p.code, options);
+    result = { code: cracked.code }; // bundle unpacking outside this worker never enables evaluation
+    if (p.withMap && file && !p.options?.unpack) {
+      const { createRequire } = await import('node:module');
+      // webcrack's own Babel 7 generator: its AST is not compatible with the service's Babel 8.
+      const require = createRequire(createRequire(import.meta.url).resolve('webcrack'));
+      const generatorModule = require('@babel/generator');
+      const generate = generatorModule.default ?? generatorModule;
+      const generated = generate(file, { jsescOption: { minimal: true }, sourceMaps: true,
+        sourceFileName: p.sourceFileName || 'input.js' }, p.code);
+      result = { code: generated.code, map: { ...generated.map, sourcesContent: [p.code] } };
+    }
   } else if (operation === 'decoder') {
     const sandbox = { atob: (s) => Buffer.from(String(s), 'base64').toString('latin1'),
       btoa: (s) => Buffer.from(String(s), 'latin1').toString('base64'),
