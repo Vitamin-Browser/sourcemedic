@@ -1,12 +1,42 @@
 # Athelas and SourceMedic handoff
 
 The standalone repository owns the shared verification runtime, inference
-client, and prompt contract. The active recovery lab, training recipes, datasets and development evaluations now live in `research/` in this repository. Historical collection provenance remains available from Vitamin as an explicit external input. While
-Vitamin retains local runtime copies, it compares them with a pinned SourceMedic
-commit. When updating that pin, inspect the differences first and bring over
-only the reviewed runtime changes. Keep local fixes in a patch or commit while
-deciding whether they belong upstream. Changes in either repo require an
-explicit update to the other checkout.
+client, and prompt contract. The active recovery lab, training recipes, datasets
+and development evaluations live in `research/` in this repository. Historical
+collection provenance remains available from Vitamin as an explicit external
+input.
+
+## Embedding SourceMedic in another server
+
+The whole heal contract lives in
+[service/src/heal_service.py](../service/src/heal_service.py): request
+validation, mock results, inference, verification, and the guard that a
+verified response carries the requested checks. The standalone
+[server](../service/scripts/server.py) only adds HTTP, authentication, limits
+and metrics. A server that hosts other models next to SourceMedic, such as
+Vitamin's Sliverback server, should do the same:
+
+```python
+from heal_service import BadRequestError, HealService, PayloadTooLargeError, check_runtime_isolation
+
+heal = HealService(get_client=lambda: my_athelas_client, max_tokens=2048,
+                   provenance={"checkpoint": checkpoint, "backend": backend, "base_model": model},
+                   isolation=check_runtime_isolation())
+result = heal.heal(body)  # 400 on BadRequestError, 413 on PayloadTooLargeError, 422 when result["ok"] is False
+```
+
+Embedders get heal changes by syncing `service/src`, never by editing a local
+copy of the handler.
+
+## Keeping Vitamin in sync
+
+Vitamin pins a SourceMedic commit and keeps copies of every file in
+`service/src`, the standalone server, the npm client and the runtime lockfile.
+From the Vitamin checkout, `python3 scripts/sync_sourcemedic.py --upstream
+<sourcemedic clone> --commit <sha>` updates the copies and the pin together. It
+refuses to run if any Vitamin copy has local edits relative to the current pin.
+Bring those edits upstream first, or rerun with `--force` after reviewing them.
+`scripts/check_sourcemedic_drift.py` checks the same set of files in CI.
 
 ## Model compatibility record
 

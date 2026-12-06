@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import server  # noqa: E402
+from heal_service import HealService, verified_guard  # noqa: E402
 
 
 class HttpHarness:
@@ -89,10 +91,8 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
         self.assertEqual((status, json.loads(text)['error']), (503, 'server_draining'))
 
     def test_isolation_failure_rejects_parity_before_inference(self):
-        runtime = server.ModelServerRuntime(server.parse_args(['--mock-mode']))
-        runtime.mock_mode = False  # reach the real branch without an inference client
-        runtime.isolation = {'available': False, 'error': 'bwrap missing'}
-        out = runtime.handle_heal({'code': 'x', 'verify_parity': True})
+        service = HealService(get_client=lambda: None, isolation={'available': False, 'error': 'bwrap missing'})
+        out = service.heal({'code': 'x', 'verify_parity': True})
         self.assertEqual(out['error'], 'runtime_isolation_unavailable: bwrap missing')
 
 
@@ -124,17 +124,17 @@ class VerifiedGuardTests(unittest.TestCase):
     def test_marks_incomplete_verification_rejected(self):
         verified = {'ok': True, 'status': 'verified', 'complete': True, 'code': 'x',
                     'verification': {'static_rename_checks': 'passed', 'runtime_parity': 'not_run'}}
-        self.assertIs(server._verified_guard({}, verified), verified)
-        out = server._verified_guard({'verify_parity': True}, verified)
+        self.assertIs(verified_guard({}, verified), verified)
+        out = verified_guard({'verify_parity': True}, verified)
         self.assertEqual((out['ok'], out['error']), (False, 'verification_incomplete: runtime_parity'))
         self.assertNotIn('code', out)
         failed = {**verified, 'verification': {'static_rename_checks': 'failed'}}
-        self.assertEqual(server._verified_guard({}, failed)['status'], 'rejected')
+        self.assertEqual(verified_guard({}, failed)['status'], 'rejected')
 
 
 class IsolationSelfCheckTests(unittest.TestCase):
     def test_reports_a_boolean_and_detail(self):
-        result = server.check_runtime_isolation()
+        result = server.check_runtime_isolation()  # re-exported for embedders
         self.assertIn(result['available'], (True, False))
         self.assertTrue(result.get('node') if result['available'] else result.get('error'))
 

@@ -21,6 +21,9 @@
   verified must carry the checks the request asked for.
 - Service: report `verification.deobfuscation` for obfuscated input and, with
   runtime parity, compare the raw input with the returned code.
+- Service: move the whole `/v1/heal` contract into `service/src/heal_service.py`
+  (`HealService`) so servers that embed SourceMedic call the same code as the
+  standalone server.
 - Add a Dockerfile, a compose file and a CI workflow for the client, service
   tests, a mock-mode smoke test and the container image.
 - Adopt the MIT license for the repository and future npm releases.
