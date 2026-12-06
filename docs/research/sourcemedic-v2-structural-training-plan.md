@@ -1,6 +1,6 @@
 # SourceMedic v2 — Unified Whole-Bundle Structural Restoration Training Plan
 
-**Status:** Stage 1 clean-JS multimodal cluster SFT (`sourcemedic-v2-cluster-sft`) **running live on Tinker**; 4-tier verifier RL (`rl_cluster_structural.py`), on-policy + synthetic solver-feedback fixup harvester (`harvest_cluster_fixup_data.py`), and budgeted likelihood-rewarded reasoning fixup RL (`rl_cluster_reasoning_fixup.py`) wired and verified.
+**Status:** Full 4-track highly diverse multi-compiler/multi-obfuscator corpus assembled (**6,826 train clusters / 15,403 units across 180 repos & 10 wild compilation/obfuscation families**; **353 dev clusters across 11 unseen repos**); clean **1-epoch SFT (`sourcemedic-v2-diverse-sft`, 213 steps @ batch 32)** **running live on Tinker** (baseline v1-data Stage 1 `sourcemedic-v2-cluster-sft` completed with unseen `dev_nll`: `0.2795 -> 0.1046`).
 **Architecture:** Single unified `/v1/map` whole-bundle structural restoration pipeline (manifest-rename `/v1/heal` removed across SourceMedic and Vitamin/Sliverback).
 
 ---
@@ -50,14 +50,15 @@ Both production inference (`POST /v1/map` -> `service/src/structural_restorer.py
   - Raw authored TS targets (`: Event`, `: void`, `as HTMLInputElement | null`) fail `structural_rename.mjs` AST equivalence against compiled JS bundles (`0/48` `proven` before stripping).
   - Stripping TS annotations with `esbuild.transformSync(..., { loader: 'tsx', jsx: 'preserve', target: 'esnext' })` across `train.jsonl` (`1,294/1,305` stripped) and `dev.jsonl` (`418/420` stripped) immediately lifts multimodal web-app targets from `0%` to **`83%` `proven` (`0%` `original`)** while preserving every authored identifier, JSX element, and control-flow structure.
 
-| Metric | `train.jsonl` (TS-stripped) | `dev.jsonl` (TS-stripped) |
+| Metric | `train.jsonl` (v2 Diverse Corpus) | `dev.jsonl` (Unseen OSS Dev) |
 |---|---:|---:|
-| **Multi-unit clusters (raw / kept `<=18KB`)** | **560 / 553** (`464` OSS + `96` multimodal web apps) | **181 / 180** (7 unseen OSS repos) |
-| **Distinct repos / apps** | **43** (`19` OSS train + `24` train web apps) | **7** OSS dev |
-| **Target units** | **1,305** | **420** |
-| **Live `640×400` PNG screenshots** | **96** (**30.0%** exact track-balanced loss share / **70.0%** OSS) | `0` (OSS dev; full-app browser eval covers UI apps) |
-| **Supervised TS `type_names` / `callee_hints`** | **188** clusters (`317` structs) / **171** clusters (`265` callees) | **85** (`171` structs) / **27** (`41` callees) |
-| **Split & Leak Audits** | `train_dev_repo_overlap = 0`, `heldout_touched = false`, `prompt_path_leaks = 0` | `prompt_path_leaks = 0` |
+| **Multi-unit clusters (raw / kept)** | **6,826 / 6,802** | **353 / 348** |
+| **Distinct repos / apps** | **180** (`92` OSS + `88` Chrome-rendered web apps) | **11** unseen OSS dev |
+| **Verified clean-JS target units** | **15,403** (`0` TS-only targets) | **835** |
+| **Live `640×400` PNG screenshots** | **939** (`20.0%` track-balanced loss share / `80.0%` OSS+hard) | `0` (browser eval covers UI apps) |
+| **DOM/JSX triggers / `type_names` / `callee_hints`** | **846** / **1,716** / **2,235** clusters | **43** / **123** / **162** clusters |
+| **Compiler / Obfuscation Breakdown (`train`)** | `native_prod`: 2,803 \| `esbuild_minify`: 1,193 \| `terser_mangle`: 992 \| `obfuscated`: 391 \| `closure_simple`: 348 \| `obfuscated_extreme`: 307 \| `closure_advanced`: 273 \| `terser_mangle_props`: 235 \| `es5_downleveled_swc`: 222 \| `js_confuser`: 62 | `native_prod`: 353 |
+| **Split & Leak Audits** | `train_dev_repo_overlap = 0`, `heldout_touched = false`, `0` missing screenshots | `prompt_path_leaks = 0` |
 
 ---
 
