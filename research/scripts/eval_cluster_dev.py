@@ -86,16 +86,30 @@ def main() -> None:
         p2_resolved: list[float] = []
         p2_tier_gains: list[float] = []
 
+        # Submit Pass-1 Tinker sampling futures in parallel (batches of 8 -> 8x faster, low RAM!)
+        p1_raws: list[str] = [""] * len(sample_rows)
+        p1_msgs_list: list[list[dict[str, Any]]] = []
         for row in sample_rows:
-            msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
-            pmi = renderer.build_generation_prompt(msgs, effort=args.effort)
-            sres = sampler.sample(
-                prompt=pmi,
-                num_samples=1,
-                sampling_params=types.SamplingParams(max_tokens=args.max_tokens, temperature=0.0, stop=stop_seqs),
-            ).result(timeout=240.0)
-            raw1 = _decode_completion(renderer, list(sres.sequences[0].tokens))
+            p1_msgs_list.append(_attach_screenshot(row["messages"], row.get("screenshot_path")))
+        for b0 in range(0, len(sample_rows), 8):
+            futs = []
+            for idx in range(b0, min(len(sample_rows), b0 + 8)):
+                pmi = renderer.build_generation_prompt(p1_msgs_list[idx], effort=args.effort)
+                futs.append((idx, sampler.sample(
+                    prompt=pmi,
+                    num_samples=1,
+                    sampling_params=types.SamplingParams(max_tokens=args.max_tokens, temperature=0.0, stop=stop_seqs),
+                )))
+            for idx, fut in futs:
+                sres = fut.result(timeout=240.0)
+                p1_raws[idx] = _decode_completion(renderer, list(sres.sequences[0].tokens))
+
+        # Score Pass 1 and queue Pass-2 repair futures in parallel
+        p1_scores: list[dict[str, Any]] = []
+        p2_jobs: list[tuple[int, dict[str, Any], list[dict[str, Any]]]] = []
+        for idx, (row, raw1) in enumerate(zip(sample_rows, p1_raws)):
             sc1 = score_cluster_rollout(raw1, row, rpc=rpc, allow_tested=args.allow_tested, return_assessments=True)
+            p1_scores.append(sc1)
             if sc1["json_ok"]:
                 json_ok += 1
             rewards.append(sc1["reward"])
@@ -108,28 +122,36 @@ def main() -> None:
                 type_f1s.append(sc1.get("type_f1", 0.0))
             for k, v in (sc1.get("tiers") or {}).items():
                 p1_tiers[k] += v
-
-            # Track effective tiers after Pass 2 repair
-            unit_tiers = {uid: a["effective_tier"] for uid, a in (sc1.get("assessments") or {}).items()}
             if sc1.get("json_ok") and sc1.get("weak_units") and sc1.get("feedback_blocks"):
-                p2_attempted += 1
-                r_msgs = msgs + [
+                r_msgs = p1_msgs_list[idx] + [
                     {"role": "assistant", "content": raw1},
                     {"role": "user", "content": build_repair_message(sc1["feedback_blocks"], sc1["weak_units"])},
                 ]
+                p2_jobs.append((idx, sc1, r_msgs))
+
+        p2_raws: dict[int, str] = {}
+        for b0 in range(0, len(p2_jobs), 8):
+            futs = []
+            for idx, _sc1, r_msgs in p2_jobs[b0 : b0 + 8]:
                 rpmi = renderer.build_generation_prompt(r_msgs, effort=args.fixup_effort)
-                rsres = sampler.sample(
+                futs.append((idx, sampler.sample(
                     prompt=rpmi,
                     num_samples=1,
                     sampling_params=types.SamplingParams(max_tokens=args.max_tokens, temperature=0.0, stop=stop_seqs),
-                ).result(timeout=240.0)
-                raw2 = _decode_completion(renderer, list(rsres.sequences[0].tokens))
+                )))
+            for idx, fut in futs:
+                rsres = fut.result(timeout=240.0)
+                p2_raws[idx] = _decode_completion(renderer, list(rsres.sequences[0].tokens))
+
+        for idx, (row, sc1) in enumerate(zip(sample_rows, p1_scores)):
+            unit_tiers = {uid: a["effective_tier"] for uid, a in (sc1.get("assessments") or {}).items()}
+            if idx in p2_raws:
+                p2_attempted += 1
                 sc2 = score_fixup_rollout(
-                    raw2, row, sc1["weak_units"], sc1.get("assessments") or {}, rpc=rpc, allow_tested=args.allow_tested
+                    p2_raws[idx], row, sc1["weak_units"], sc1.get("assessments") or {}, rpc=rpc, allow_tested=args.allow_tested
                 )
                 p2_resolved.append(sc2.get("resolved_frac", 0.0))
                 p2_tier_gains.append(sc2.get("tier_gain", 0.0))
-                # Estimate promoted count for summary
                 if sc2.get("resolved_frac", 0.0) > 0:
                     n_res = round(sc2["resolved_frac"] * len(sc1["weak_units"]))
                     for uid in sc1["weak_units"][:n_res]:

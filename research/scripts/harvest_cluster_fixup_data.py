@@ -318,124 +318,134 @@ def harvest_on_policy(
     merger = SelectiveMergeWorker()
 
     try:
-      for row in order:
+      # Submit Tinker sampling futures in parallel batches of 8 (8x faster, low local RAM!)
+      for b0 in range(0, len(order), 8):
         if len(out) >= max_rows:
             break
-        scanned += 1
-        msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
-        pmi = renderer.build_generation_prompt(msgs, effort=effort)
-        if pmi.length > 9000:
-            continue
-        sres = sampler.sample(
-            prompt=pmi,
-            num_samples=1,
-            sampling_params=types.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop_seqs),
-        ).result(timeout=240.0)
-        raw1 = _decode_completion(renderer, list(sres.sequences[0].tokens))
-        parsed1, ok1 = parse_cluster_json(raw1)
-        if not ok1:
-            continue
-
-        assessed = assess_cluster_response(parsed1, row, rpc=rpc, allow_tested=allow_tested)
-        target_obj = json.loads(row["assistant_target"])
-        orig_units = extract_original_units_from_row(row)
-
-        weak_units: list[str] = []
-        feedback_blocks: list[str] = []
-        before_tiers: dict[str, str] = {}
-        after_tiers: dict[str, str] = {}
-        target_kinds: dict[str, str] = {}
-        merge_stats_by_uid: dict[str, Any] = {}
-        repaired_units_map: dict[str, Any] = {}
-
-        for uid, a in assessed.items():
-            b_tier = a["effective_tier"]
-            if b_tier not in ("original", "names_only", "partial") or not a.get("feedback"):
+        chunk = order[b0 : b0 + 8]
+        futs = []
+        for row in chunk:
+            msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
+            pmi = renderer.build_generation_prompt(msgs, effort=effort)
+            if pmi.length > 9000:
                 continue
-            tspec = (target_obj.get("units") or {}).get(uid)
-            if not tspec:
+            futs.append((
+                row,
+                sampler.sample(
+                    prompt=pmi,
+                    num_samples=1,
+                    sampling_params=types.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop_seqs),
+                ),
+            ))
+        for row, fut in futs:
+            if len(out) >= max_rows:
+                break
+            scanned += 1
+            sres = fut.result(timeout=240.0)
+            raw1 = _decode_completion(renderer, list(sres.sequences[0].tokens))
+            parsed1, ok1 = parse_cluster_json(raw1)
+            if not ok1:
                 continue
-            orig_code = orig_units.get(uid, "")
-            cand_code = str(a.get("pred_code") or "")
-            gold_code = str(tspec.get("code") or "")
 
-            chosen_spec: dict[str, Any] | None = None
-            chosen_tier: str | None = None
-            chosen_kind: str | None = None
+            assessed = assess_cluster_response(parsed1, row, rpc=rpc, allow_tested=allow_tested)
+            target_obj = json.loads(row["assistant_target"])
+            orig_units = extract_original_units_from_row(row)
 
-            # 1) Primary path across the whole spectrum: Selective Per-Binding Gold Merge!
-            #    Keeps every good model Pass-1 name, selectively upgrades ONLY bad/rejected/
-            #    unrenamed/placeholder bindings from gold, and restores `proven` structure.
-            merged = merger.merge(orig_code, cand_code, gold_code, unit_id=uid)
-            m_tier = merged.get("tier") or "original"
-            if merged.get("ok") and TIER_RANK.get(m_tier, 0) > TIER_RANK.get(b_tier, 0):
-                m_stats = merged.get("stats") or {}
-                kept_n = int(m_stats.get("kept_count") or 0)
-                fixed_n = int(m_stats.get("gold_fixed_count") or 0)
-                total_kept_names += kept_n
-                total_gold_fixed_names += fixed_n
-                chosen_name = str(merged.get("restored_name") or a.get("pred_name") or tspec.get("restored_name") or "").strip()
-                chosen_spec = {
-                    "restored_name": chosen_name,
-                    "summary": str(tspec.get("summary") or f"Selectively repaired {chosen_name}"),
-                    "code": merged["code"],
-                }
-                chosen_tier = m_tier
-                chosen_kind = "selective_gold_merge" if kept_n > 0 else "selective_all_gold"
-                merge_stats_by_uid[uid] = {"kept_count": kept_n, "gold_fixed_count": fixed_n}
+            weak_units: list[str] = []
+            feedback_blocks: list[str] = []
+            before_tiers: dict[str, str] = {}
+            after_tiers: dict[str, str] = {}
+            target_kinds: dict[str, str] = {}
+            merge_stats_by_uid: dict[str, Any] = {}
+            repaired_units_map: dict[str, Any] = {}
 
-            # 2) Fallback: clean TS-stripped author truth if merge couldn't advance tier
-            if chosen_spec is None:
-                t_chk = rpc.call(
-                    "structural-verify-unit",
-                    {"unit_id": uid, "orig_code": orig_code, "cand_code": gold_code, "allow_tested": allow_tested},
-                )
-                a_tier = tier_of(t_chk)
-                if TIER_RANK.get(a_tier, 0) > TIER_RANK.get(b_tier, 0):
-                    chosen_spec = dict(tspec)
-                    chosen_tier = a_tier
-                    chosen_kind = "author_truth"
+            for uid, a in assessed.items():
+                b_tier = a["effective_tier"]
+                if b_tier not in ("original", "names_only", "partial") or not a.get("feedback"):
+                    continue
+                tspec = (target_obj.get("units") or {}).get(uid)
+                if not tspec:
+                    continue
+                orig_code = orig_units.get(uid, "")
+                cand_code = str(a.get("pred_code") or "")
+                gold_code = str(tspec.get("code") or "")
 
-            if chosen_spec is not None and chosen_tier is not None and chosen_kind is not None:
-                weak_units.append(uid)
-                feedback_blocks.append(str(a["feedback"]))
-                before_tiers[uid] = b_tier
-                after_tiers[uid] = chosen_tier
-                target_kinds[uid] = chosen_kind
-                repaired_units_map[uid] = chosen_spec
-                tier_before_counts[b_tier] += 1
-                target_kind_counts[chosen_kind] += 1
+                chosen_spec: dict[str, Any] | None = None
+                chosen_tier: str | None = None
+                chosen_kind: str | None = None
 
-        if not weak_units:
-            continue
-        weak_clusters += 1
-        repair_user = build_repair_message(feedback_blocks, weak_units)
-        fixup_messages = list(row["messages"]) + [
-            {"role": "assistant", "content": raw1},
-            {"role": "user", "content": repair_user},
-        ]
-        repaired_target_obj = dict(target_obj)
-        repaired_target_obj["units"] = repaired_units_map
-        out.append({
-            "split": row.get("split", "train"),
-            "repo": row.get("repo", ""),
-            "asset": row.get("asset", ""),
-            "cluster_id": row.get("cluster_id", ""),
-            "source_track": "fixup_on_policy",
-            "screenshot_path": row.get("screenshot_path"),
-            "messages": fixup_messages,
-            "assistant_target": _build_repair_target(repaired_target_obj, weak_units),
-            "original_units": {uid: orig_units[uid] for uid in weak_units if uid in orig_units},
-            "fixup_meta": {
-                "source": "on_policy",
-                "checkpoint": checkpoint,
-                "before_tiers": before_tiers,
-                "after_tiers": after_tiers,
-                "target_kinds": target_kinds,
-                "merge_stats": merge_stats_by_uid,
-                "weak_units": weak_units,
-            },
-        })
+                # 1) Primary path across the whole spectrum: Selective Per-Binding Gold Merge!
+                merged = merger.merge(orig_code, cand_code, gold_code, unit_id=uid)
+                m_tier = merged.get("tier") or "original"
+                if merged.get("ok") and TIER_RANK.get(m_tier, 0) > TIER_RANK.get(b_tier, 0):
+                    m_stats = merged.get("stats") or {}
+                    kept_n = int(m_stats.get("kept_count") or 0)
+                    fixed_n = int(m_stats.get("gold_fixed_count") or 0)
+                    total_kept_names += kept_n
+                    total_gold_fixed_names += fixed_n
+                    chosen_name = str(merged.get("restored_name") or a.get("pred_name") or tspec.get("restored_name") or "").strip()
+                    chosen_spec = {
+                        "restored_name": chosen_name,
+                        "summary": str(tspec.get("summary") or f"Selectively repaired {chosen_name}"),
+                        "code": merged["code"],
+                    }
+                    chosen_tier = m_tier
+                    chosen_kind = "selective_gold_merge" if kept_n > 0 else "selective_all_gold"
+                    merge_stats_by_uid[uid] = {"kept_count": kept_n, "gold_fixed_count": fixed_n}
+
+                # 2) Fallback: clean TS-stripped author truth if merge couldn't advance tier
+                if chosen_spec is None:
+                    t_chk = rpc.call(
+                        "structural-verify-unit",
+                        {"unit_id": uid, "orig_code": orig_code, "cand_code": gold_code, "allow_tested": allow_tested},
+                    )
+                    a_tier = tier_of(t_chk)
+                    if TIER_RANK.get(a_tier, 0) > TIER_RANK.get(b_tier, 0):
+                        chosen_spec = dict(tspec)
+                        chosen_tier = a_tier
+                        chosen_kind = "author_truth"
+
+                if chosen_spec is not None and chosen_tier is not None and chosen_kind is not None:
+                    weak_units.append(uid)
+                    feedback_blocks.append(str(a["feedback"]))
+                    before_tiers[uid] = b_tier
+                    after_tiers[uid] = chosen_tier
+                    target_kinds[uid] = chosen_kind
+                    repaired_units_map[uid] = chosen_spec
+                    tier_before_counts[b_tier] += 1
+                    target_kind_counts[chosen_kind] += 1
+
+            if not weak_units:
+                continue
+            weak_clusters += 1
+            repair_user = build_repair_message(feedback_blocks, weak_units)
+            fixup_messages = list(row["messages"]) + [
+                {"role": "assistant", "content": raw1},
+                {"role": "user", "content": repair_user},
+            ]
+            repaired_target_obj = dict(target_obj)
+            repaired_target_obj["units"] = repaired_units_map
+            out.append({
+                "split": row.get("split", "train"),
+                "repo": row.get("repo", ""),
+                "asset": row.get("asset", ""),
+                "cluster_id": row.get("cluster_id", ""),
+                "source_track": "fixup_on_policy",
+                "compiler_variant": row.get("compiler_variant", "native_prod"),
+                "screenshot_path": row.get("screenshot_path"),
+                "messages": fixup_messages,
+                "assistant_target": _build_repair_target(repaired_target_obj, weak_units),
+                "original_units": {uid: orig_units[uid] for uid in weak_units if uid in orig_units},
+                "fixup_meta": {
+                    "source": "on_policy",
+                    "checkpoint": checkpoint,
+                    "before_tiers": before_tiers,
+                    "after_tiers": after_tiers,
+                    "target_kinds": target_kinds,
+                    "merge_stats": merge_stats_by_uid,
+                    "weak_units": weak_units,
+                },
+            })
     finally:
         merger.close()
 
