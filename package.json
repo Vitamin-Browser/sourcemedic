@@ -23,7 +23,7 @@
   },
   "license": "MIT",
   "scripts": {
-    "test": "node --test test.js"
+    "test": "node --test test.js cli.test.js"
   },
   "repository": {
     "type": "git",

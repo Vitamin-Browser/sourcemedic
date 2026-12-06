@@ -28,3 +28,30 @@ test('preserves verified bundle manifests', async () => {
     modules: [{ id: 'm', manifest: {} }], manifests_by_module: { m: {} } };
   assert.deepEqual((await clientFor(result).heal({ code: '42' })).manifests_by_module, { m: {} });
 });
+
+test('retries only pre-inference refusals and honours Retry-After', async () => {
+  const statuses = [503, 429, 200];
+  let calls = 0;
+  const client = createClient({ fetch: async () => {
+    const status = statuses[calls++];
+    return Response.json(status === 200 ? verified : { error: 'server_busy' }, { status, headers: { 'retry-after': '0' } });
+  } });
+  assert.equal((await client.heal({ code: '42' })).code, '42');
+  assert.equal(calls, 3);
+  for (const status of [500, 502, 422]) {
+    let count = 0;
+    await assert.rejects(createClient({ fetch: async () => (count++, Response.json({ error: 'x' }, { status })) })
+      .heal({ code: '42' }), { status });
+    assert.equal(count, 1, 'status ' + status + ' must not be retried');
+  }
+  let count = 0;
+  await assert.rejects(createClient({ retries: 0, fetch: async () => (count++, Response.json({}, { status: 503 })) })
+    .heal({ code: '42' }), { code: 'http', status: 503 });
+  assert.equal(count, 1);
+});
+
+test('surfaces the service request id on errors', async () => {
+  const client = createClient({ fetch: async () => Response.json({ error: 'verification_failed' },
+    { status: 422, headers: { 'x-request-id': 'req-1' } }) });
+  await assert.rejects(client.heal({ code: '42' }), { code: 'rejected', requestId: 'req-1' });
+});

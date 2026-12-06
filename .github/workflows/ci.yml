@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22', '24']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm test
+      - run: npm pack --dry-run
+
+  service:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install isolation and WASM tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap wabt
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; Bubblewrap needs them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Install service dependencies
+        working-directory: service
+        run: |
+          npm ci
+          python -m pip install -r requirements.txt pytest
+      - name: Node runtime tests
+        working-directory: service
+        run: npm test
+      - name: Python service tests
+        working-directory: service
+        run: python -m pytest -q tests
+      - name: Smoke test the CLI against a mock-mode service
+        run: |
+          python service/serve.py --mock-mode --require-isolation --port 47822 &
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:47822/v1/health >/dev/null && break; sleep 0.2; done
+          node cli.js health | tee health.json
+          node -e "const h=require('./health.json'); if (h.service!=='sourcemedic'||h.capabilities.runtime_isolation!==true) process.exit(1)"
+          set +e; echo 'const a=1' | node cli.js heal -; status=$?; set -e
+          test "$status" -eq 3  # the client refuses mock results
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: docker build -t sourcemedic:ci service
+      - name: Start the image in mock mode and check health
+        run: |
+          docker run -d --name sourcemedic -p 127.0.0.1:47822:47822 --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true sourcemedic:ci --mock-mode
+          for _ in $(seq 50); do curl -sf http://127.0.0.1:47822/v1/health && break; sleep 0.2; done
+          curl -sf http://127.0.0.1:47822/v1/health | grep -q '"service": "sourcemedic"'
+          docker logs sourcemedic

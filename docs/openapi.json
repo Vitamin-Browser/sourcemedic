@@ -2,7 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SourceMedic HTTP API",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "description": "Every response carries an X-Request-ID header. Send your own X-Request-ID (1-128 characters from A-Z a-z 0-9 . _ : -) to correlate logs; otherwise the service generates one."
   },
   "paths": {
     "/v1/health": {
@@ -20,6 +21,40 @@
                     },
                     "models": {
                       "type": "object"
+                    },
+                    "service": {
+                      "const": "sourcemedic"
+                    },
+                    "backend": {
+                      "type": "string"
+                    },
+                    "mock_mode": {
+                      "type": "boolean"
+                    },
+                    "draining": {
+                      "type": "boolean",
+                      "description": "True while the service finishes in-flight requests before exiting"
+                    },
+                    "auth_required": {
+                      "type": "boolean"
+                    },
+                    "capabilities": {
+                      "type": "object",
+                      "properties": {
+                        "runtime_isolation": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "Result of the startup Bubblewrap self-check. When false, verify_parity requests are rejected."
+                        },
+                        "runtime_isolation_error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
                     }
                   },
                   "required": [
@@ -30,7 +65,12 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ]
       }
     },
     "/v1/heal": {
@@ -87,19 +127,86 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "const": false
-                    },
-                    "error": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "ok",
-                    "error"
-                  ]
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or a field of the wrong type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over 2 MiB or screenshot over 1.5 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Busy (server_busy) or shutting down (server_draining). Refused before inference, so it is safe to retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ]
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Prometheus metrics",
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "description": "Requires the Bearer key when the service has one configured.",
+        "responses": {
+          "200": {
+            "description": "Prometheus text exposition format",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -375,6 +482,32 @@
           "complete",
           "error"
         ]
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "error"
+        ]
+      }
+    },
+    "parameters": {
+      "RequestId": {
+        "name": "X-Request-ID",
+        "in": "header",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        }
       }
     }
   }

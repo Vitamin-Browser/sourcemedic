@@ -12,13 +12,13 @@ class BaseModeTests(unittest.TestCase):
         patcher=patch.object(server.ModelServerRuntime,'get_client',return_value=None)
         patcher.start();self.addCleanup(patcher.stop)
     def test_release_is_still_the_default(self):
-        runtime=server.ModelServerRuntime(server.parse_args(['--athelas-only']))
-        self.assertIn('athelas-26b-v11-sampler',runtime.checkpoints['athelas-26b'])
+        runtime=server.ModelServerRuntime(server.parse_args([]))
+        self.assertIn('athelas-26b-v11-sampler',runtime.checkpoint)
     def test_base_requires_explicit_flag(self):
-        runtime=server.ModelServerRuntime(server.parse_args(['--athelas-only','--allow-base-model']))
-        self.assertEqual(runtime.checkpoints['athelas-26b'],'')
+        runtime=server.ModelServerRuntime(server.parse_args(['--allow-base-model']))
+        self.assertEqual(runtime.checkpoint,'')
     def test_explicit_checkpoint_is_preserved(self):
-        runtime=server.ModelServerRuntime(server.parse_args(['--athelas-only','--allow-base-model','--athelas-checkpoint','tinker://explicit']))
-        self.assertEqual(runtime.checkpoints['athelas-26b'],'tinker://explicit')
+        runtime=server.ModelServerRuntime(server.parse_args(['--allow-base-model','--athelas-checkpoint','tinker://explicit']))
+        self.assertEqual(runtime.checkpoint,'tinker://explicit')
 
 if __name__=='__main__':unittest.main()

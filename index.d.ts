@@ -11,11 +11,14 @@ export type HealResult = Data & {
   unbundled: true; modules: unknown[]; manifests_by_module: Record<string, unknown>;
 });
 export class SourceMedicError extends Error {
-  constructor(code: string, message: string, status?: number, cause?: unknown);
-  code: string; status?: number;
+  constructor(code: string, message: string, status?: number, cause?: unknown, requestId?: string);
+  code: 'rejected' | 'http' | 'mock' | 'transport' | 'invalid_response' | (string & {});
+  status?: number; requestId?: string;
 }
 export function createClient(options?: {
-  baseUrl?: string; apiKey?: string; timeoutMs?: number; fetch?: typeof globalThis.fetch;
+  baseUrl?: string; apiKey?: string; timeoutMs?: number;
+  /** Automatic retries for HTTP 429/503, which the service returns before inference starts. Default 2. */
+  retries?: number; fetch?: typeof globalThis.fetch;
 }): {
   health(options?: { signal?: AbortSignal }): Promise<Data & { ok: true; models: Record<string, Data> }>;
   heal(input: HealInput, options?: { signal?: AbortSignal }): Promise<HealResult>;

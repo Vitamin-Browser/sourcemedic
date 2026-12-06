@@ -1,0 +1,49 @@
+# Run SourceMedic against an OpenAI-compatible server (for example vLLM).
+#   SOURCEMEDIC_API_KEY=... SOURCEMEDIC_UPSTREAM_URL=http://host.docker.internal:8000 \
+#   SOURCEMEDIC_MODEL=your-served-model docker compose -f service/compose.yaml up --build
+# Start the optional local vLLM sidecar with `--profile vllm` (needs an NVIDIA GPU and VLLM_MODEL).
+services:
+  sourcemedic:
+    build: .
+    image: sourcemedic:local
+    command:
+      - --backend=vllm
+      - --base-url=${SOURCEMEDIC_UPSTREAM_URL:-http://vllm:8000}
+      - --model=${SOURCEMEDIC_MODEL:?Set SOURCEMEDIC_MODEL to the served model name}
+    environment:
+      SOURCEMEDIC_API_KEY: ${SOURCEMEDIC_API_KEY:?Set SOURCEMEDIC_API_KEY; the service listens on all container interfaces}
+    ports:
+      - "127.0.0.1:47822:47822"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Runtime parity checks run submitted code inside Bubblewrap, which needs unprivileged user
+      # namespaces and its own /proc. Docker's default seccomp, AppArmor and masked /proc paths block
+      # them, so /v1/health reports capabilities.runtime_isolation=false and verify_parity requests
+      # are rejected. Static verification still works. To enable runtime parity, uncomment the three
+      # lines below after reading docs/deployment.md#run-in-a-container.
+      # - seccomp=unconfined
+      # - apparmor=unconfined
+      # - systempaths=unconfined
+
+  vllm:
+    profiles: [vllm]
+    image: vllm/vllm-openai:latest
+    command: ["--model", "${VLLM_MODEL:?Set VLLM_MODEL}", "--served-model-name", "${SOURCEMEDIC_MODEL}"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - huggingface:/root/.cache/huggingface
+
+volumes:
+  huggingface:

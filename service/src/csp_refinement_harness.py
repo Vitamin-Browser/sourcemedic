@@ -919,6 +919,21 @@ class CSPRefinementHarness:
             stats["static_verification_input"] = "reflection_prepared_code"
             stats["reflection_runtime_verified"] = reflection_runtime.get("status") == "passed"
             verified = verified and reflection_runtime.get("status") == "passed"
+        # Static and runtime checks compare against the deobfuscated text. Deobfuscation itself is only
+        # covered when runtime parity is requested, by comparing the raw input with the returned code.
+        input_deobfuscated = bool(ext.get("deobfuscated") or ext.get("deobfuscated_scripts"))
+        deobfuscation_check = None
+        if input_deobfuscated:
+            stats["static_verification_input"] = "deobfuscated_input"
+            deobfuscation_check = "unverified"
+            if self.verify_parity and is_js_only:
+                raw_runtime = self.rpc.call("verify-runtime", {
+                    "orig_code": raw_input, "ren_code": out_code,
+                    "options": {"harness": self.parity_harness, "functionProbes": self.function_probes},
+                })
+                stats["deobfuscation_runtime"] = raw_runtime
+                deobfuscation_check = "runtime_parity_passed" if raw_runtime.get("status") == "passed" else "failed"
+                verified = verified and deobfuscation_check == "runtime_parity_passed"
         if self.verify_parity:
             verified = verified and bool(stats.get("runtime_parity_verified"))
         stats["verification"] = {
@@ -926,6 +941,7 @@ class CSPRefinementHarness:
             "runtime_parity": ("passed" if stats.get("runtime_parity_verified") else "failed") if self.verify_parity else "not_run",
             **({"reflection_original_runtime": (stats.get("reflection_original_runtime") or {}).get("status", "excluded")}
                if ext.get("reflection_rewritten") else {}),
+            **({"deobfuscation": deobfuscation_check} if deobfuscation_check else {}),
         }
         if not verified:
             stats["error"] = "verification_failed"
@@ -1310,6 +1326,7 @@ class CSPRefinementHarness:
                                 flat_global_map[orig_s0] = bv
 
             mc_modules = []
+            apply_failed: list[str] = []
             ordered_recs = sorted(records_by_id.values(), key=lambda r: int(r["mod"].get("orig_index", 0)))
             for rec in ordered_recs:
                 app = self.rpc.call("apply-js", {
@@ -1322,6 +1339,9 @@ class CSPRefinementHarness:
                 if app.get("ok"):
                     rec["code"] = app["code"]
                     rec["apply_stats"] = app.get("stats") or {}
+                else:
+                    # The reconciled manifest no longer describes rec["code"]; never certify the pair.
+                    apply_failed.append(str(rec["mod"]["id"]))
                 mc_modules.append({
                     "id": str(rec["mod"]["id"]),
                     "virtualPath": rec["manifest"].get("virtualPath") or f"src/{rec['mod']['id']}.js",
@@ -1334,6 +1354,8 @@ class CSPRefinementHarness:
                 "modules": mc_modules,
                 "bundler": "rollup_vite_dag" if is_flat else "webpack",
             })
+            if apply_failed:
+                mc_cert = {**mc_cert, "formally_equivalent": False, "formal_score": 0.0, "apply_failed_modules": apply_failed}
             return flat_global_map, mc_cert
 
         flat_map, mc_cert = _reconcile_and_verify_all()

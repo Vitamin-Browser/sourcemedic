@@ -56,11 +56,30 @@ and observables exercised by the probes. Missing isolation, unsupported
 execution or failed original execution cannot count as a runtime pass. HTML
 runtime parity requires browser tests outside the service.
 
+## Obfuscated input
+
+When JavaScript looks obfuscated, the service deobfuscates it before renaming.
+It resolves string decoders inside the isolation sandbox, and removes
+self-defending and debug-protection code. The static rename checks and module
+runtime checks then compare the deobfuscated text with the returned code. The
+deobfuscation step itself is outside the static checks. Such responses report
+`verification.deobfuscation`:
+
+- `unverified` when no runtime parity was requested.
+- `runtime_parity_passed` when the raw input and the returned code behaved the
+  same under the supplied probes or harness. Otherwise the request is rejected.
+
+Request runtime parity for obfuscated input whenever behavior matters.
+
 ## Bundles and source maps
 
 The JavaScript bundle path starts above 40,000 characters and applies segment
 and slice budgets. Budget overflow rejects the request without returning
-partial transformed code. Keep each module's scoped manifest with that module.
+partial transformed code. Static checks cover each module's renames. Splitting
+the bundle into modules and rebuilding it with esbuild is not statically
+checked: `verification.rebundle: "passed"` means the rebuild succeeded with no
+external or out-of-tree imports. Request runtime parity for bundles to compare
+the original and rebuilt bundle's behavior. Keep each module's scoped manifest with that module.
 Rebuilt bundles currently lack an aggregate source map. Where maps are
 available, treat embedded source as sensitive if the input is sensitive.
 

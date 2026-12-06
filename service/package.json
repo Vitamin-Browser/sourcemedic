@@ -18,6 +18,6 @@
     "webcrack": "2.16.0"
   },
   "scripts": {
-    "test": "node tests/test_reflection_rewriter.mjs && node tests/test_compiled_state_pairs.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs"
+    "test": "node tests/test_reflection_rewriter.mjs && node tests/test_compiled_state_pairs.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_rebundle_confinement.mjs"
   }
 }

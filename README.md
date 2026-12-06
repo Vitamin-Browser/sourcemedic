@@ -35,12 +35,17 @@ environment variables and prints JSON to stdout.
 ```sh
 npx sourcemedic health
 npx sourcemedic heal input.js
+npx sourcemedic heal input.js --code -o output.js
 ```
+
+`sourcemedic --help` lists every option, including stdin input, runtime parity
+probes and exit codes.
 
 ## Run a connectivity check
 
 Clone this repository and run `python3 service/serve.py --mock-mode` from its
-root. In another terminal, run `node cli.js health` from the same directory.
+root, or `docker build -t sourcemedic service && docker run --rm -p 127.0.0.1:47822:47822 sourcemedic`.
+In another terminal, run `node cli.js health` from the repository root.
 Mock mode checks HTTP connectivity. The client rejects mock heal results.
 
 ## Documentation

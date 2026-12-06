@@ -36,12 +36,41 @@ const PARSE_OPTS = {
   plugins: ['jsx', 'typescript', 'classProperties', 'optionalChaining', 'nullishCoalescingOperator', 'topLevelAwait'],
 };
 
+const isInside = (root, target) => {
+  const rel = path.relative(root, target);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
+
+function stagePath(outDir, vp) {
+  const abs = path.resolve(outDir, vp);
+  if (!isInside(path.resolve(outDir), abs)) throw new Error(`virtual_path_outside_stage: ${vp}`);
+  return abs;
+}
+
+// Bundling must only read the staged modules: relative or absolute imports that leave the stage would
+// copy host files into the rebuilt output. Bare specifiers stay external so the caller can reject them.
+const confineToStage = (outDir) => ({
+  name: 'sourcemedic-confine-to-stage',
+  setup(build) {
+    const root = fs.realpathSync(path.resolve(outDir));
+    build.onResolve({ filter: /.*/ }, (args) => {
+      if (args.kind === 'entry-point') return undefined;
+      if (!args.path.startsWith('.') && !args.path.startsWith('/')) return { path: args.path, external: true };
+      const target = path.resolve(args.resolveDir, args.path);
+      if (!isInside(root, target)) return { errors: [{ text: `import_outside_stage: ${args.path}` }] };
+      return undefined;
+    });
+  },
+});
+
 function sanitizeVirtualPath(vp, fallbackId, usedSet) {
+  // Model-proposed paths are untrusted: keep only plain segments so the result stays inside the stage.
   let clean = String(vp || `src/mod_${fallbackId}.js`)
     .trim()
-    .replace(/^\/+/, '')
-    .replace(/\.\.\//g, '')
-    .replace(/[^A-Za-z0-9_./-]/g, '_');
+    .replace(/[^A-Za-z0-9_./-]/g, '_')
+    .split('/')
+    .filter((segment) => segment && segment !== '.' && segment !== '..')
+    .join('/') || `src/mod_${fallbackId}.js`;
   if (!clean.endsWith('.js') && !clean.endsWith('.mjs') && !clean.endsWith('.ts') && !clean.endsWith('.tsx') && !clean.endsWith('.jsx')) {
     clean += '.js';
   }
@@ -154,7 +183,7 @@ export async function writeAndRebundleVirtualRepo({ bundler = 'rollup_vite_dag',
     for (const m of modules) {
       const vp = modPathById.get(String(m.id));
       const esmCode = wrapWebpackModuleAsEsm(m, modPathById);
-      const abs = path.join(outDir, vp);
+      const abs = stagePath(outDir, vp);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, esmCode, 'utf8');
       writtenFiles.push(vp);
@@ -174,6 +203,7 @@ export async function writeAndRebundleVirtualRepo({ bundler = 'rollup_vite_dag',
         write: false,
         metafile: true,
         logLevel: 'silent',
+        plugins: [confineToStage(outDir)],
       });
       const outJs = built.outputFiles[0]?.text || '';
       return {
@@ -191,7 +221,7 @@ export async function writeAndRebundleVirtualRepo({ bundler = 'rollup_vite_dag',
     // Flat Rollup/Vite/single chunks: write readable virtual files AND generate clean entry that bundles cleanly
     for (const m of modules) {
       const vp = modPathById.get(String(m.id));
-      const abs = path.join(outDir, vp);
+      const abs = stagePath(outDir, vp);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, String(m.code || '') + '\n', 'utf8');
       writtenFiles.push(vp);
@@ -220,6 +250,7 @@ export async function writeAndRebundleVirtualRepo({ bundler = 'rollup_vite_dag',
         metafile: true,
         packages: 'external',
         logLevel: 'silent',
+        plugins: [confineToStage(outDir)],
       });
       const outJs = built.outputFiles[0]?.text || '';
       return {

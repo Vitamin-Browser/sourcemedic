@@ -1,9 +1,10 @@
 export class SourceMedicError extends Error {
-  constructor(code, message, status, cause) {
+  constructor(code, message, status, cause, requestId) {
     super(message, { cause });
     this.name = 'SourceMedicError';
     this.code = code;
     this.status = status;
+    if (requestId) this.requestId = requestId;
   }
 }
 
@@ -15,30 +16,50 @@ const fields = {
   maxSegments: 'max_segments', maxSubSlices: 'max_sub_slices',
 };
 
+// 429 and 503 are refused before inference starts (rate limit, busy or draining service), so a retry
+// cannot repeat an inference charge. Other failures are never retried automatically.
+const RETRYABLE = new Set([429, 503]);
+const wait = (ms, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+});
+
 export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeoutMs = 120000,
-  fetch: send = globalThis.fetch } = {}) {
+  retries = 2, fetch: send = globalThis.fetch } = {}) {
   const base = new URL(baseUrl);
   if (!['https:', 'http:'].includes(base.protocol) || base.search || base.hash || base.username || base.password)
     throw new TypeError('Expected an HTTP(S) base URL without credentials, query or fragment');
+  if (!Number.isInteger(retries) || retries < 0) throw new TypeError('retries must be a nonnegative integer');
   async function request(path, body, signal) {
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const headers = apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
     if (body) headers['Content-Type'] = 'application/json';
-    let response, result;
-    try {
-      response = await send(base.href.replace(/\/$/, '') + path, {
-        method: body ? 'POST' : 'GET', headers, redirect: 'error',
-        body: body && JSON.stringify(body), signal: combined,
-      });
-      result = await response.json();
-    } catch (cause) {
-      if (combined.aborted) throw combined.reason;
-      throw new SourceMedicError(response ? 'invalid_response' : 'transport', cause.message, response?.status, cause);
+    for (let attempt = 0; ; attempt++) {
+      let response, result;
+      try {
+        response = await send(base.href.replace(/\/$/, '') + path, {
+          method: body ? 'POST' : 'GET', headers, redirect: 'error',
+          body: body && JSON.stringify(body), signal: combined,
+        });
+        result = await response.json();
+      } catch (cause) {
+        if (combined.aborted) throw combined.reason;
+        throw new SourceMedicError(response ? 'invalid_response' : 'transport', cause.message, response?.status, cause,
+          response?.headers?.get('x-request-id') ?? undefined);
+      }
+      if (response.ok) return result;
+      if (RETRYABLE.has(response.status) && attempt < retries) {
+        const after = Number(response.headers?.get('retry-after'));
+        const delay = Number.isFinite(after) && after > 0 ? Math.min(after * 1000, 30000)
+          : Math.min(500 * 2 ** attempt, 8000) * (0.5 + Math.random() / 2);
+        await wait(delay, combined);
+        continue;
+      }
+      throw new SourceMedicError(response.status === 422 ? 'rejected' : 'http',
+        typeof result?.error === 'string' ? result.error : 'HTTP ' + response.status, response.status, undefined,
+        response.headers?.get('x-request-id') ?? undefined);
     }
-    if (!response.ok) throw new SourceMedicError(response.status === 422 ? 'rejected' : 'http',
-      typeof result?.error === 'string' ? result.error : 'HTTP ' + response.status, response.status);
-    return result;
   }
 
   return {

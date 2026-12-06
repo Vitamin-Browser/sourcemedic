@@ -51,7 +51,6 @@
     "research/src/z3_maxsmt_solver.py",
     "research/spa/src/z3_maxsmt_solver.py"
   ],
-  "server_copy_matches": true,
   "active_training_datasets": {
     "data_athelas_reference_pilot": {
       "sha256": "4d1a027c59e796829494f59327f29eff5a275f4367fcaff9f3899dd27e1d88fb",
