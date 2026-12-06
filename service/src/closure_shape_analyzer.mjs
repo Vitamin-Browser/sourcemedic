@@ -262,6 +262,29 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
     return assignsP0Proto && mentionsP1Proto;
   };
 
+  // Only the values under `keys` leave (`f(r)` where f returns `b.h`; `var {h} = r`): r's own keys
+  // are not observed, the objects stored under them are. Unresolvable receivers stay conservative.
+  const markWireValuesOf = (node, keys, scope, seen) => {
+    if (!node) return;
+    if (t.isObjectExpression(node)) {
+      for (const pr of node.properties) {
+        if (t.isSpreadElement(pr)) { markWireValuesOf(pr.argument, keys, scope, seen); continue; }
+        const k = !pr.computed ? (t.isIdentifier(pr.key) ? pr.key.name : t.isStringLiteral(pr.key) ? pr.key.value : null) : (t.isStringLiteral(pr.key) ? pr.key.value : null);
+        if (k === null || keys.has(k)) markWireObjDeep(t.isObjectProperty(pr) ? pr.value : pr, scope, seen);
+      }
+      return;
+    }
+    if (t.isIdentifier(node)) {
+      const binding = scope?.getBinding(node.name);
+      if (binding && t.isVariableDeclarator(binding.path.node) && t.isIdentifier(binding.path.node.id)) {
+        markWireValuesOf(binding.path.node.init, keys, binding.path.scope, seen);
+        for (const v of binding.constantViolations) if (t.isAssignmentExpression(v.node)) markWireValuesOf(v.node.right, keys, v.scope, seen);
+        return;
+      }
+    }
+    markWireObjDeep(node, scope, seen);
+  };
+
   const markWireObjDeep = (node, scope, seen = new Set()) => {
     if (!node || typeof node !== 'object' || seen.has(node)) return;
     seen.add(node);
@@ -277,7 +300,15 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
       markWireObjDeep(node.argument, scope, seen);
     } else if (t.isIdentifier(node)) {
       const binding = scope?.getBinding(node.name);
-      if (t.isVariableDeclarator(binding?.path.node)) markWireObjDeep(binding.path.node.init, binding.path.scope, seen);
+      const decl = binding?.path.node;
+      if (t.isVariableDeclarator(decl) && t.isObjectPattern(decl.id)) {
+        // `var {h} = r`: the binding holds r.h.
+        const prop = decl.id.properties.find((pr) => t.isObjectProperty(pr) && !pr.computed
+          && (t.isIdentifier(pr.value, { name: node.name }) || (t.isAssignmentPattern(pr.value) && t.isIdentifier(pr.value.left, { name: node.name }))));
+        const key = prop && (t.isIdentifier(prop.key) ? prop.key.name : t.isStringLiteral(prop.key) ? prop.key.value : null);
+        if (key) markWireValuesOf(decl.init, new Set([key]), binding.path.scope, seen);
+        else markWireObjDeep(decl.init, binding.path.scope, seen);
+      } else if (t.isVariableDeclarator(decl)) markWireObjDeep(decl.init, binding.path.scope, seen);
       for (const violation of binding?.constantViolations || []) {
         if (t.isAssignmentExpression(violation.node)) markWireObjDeep(violation.node.right, violation.scope, seen);
       }
@@ -290,9 +321,6 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
     } else if (t.isSequenceExpression(node)) {
       markWireObjDeep(node.expressions.at(-1), scope, seen);
     } else if (t.isCallExpression(node) || t.isOptionalCallExpression(node)) {
-      // Arguments may flow through returned parameters/destructuring. This is
-      // deliberately conservative when the result reaches an observable sink.
-      for (const arg of node.arguments) markWireObjDeep(arg, scope, seen);
       const resolveFunction = (callee, calleeScope = scope, seenBindings = new Set()) => {
         if (t.isFunction(callee)) return functionPaths.get(callee);
         if (t.isSequenceExpression(callee)) return resolveFunction(callee.expressions.at(-1), calleeScope, seenBindings);
@@ -305,13 +333,45 @@ export function analyzeClosureShapes(ast, normalizedCode = '', { forceClosureMod
         return null;
       };
       const fn = resolveFunction(node.callee);
-      if (fn && !seen.has(fn.node)) {
+      if (!fn) {
+        // Unknown callee: any argument may come back in the result.
+        for (const arg of node.arguments) markWireObjDeep(arg, scope, seen);
+      } else if (!seen.has(fn.node)) {
         seen.add(fn.node);
-        if (!t.isBlockStatement(fn.node.body)) markWireObjDeep(fn.node.body, fn.scope, seen);
-        else fn.traverse({
-          Function(p) { p.skip(); },
-          ReturnStatement(p) { markWireObjDeep(p.node.argument, p.scope, seen); },
+        // A known function returns only what its return expressions mention: an argument reaches
+        // the sink when its parameter does (or when `arguments`/`this` are mentioned).
+        const returned = [];
+        if (!t.isBlockStatement(fn.node.body)) returned.push(fn.get('body'));
+        else fn.traverse({ Function(p) { p.skip(); }, ReturnStatement(p) { if (p.node.argument) returned.push(p.get('argument')); } });
+        const whole = new Set();   // parameters returned as such
+        const viaKey = new Map();  // parameter -> keys read on it in a returned expression
+        let opaque = false;
+        for (const r of returned) {
+          markWireObjDeep(r.node, r.scope, seen);
+          const visit = (id) => {
+            if (id.node.name === 'arguments') opaque = true;
+            const b = id.scope.getBinding(id.node.name);
+            if (!b) return;
+            const parent = id.parentPath;
+            const key = parent?.isMemberExpression({ object: id.node })
+              ? (!parent.node.computed ? parent.node.property.name : t.isStringLiteral(parent.node.property) ? parent.node.property.value : null) : null;
+            if (key) { if (!viaKey.has(b)) viaKey.set(b, new Set()); viaKey.get(b).add(key); } else whole.add(b);
+          };
+          if (r.isIdentifier()) visit(r);
+          r.traverse({ Identifier(p) { if (p.isReferencedIdentifier()) visit(p); }, ThisExpression() { opaque = true; } });
+        }
+        fn.node.params.forEach((param, i) => {
+          const args = t.isRestElement(param) ? node.arguments.slice(i) : [node.arguments[i]];
+          const bindings = Object.keys(t.getBindingIdentifiers(param)).map((n) => fn.scope.getBinding(n));
+          if (opaque || t.isRestElement(param) || !t.isIdentifier(param) || bindings.some((b) => whole.has(b))) {
+            for (const arg of args) markWireObjDeep(arg, scope, seen);
+          } else {
+            const keys = viaKey.get(bindings[0]);
+            if (keys) for (const arg of args) markWireValuesOf(arg, keys, scope, seen);
+          }
         });
+      } else {
+        for (const arg of node.arguments) markWireObjDeep(arg, scope, seen);
       }
     }
   };

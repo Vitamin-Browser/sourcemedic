@@ -80,3 +80,26 @@ assert.equal(checkWholeFile(bundle, scoped.code).ok, true);
 const shorthand = applyProgramRenames('const {a}=o;var c={a};export {a};', { a: 'one' });
 assert.equal(shorthand.code, 'const {a: one}=o;var c={a: one};export {one as a};');
 console.log('PASS structural restorer keeps proven, tested and named code, and explains the rest');
+
+// Property keys: a rewrite that restores minified keys is proven with the keys put back, and
+// proposes them for the file; the file-wide rename is checked and refuses keys that leave.
+{
+  const { renameFileProperties } = await import('../src/structural_rename.mjs');
+  const unit = assessUnit('function a(b){return b.h*b.w}', 'function area(rect){return rect.height*rect.width}', { allowTested: false });
+  assert.equal(unit.tier, 'proven');
+  assert.deepEqual(unit.prop_proposals, { h: 'height', w: 'width' });
+  const wanted = [{ from: 'h', to: 'height', rank: 4 }, { from: 'w', to: 'width', rank: 4 }];
+  const closed = renameFileProperties('function a(b){return b.h*b.w}var r={h:2,w:3};console.log(a(r));var {h}=r;', wanted);
+  assert.equal(closed.code, 'function a(b){return b.height*b.width}var r={height:2,width:3};console.log(a(r));var {height: h}=r;');
+  const leaks = [
+    'function a(b){return b.h}var r={h:2};console.log(JSON.stringify(r));',
+    'function a(b){return b}var r={h:2};console.log(a(r));',
+    'var r={c:{h:2}};var {c}=r;console.log(c);',
+    'function a(...x){return x}var r={h:2};console.log(a(r));',
+  ];
+  for (const file of leaks) assert.deepEqual(renameFileProperties(file, wanted).applied, {}, file);
+  assert.equal(renameFileProperties('var r={h:2};console.log(r["h"], "h" in r);', wanted).skipped.h, 'used_as_string');
+  assert.equal(renameFileProperties('function f(e){return e.x+e.y}window.onclick=f;', [{ from: 'x', to: 'left' }]).skipped.x, 'not_minified');
+  assert.equal(renameFileProperties('function f(e){return e.q}window.onclick=f;', [{ from: 'q', to: 'query' }]).skipped.q, 'not_defined_in_file');
+  console.log('PASS property keys are restored where objects stay inside the file');
+}

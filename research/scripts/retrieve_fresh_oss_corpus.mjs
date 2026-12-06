@@ -211,6 +211,63 @@ function resolveExportTarget(exp) {
   return [];
 }
 
+function extractSourcesFromMaps(pkgRoot) {
+  const mapFiles = walkFiles(pkgRoot)
+    .filter(f => /\.(m?js|cjs)\.map$/.test(f) && !f.includes('.umd.') && !f.includes('.iife.'))
+    .sort((a, b) => {
+      // Prefer esm / index maps
+      const score = (p) => (p.includes('esm') || p.includes('index') ? 0 : 1);
+      return score(a) - score(b) || fs.statSync(b).size - fs.statSync(a).size;
+    });
+  if (!mapFiles.length) return [];
+
+  const mapSrcRoot = path.join(pkgRoot, '__map_src__');
+  const extractedEntries = [];
+  for (const mf of mapFiles.slice(0, 3)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(mf, 'utf8'));
+    } catch { continue; }
+    const sources = parsed.sources || [];
+    const contents = parsed.sourcesContent || [];
+    if (!sources.length || contents.filter(c => typeof c === 'string' && !isLikelyMinified(c)).length < 1) continue;
+
+    // Normalize relative paths so ../src/foo.ts -> src/foo.ts cleanly preserving relative imports
+    const cleaned = [];
+    for (let i = 0; i < sources.length; i++) {
+      const txt = contents[i];
+      if (typeof txt !== 'string' || txt.length < 30 || isLikelyMinified(txt)) continue;
+      let rel = String(sources[i] || '').replace(/\\/g, '/').replace(/^webpack:\/\/[^/]*\//, '').replace(/^file:\/\/\//, '');
+      if (rel.includes('node_modules')) continue;
+      // Strip leading ../ segments uniformly
+      rel = rel.replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
+      if (!rel || !/\.(ts|tsx|js|mjs|jsx)$/.test(rel)) continue;
+      cleaned.push({ rel, txt });
+    }
+    if (!cleaned.length) continue;
+
+    const subRoot = path.join(mapSrcRoot, `m${extractedEntries.length}`);
+    fs.mkdirSync(subRoot, { recursive: true });
+    for (const item of cleaned) {
+      const dest = path.join(subRoot, item.rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, item.txt);
+    }
+    // Guess best entry file among extracted sources (index.ts, <pkg>.ts, or last file in Rollup/esbuild map)
+    const entryGuess =
+      cleaned.find(c => /(^|\/)index\.(ts|tsx|js|mjs)$/.test(c.rel)) ||
+      cleaned.at(-1);
+    if (entryGuess) {
+      extractedEntries.push({
+        path: path.join(subRoot, entryGuess.rel),
+        rel: `map_src/${entryGuess.rel}`,
+        priority: 1.5,
+      });
+    }
+  }
+  return extractedEntries;
+}
+
 function discoverEntryCandidates(pkgRoot, pkgJson) {
   const candidates = [];
   const seen = new Set();
@@ -230,6 +287,14 @@ function discoverEntryCandidates(pkgRoot, pkgJson) {
   // Priority 1: Authored src/ TS or JS entry points
   for (const rel of ['src/index.ts', 'src/index.tsx', 'src/index.js', 'src/index.mjs', 'src/mod.ts', 'src/main.ts', 'src/main.js']) {
     add(rel, 1);
+  }
+
+  // Priority 1.5: Original authored sources embedded inside shipped .js.map files!
+  for (const mCand of extractSourcesFromMaps(pkgRoot)) {
+    if (!seen.has(mCand.path)) {
+      seen.add(mCand.path);
+      candidates.push(mCand);
+    }
   }
 
   // Priority 2: package.json exports['.'] / module / browser / main
@@ -765,7 +830,8 @@ function buildSourceByHash(unminMap, pkgRoot) {
     const normPath = rawPath
       .replace(/^(\.\.\/)+/, '')
       .replace(/^pkg\/package\//, '')
-      .replace(/^package\//, '');
+      .replace(/^package\//, '')
+      .replace(/^__map_src__\/m\d+\//, '');
     const h = sha256(txt);
     const list = byHash.get(h) || [];
     if (!list.some(x => x.path === normPath)) {
@@ -892,8 +958,8 @@ async function processPackage(pkgName, outRoot, { force = false, allowObfuscate 
     variants.terser_mangle = { error: String(err.message || err).slice(0, 160), pairs: 0 };
   }
 
-  // ---- Variant C: obfuscated (for bundles <= 120KB unminified, realistic medium profile) ----
-  if (allowObfuscate && built.unminCode.length <= 120_000) {
+  // ---- Variant C: obfuscated (for bundles <= 130KB unminified or <= 55KB esbuild-minified) ----
+  if (allowObfuscate && (built.unminCode.length <= 130_000 || built.esbCode.length <= 55_000)) {
     try {
       const vDir = path.join(pkgDir, 'variants', 'obfuscated');
       fs.mkdirSync(vDir, { recursive: true });
@@ -981,7 +1047,8 @@ async function main() {
   const outRoot = path.resolve(getArg('--out-dir', '.local/sourcemedic-v2-fresh-oss'));
   const pkgArg = getArg('--packages', null);
   const maxPackages = Number(getArg('--max-packages', '65'));
-  const maxObfPackages = Number(getArg('--max-obf-packages', '30'));
+  const maxObfPackages = Number(getArg('--max-obf-packages', '35'));
+  const concurrency = Math.max(1, Number(getArg('--concurrency', '4')));
   const force = args.includes('--force');
 
   const packages = pkgArg
@@ -995,33 +1062,42 @@ async function main() {
   const results = [];
   let okCount = 0;
   let obfCount = 0;
+  let cursor = 0;
 
-  for (const pkgName of packages) {
-    if (okCount >= maxPackages) break;
-    try {
-      const allowObfuscate = obfCount < maxObfPackages;
-      const r = await processPackage(pkgName, outRoot, { force, allowObfuscate, obfIndex: obfCount });
-      results.push(r);
-      if (r.ok) {
-        okCount++;
-        if ((r.variants?.obfuscated?.pairs || 0) > 0) obfCount++;
+  async function worker() {
+    while (true) {
+      if (okCount >= maxPackages) return;
+      const idx = cursor++;
+      if (idx >= packages.length) return;
+      const pkgName = packages[idx];
+      try {
+        const allowObfuscate = obfCount < maxObfPackages;
+        const myObfIdx = obfCount;
+        const r = await processPackage(pkgName, outRoot, { force, allowObfuscate, obfIndex: myObfIdx });
+        results.push(r);
+        if (r.ok) {
+          okCount++;
+          if ((r.variants?.obfuscated?.pairs || 0) > 0) obfCount++;
+        }
+        console.log(JSON.stringify({
+          pkg: pkgName,
+          ok: r.ok,
+          version: r.version,
+          license: r.license,
+          esbuild_pairs: r.variants?.esbuild_minify?.pairs ?? 0,
+          terser_pairs: r.variants?.terser_mangle?.pairs ?? 0,
+          obf_pairs: r.variants?.obfuscated?.pairs ?? 0,
+          reason: r.reason || undefined,
+        }));
+      } catch (err) {
+        const fail = { pkg: pkgName, ok: false, reason: String(err.message || err).slice(0, 180) };
+        results.push(fail);
+        console.log(JSON.stringify(fail));
       }
-      console.log(JSON.stringify({
-        pkg: pkgName,
-        ok: r.ok,
-        version: r.version,
-        license: r.license,
-        esbuild_pairs: r.variants?.esbuild_minify?.pairs ?? 0,
-        terser_pairs: r.variants?.terser_mangle?.pairs ?? 0,
-        obf_pairs: r.variants?.obfuscated?.pairs ?? 0,
-        reason: r.reason || undefined,
-      }));
-    } catch (err) {
-      const fail = { pkg: pkgName, ok: false, reason: String(err.message || err).slice(0, 180) };
-      results.push(fail);
-      console.log(JSON.stringify(fail));
     }
   }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
   const summary = {
     total_attempted: results.length,

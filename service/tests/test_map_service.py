@@ -43,6 +43,12 @@ class StructuralClusterUpstream(BaseHTTPRequestHandler):
                     "summary": "Increments amount by 1",
                     "code": "function addOne(amount) {\n  return amount + 1;\n}",
                 }
+            elif emitted == "g":
+                units_out[uid] = {
+                    "restored_name": "area",
+                    "summary": "Area of a rectangle",
+                    "code": "function area(rect) {\n  return rect.height * rect.width;\n}",
+                }
             else:
                 units_out[uid] = {
                     "restored_name": emitted,
@@ -120,6 +126,18 @@ class MapTests(unittest.TestCase):
         self.assertIn("addOne", body["source_map"]["names"])
         self.assertEqual(body["report"]["identifier_coverage"], 1)
         self.assertEqual(body["verification"]["units"]["proven"], 1)
+        self.assertEqual(body["verification"]["rename_check"], "passed")
+
+    def test_restored_property_keys_are_renamed_across_the_file(self):
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        code = "function g(b){return b.h*b.w}var r={h:2,w:3};console.log(g(r));\n"
+        status, body = self.post(url, {"code": code, "filename": "app.min.js"})
+        self.assertEqual(status, 200, body)
+        source = body["source_map"]["sourcesContent"][0]
+        self.assertIn("return rect.height * rect.width", source)
+        self.assertIn("height: 2", source)
+        self.assertEqual(body["stats"]["properties_renamed"], 2)
         self.assertEqual(body["verification"]["rename_check"], "passed")
 
     def test_a_rewrite_that_changes_behaviour_never_reaches_the_map(self):

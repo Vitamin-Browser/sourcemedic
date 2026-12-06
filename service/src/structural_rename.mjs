@@ -20,6 +20,7 @@ import { canonicalizeJs } from './js_canonicalizer.mjs';
 import { lexJs, alignTokens } from './source_map_tools.mjs';
 import { verifyUnitDifferential } from './unit_differential.mjs';
 import { protectedRenameBindings } from './rename_hazards.mjs';
+import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 import * as t from '@babel/types';
 
 const traverse = traverseModule.default || traverseModule;
@@ -442,13 +443,18 @@ function describeCounterexample(diff) {
  * `code` has the original program-level and free names.
  */
 export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
-  const result = { tier: 'original', proof: null, code: origCode, own_renames: {}, callee_proposals: {}, local_renames: {}, rejected_names: {}, issues: [] };
+  const result = { tier: 'original', proof: null, code: origCode, own_renames: {}, callee_proposals: {}, prop_proposals: {}, local_renames: {}, rejected_names: {}, issues: [] };
   if (!parse(origCode)) return { ...result, issues: [{ kind: 'internal', message: 'original unit does not parse on its own' }] };
   const syntax = parseError(candCode);
   if (syntax) {
     result.issues.push({ kind: 'syntax', message: `Your code does not parse: ${syntax}` });
     return result;
   }
+  // Property names the rewrite restores are proposals for the whole file; the unit is checked
+  // with the original keys put back.
+  const props = propertyPairs(origCode, candCode);
+  result.prop_proposals = props.pairs;
+  candCode = props.code;
 
   // Proven: exactly, then modulo canonical form.
   const exact = renameEquivalence(origCode, candCode);
@@ -768,4 +774,204 @@ export function checkWholeFile(original, candidate, options = {}) {
     if (co.ok && cc.ok) result = checkJsFormalEquivalence(co.code, cc.code, options);
   }
   return { ok: Boolean(result.formally_equivalent), error: result.formally_equivalent ? null : firstUnsat(result), clauses: result.unsat_clauses || [] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Property names. Minified builds (Closure Advanced, mangle-props) shorten property keys; the
+// model may restore them. A unit's rewrite is checked with its property names put back, and the
+// pairs it implies become file-wide proposals, applied together and checked by the property-aware
+// checker (owners, escapes, reflection, wire formats); properties it objects to are dropped.
+
+// Property names of JavaScript built-ins, and short host (DOM, events, geometry, SVG) names a
+// minified key could collide with: objects the file does not create may carry them.
+const HOST_PROPS = (() => {
+  // Read off events, DOMRect/DOMPoint, Response, SVG geometry and touch points.
+  const out = new Set(['x', 'y', 'z', 'id', 'ok', 'cx', 'cy', 'dx', 'dy', 'rx', 'ry', 'fx', 'fy', 'x1', 'x2', 'y1', 'y2']);
+  for (const name of Object.getOwnPropertyNames(globalThis)) {
+    const value = globalThis[name];
+    for (const target of [value, value?.prototype]) {
+      if (target && (typeof target === 'object' || typeof target === 'function')) {
+        try { for (const key of Object.getOwnPropertyNames(target)) if (key.length <= 3) out.add(key); } catch { /* exotic */ }
+      }
+    }
+  }
+  return out;
+})();
+
+/** Property keys a minifier produced: short, `_0x…`, `$a`, `a_`. Readable keys are never touched. */
+export function looksMangledProp(name) {
+  return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name) && !HOST_PROPS.has(name)
+    && (name.length <= 2 || /^_0x[0-9a-f]{3,}$/i.test(name) || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name) || /^[a-z]_$/i.test(name));
+}
+
+/**
+ * Where property names are written: member properties (`o.h`, `o["h"]`), keys of object literals,
+ * patterns and classes. `shorthand` keys share their text with a binding (`{h}`).
+ */
+function propertySites(ast) {
+  const sites = [];
+  const jsxAttributes = new Set();
+  const otherStrings = new Set();
+  const keyAt = new Set();
+  const defined = new Set();
+  const add = (node, shorthand = false, definition = false) => {
+    if (!node || node.start == null) return;
+    if (definition) defined.add(t.isIdentifier(node) ? node.name : node.value);
+    if (t.isIdentifier(node)) sites.push({ start: node.start, end: node.end, name: node.name, quoted: false, shorthand });
+    else if (t.isStringLiteral(node)) sites.push({ start: node.start + 1, end: node.end - 1, name: node.value, quoted: true, shorthand: false });
+    else return;
+    keyAt.add(node.start);
+  };
+  traverse(ast, {
+    'MemberExpression|OptionalMemberExpression'(path) {
+      const n = path.node;
+      // `o.h = v` defines h on an object of this file's making (or one it was handed).
+      const assigned = path.parentPath.isAssignmentExpression({ left: n });
+      if (!n.computed) add(n.property, false, assigned);
+      else if (t.isStringLiteral(n.property)) add(n.property, false, assigned);
+    },
+    'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
+      const n = path.node;
+      const definition = !path.parentPath.isObjectPattern();
+      if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key, false, definition); return; }
+      add(n.key, Boolean(n.shorthand), definition);
+    },
+    JSXAttribute(path) { if (t.isJSXIdentifier(path.node.name)) jsxAttributes.add(path.node.name.name); },
+    StringLiteral(path) { if (!keyAt.has(path.node.start)) otherStrings.add(path.node.value); },
+    TemplateElement(path) { otherStrings.add(path.node.value.cooked ?? path.node.value.raw); },
+  });
+  return { sites, jsxAttributes, otherStrings, defined, names: new Set(sites.map((s) => s.name)) };
+}
+
+/** Property and string names used in `code` (to keep a rename from colliding with them). */
+export function propertyNamesIn(code) {
+  const ast = parse(code);
+  if (!ast) return new Set();
+  const info = propertySites(ast);
+  return new Set([...info.names, ...info.otherStrings, ...info.jsxAttributes]);
+}
+
+/** Rename property keys file-wide by text edits. `renames`: `{from: to}`. */
+export function applyPropertyRenames(code, renames = {}) {
+  const ast = parse(code);
+  if (!ast) return { ok: false, error: 'unparseable', code, map: (o) => o };
+  const edits = [];
+  for (const s of propertySites(ast).sites) {
+    const to = renames[s.name];
+    if (!to || to === s.name) continue;
+    // `{h}` keeps its binding: `{height: h}`; `{h = 1}` -> `{height: h = 1}`.
+    edits.push({ start: s.start, end: s.end, text: s.shorthand ? `${to}: ${s.name}` : to });
+  }
+  edits.sort((a, b) => a.start - b.start);
+  let out = '';
+  let at = 0;
+  const shifts = [];
+  for (const e of edits) {
+    if (e.start < at) continue;
+    out += code.slice(at, e.start) + e.text;
+    shifts.push([e.end, e.text.length - (e.end - e.start)]);
+    at = e.end;
+  }
+  out += code.slice(at);
+  const map = (offset) => { let d = 0; for (const [end, x] of shifts) { if (end > offset) break; d += x; } return offset + d; };
+  return { ok: true, code: out, map, sites: edits.length };
+}
+
+/**
+ * The property names a rewrite gives the unit's keys, by token alignment: `{h: 'height'}` where
+ * a clear majority of the aligned sites agree, the original name looks minified, and the new
+ * name is not already a property of the unit. Returns the pairs and the candidate with the
+ * original property names put back.
+ */
+function propertyPairs(origCode, candCode) {
+  const orig = parse(origCode);
+  const cand = parse(candCode);
+  const ot = lexJs(origCode);
+  const ct = lexJs(candCode);
+  if (!orig || !cand || !ot || !ct) return { pairs: {}, code: candCode };
+  const os = propertySites(orig);
+  const cs = propertySites(cand);
+  const oAt = new Map(os.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
+  const cAt = new Map(cs.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
+  const votes = new Map();
+  for (const [ci, oi] of alignTokens(ct, ot)) {
+    const o = oAt.get(ot[oi].start);
+    const c = cAt.get(ct[ci].start);
+    if (!o || !c) continue;
+    if (!votes.has(o.name)) votes.set(o.name, new Map());
+    const v = votes.get(o.name);
+    v.set(c.name, (v.get(c.name) || 0) + 1);
+  }
+  const pairs = {};
+  const taken = new Set();
+  for (const [from, counts] of votes) {
+    const total = [...counts.values()].reduce((a, b) => a + b, 0);
+    const [to, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
+    if (to === from || n / total < 0.6 || !looksMangledProp(from) || !isUsableName(to)) continue;
+    if (os.names.has(to) || os.otherStrings.has(to) || taken.has(to) || PROTO_AND_RUNTIME_PROPS.has(to)) continue;
+    pairs[from] = to;
+    taken.add(to);
+  }
+  if (!Object.keys(pairs).length) return { pairs, code: candCode };
+  const back = Object.fromEntries(Object.entries(pairs).map(([from, to]) => [to, from]));
+  // Put the original names back everywhere the candidate writes the new ones as keys.
+  const edits = cs.sites.filter((s) => back[s.name]).map((s) => ({ start: s.start, end: s.end, text: s.shorthand ? `${back[s.name]}: ${s.name}` : back[s.name] }))
+    .sort((a, b) => a.start - b.start);
+  let out = '';
+  let at = 0;
+  for (const e of edits) { out += candCode.slice(at, e.start) + e.text; at = e.end; }
+  return { pairs, code: out + candCode.slice(at) };
+}
+
+/**
+ * Pool property proposals (`[{from, to, rank}]`) and apply what the checker accepts to `code`.
+ * Returns `{code, map, applied: {from: to}, skipped: {from: reason}}`.
+ */
+export function renameFileProperties(code, proposals = [], { rounds = 4, reserved = new Set() } = {}) {
+  const ast = parse(code);
+  const none = { ok: true, code, map: (o) => o, applied: {}, skipped: {} };
+  if (!ast || !proposals.length) return none;
+  const info = propertySites(ast);
+  const pools = new Map();
+  for (const p of proposals) {
+    if (!p || p.from === p.to) continue;
+    if (!pools.has(p.from)) pools.set(p.from, new Map());
+    const v = pools.get(p.from).get(p.to) || { rank: -1, count: 0 };
+    v.rank = Math.max(v.rank, p.rank ?? 0);
+    v.count++;
+    pools.get(p.from).set(p.to, v);
+  }
+  const skipped = {};
+  let wanted = {};
+  const targets = new Set();
+  for (const [from, votes] of pools) {
+    const [to] = [...votes].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+    let reason = null;
+    if (!looksMangledProp(from)) reason = 'not_minified';
+    else if (!info.names.has(from)) reason = 'not_a_property';
+    else if (!info.defined.has(from)) reason = 'not_defined_in_file';
+    else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
+    else if (info.names.has(to) || info.otherStrings.has(to) || targets.has(to) || reserved.has(to)) reason = 'name_in_use';
+    else if (info.jsxAttributes.has(from)) reason = 'jsx_attribute';
+    else if (info.otherStrings.has(from)) reason = 'used_as_string';
+    if (reason) { skipped[from] = reason; continue; }
+    wanted[from] = to;
+    targets.add(to);
+  }
+  for (let round = 0; round < rounds && Object.keys(wanted).length; round++) {
+    const renamed = applyPropertyRenames(code, wanted);
+    const check = checkJsFormalEquivalence(code, renamed.code, { propRenames: wanted });
+    if (check.formally_equivalent) return { ok: true, code: renamed.code, map: renamed.map, applied: wanted, skipped };
+    const blamed = new Set();
+    for (const c of check.unsat_clauses || []) {
+      for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name && wanted[name]) { blamed.add(name); skipped[name] = c.kind; }
+    }
+    if (!blamed.size) {
+      // Not attributable to a property: give them all up rather than guess.
+      for (const name of Object.keys(wanted)) skipped[name] = firstUnsat(check);
+      break;
+    }
+    wanted = Object.fromEntries(Object.entries(wanted).filter(([name]) => !blamed.has(name)));
+  }
+  return { ...none, skipped };
 }

@@ -200,6 +200,8 @@ class StructuralRestorer:
         # Name proposals per (unit, identifier as the unit sees it); assembly resolves each to its
         # binding from the unit's position and pools proposals for the same binding.
         symbol_renames: dict[str, dict[str, Any]] = {}
+        # Property keys the model restored, per (unit, key); pooled per key file-wide at assembly.
+        property_renames: dict[str, dict[str, Any]] = {}
         known_connected: dict[str, dict[str, Any]] = {}
         callee_hints_store: dict[str, list[dict[str, Any]]] = {}
 
@@ -317,6 +319,8 @@ class StructuralRestorer:
                         symbol_renames[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
                         known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
                         cluster_gain = True
+                for orig, new in (a.get("prop_proposals") or {}).items():
+                    property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank}
                 # Names the model gave other units' functions are top-down evidence for them.
                 for orig, new in (a.get("callee_proposals") or {}).items():
                     callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
@@ -351,6 +355,7 @@ class StructuralRestorer:
                 "unit_results": unit_results,
                 "unit_spans": unit_spans,
                 "symbol_renames": list(symbol_renames.values()),
+                "property_renames": list(property_renames.values()),
                 "type_registry": type_registry,
             },
         )
@@ -392,6 +397,8 @@ class StructuralRestorer:
                 "clusters": len(clusters),
                 "renames_applied": whole.get("renames_applied", 0),
                 "renames_skipped": len(whole.get("renames_skipped") or {}),
+                "properties_renamed": len(whole.get("properties_renamed") or {}),
+                "properties_skipped": whole.get("properties_skipped") or {},
                 "deobfuscated": bool(prep.get("deobfuscated")),
                 "lifted_stages": prep.get("lifted_stages") or [],
                 "dom_triggers": ((prep.get("dom_event_graph") or {}).get("stats") or {}).get("total_triggers", 0),

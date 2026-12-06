@@ -16,7 +16,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, applyPropertyRenames, propertyNamesIn } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import remapping from '@jridgewell/remapping';
@@ -254,8 +254,22 @@ async function dispatch(method, params = {}) {
       const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
       const renamed = renameCheck.ok && rd.ok;
       const renames = renamed ? rv.applied : {};
-      const displayCode = renamed ? rd.code : display.code;
-      const at = renamed ? rd.map : (o) => o;
+      // Property names: pooled across units, applied file-wide to the named verified file and
+      // checked there (owners, escapes, reflection, wire formats); the display file follows.
+      const namedVerified = renamed ? rv.code : verified.code;
+      let displayCode = renamed ? rd.code : display.code;
+      const bindingMap = renamed ? rd.map : (o) => o;
+      let props = { applied: {}, skipped: {} };
+      if ((params.property_renames || []).length) {
+        props = renameFileProperties(namedVerified, params.property_renames, { reserved: propertyNamesIn(displayCode) });
+      }
+      let propertyMap = (o) => o;
+      if (Object.keys(props.applied).length) {
+        const pd = applyPropertyRenames(displayCode, props.applied);
+        displayCode = pd.code;
+        propertyMap = pd.map;
+      }
+      const at = (o) => propertyMap(bindingMap(o));
       const pretty = (code) => {
         const ast = safeParseAst(code);
         return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : code;
@@ -268,6 +282,8 @@ async function dispatch(method, params = {}) {
         renames_adjusted: Object.keys(rv.adjusted || {}).length,
         renames_skipped: rv.skipped || {},
         locals_moved: rv.locals_moved || 0,
+        properties_renamed: props.applied,
+        properties_skipped: props.skipped,
         rename_check: renameCheck.ok ? 'passed' : `failed: ${renameCheck.error}`,
       };
 
