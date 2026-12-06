@@ -21,6 +21,10 @@ import { lexJs, alignTokens } from './source_map_tools.mjs';
 import { verifyUnitDifferential } from './unit_differential.mjs';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
+import { analyzeValueFlow } from './value_flow.mjs';
+
+// The checker's own escape heuristics; whole-file value flow answers that question precisely.
+const ESCAPE_CLAUSES = new Set(['outbound_prop_escape', 'wire_protocol_prop_renamed', 'prop_escape_risk', 'unresolved_dynamic_receiver']);
 import * as t from '@babel/types';
 
 const traverse = traverseModule.default || traverseModule;
@@ -540,6 +544,8 @@ export function unitFeedback(unitId, assessment) {
   if (Object.keys(kept).length && assessment.tier === 'names_only') {
     lines.push(`- Kept your names (${Object.entries(kept).slice(0, 8).map(([a, b]) => `\`${a}\`→\`${b}\``).join(', ')}) on the original structure.`);
   }
+  const props = Object.entries(assessment.prop_proposals || {});
+  if (props.length) lines.push(`- Property names proposed for the whole file (applied where the objects stay inside it): ${props.slice(0, 8).map(([a, b]) => `\`${a}\`→\`${b}\``).join(', ')}.`);
   if (assessment.proof === 'partial') lines.unshift(`- Kept ${assessment.kept_statements} of your statements; ${assessment.reverted_statements} reverted to the original because of the differences below.`);
   const label = assessment.proof === 'partial' ? 'partly kept' : assessment.tier.replace('_', ' ');
   return `### ${unitId} (${label})\n${lines.join('\n')}`;
@@ -782,25 +788,9 @@ export function checkWholeFile(original, candidate, options = {}) {
 // pairs it implies become file-wide proposals, applied together and checked by the property-aware
 // checker (owners, escapes, reflection, wire formats); properties it objects to are dropped.
 
-// Property names of JavaScript built-ins, and short host (DOM, events, geometry, SVG) names a
-// minified key could collide with: objects the file does not create may carry them.
-const HOST_PROPS = (() => {
-  // Read off events, DOMRect/DOMPoint, Response, SVG geometry and touch points.
-  const out = new Set(['x', 'y', 'z', 'id', 'ok', 'cx', 'cy', 'dx', 'dy', 'rx', 'ry', 'fx', 'fy', 'x1', 'x2', 'y1', 'y2']);
-  for (const name of Object.getOwnPropertyNames(globalThis)) {
-    const value = globalThis[name];
-    for (const target of [value, value?.prototype]) {
-      if (target && (typeof target === 'object' || typeof target === 'function')) {
-        try { for (const key of Object.getOwnPropertyNames(target)) if (key.length <= 3) out.add(key); } catch { /* exotic */ }
-      }
-    }
-  }
-  return out;
-})();
-
 /** Property keys a minifier produced: short, `_0x…`, `$a`, `a_`. Readable keys are never touched. */
 export function looksMangledProp(name) {
-  return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name) && !HOST_PROPS.has(name)
+  return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name)
     && (name.length <= 2 || /^_0x[0-9a-f]{3,}$/i.test(name) || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name) || /^[a-z]_$/i.test(name));
 }
 
@@ -813,10 +803,8 @@ function propertySites(ast) {
   const jsxAttributes = new Set();
   const otherStrings = new Set();
   const keyAt = new Set();
-  const defined = new Set();
-  const add = (node, shorthand = false, definition = false) => {
+  const add = (node, shorthand = false) => {
     if (!node || node.start == null) return;
-    if (definition) defined.add(t.isIdentifier(node) ? node.name : node.value);
     if (t.isIdentifier(node)) sites.push({ start: node.start, end: node.end, name: node.name, quoted: false, shorthand });
     else if (t.isStringLiteral(node)) sites.push({ start: node.start + 1, end: node.end - 1, name: node.value, quoted: true, shorthand: false });
     else return;
@@ -825,22 +813,19 @@ function propertySites(ast) {
   traverse(ast, {
     'MemberExpression|OptionalMemberExpression'(path) {
       const n = path.node;
-      // `o.h = v` defines h on an object of this file's making (or one it was handed).
-      const assigned = path.parentPath.isAssignmentExpression({ left: n });
-      if (!n.computed) add(n.property, false, assigned);
-      else if (t.isStringLiteral(n.property)) add(n.property, false, assigned);
+      if (!n.computed) add(n.property);
+      else if (t.isStringLiteral(n.property)) add(n.property);
     },
     'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
       const n = path.node;
-      const definition = !path.parentPath.isObjectPattern();
-      if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key, false, definition); return; }
-      add(n.key, Boolean(n.shorthand), definition);
+      if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key); return; }
+      add(n.key, Boolean(n.shorthand));
     },
     JSXAttribute(path) { if (t.isJSXIdentifier(path.node.name)) jsxAttributes.add(path.node.name.name); },
     StringLiteral(path) { if (!keyAt.has(path.node.start)) otherStrings.add(path.node.value); },
     TemplateElement(path) { otherStrings.add(path.node.value.cooked ?? path.node.value.raw); },
   });
-  return { sites, jsxAttributes, otherStrings, defined, names: new Set(sites.map((s) => s.name)) };
+  return { sites, jsxAttributes, otherStrings, names: new Set(sites.map((s) => s.name)) };
 }
 
 /** Property and string names used in `code` (to keep a rename from colliding with them). */
@@ -932,6 +917,9 @@ export function renameFileProperties(code, proposals = [], { rounds = 4, reserve
   const none = { ok: true, code, map: (o) => o, applied: {}, skipped: {} };
   if (!ast || !proposals.length) return none;
   const info = propertySites(ast);
+  // Whether objects carrying each key stay inside the file: the whole-file value flow decides.
+  const flow = analyzeValueFlow(ast);
+  const verdicts = flow.keyVerdicts();
   const pools = new Map();
   for (const p of proposals) {
     if (!p || p.from === p.to) continue;
@@ -949,26 +937,27 @@ export function renameFileProperties(code, proposals = [], { rounds = 4, reserve
     let reason = null;
     if (!looksMangledProp(from)) reason = 'not_minified';
     else if (!info.names.has(from)) reason = 'not_a_property';
-    else if (!info.defined.has(from)) reason = 'not_defined_in_file';
     else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
     else if (info.names.has(to) || info.otherStrings.has(to) || targets.has(to) || reserved.has(to)) reason = 'name_in_use';
-    else if (info.jsxAttributes.has(from)) reason = 'jsx_attribute';
-    else if (info.otherStrings.has(from)) reason = 'used_as_string';
+    else if (flow.hazard) reason = `dynamic_code_${flow.hazard}`;
+    else if (verdicts.get(from)) reason = verdicts.get(from);
     if (reason) { skipped[from] = reason; continue; }
     wanted[from] = to;
     targets.add(to);
   }
   for (let round = 0; round < rounds && Object.keys(wanted).length; round++) {
     const renamed = applyPropertyRenames(code, wanted);
+    // The checker confirms the edit renamed keys and nothing else; escape is the value flow's call.
     const check = checkJsFormalEquivalence(code, renamed.code, { propRenames: wanted });
-    if (check.formally_equivalent) return { ok: true, code: renamed.code, map: renamed.map, applied: wanted, skipped };
+    const clauses = (check.unsat_clauses || []).filter((c) => !ESCAPE_CLAUSES.has(c.kind));
+    if (check.formally_equivalent || !clauses.length) return { ok: true, code: renamed.code, map: renamed.map, applied: wanted, skipped };
     const blamed = new Set();
-    for (const c of check.unsat_clauses || []) {
+    for (const c of clauses) {
       for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name && wanted[name]) { blamed.add(name); skipped[name] = c.kind; }
     }
     if (!blamed.size) {
       // Not attributable to a property: give them all up rather than guess.
-      for (const name of Object.keys(wanted)) skipped[name] = firstUnsat(check);
+      for (const name of Object.keys(wanted)) skipped[name] = clauses[0]?.kind || firstUnsat(check);
       break;
     }
     wanted = Object.fromEntries(Object.entries(wanted).filter(([name]) => !blamed.has(name)));

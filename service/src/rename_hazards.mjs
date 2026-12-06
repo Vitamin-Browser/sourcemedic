@@ -1,7 +1,7 @@
 import traverseMod from '@babel/traverse';
 import * as t from '@babel/types';
 const traverse = traverseMod.default || traverseMod;
-import { observedFunctions } from './function_flow.mjs';
+import { analyzeValueFlow } from './value_flow.mjs';
 
 const memo = new WeakMap();
 
@@ -83,8 +83,27 @@ function computeProtectedBindings(ast) {
   const aliasesOf = (binding) => [...bindings].filter((b) => t.isVariableDeclarator(b.path.node) && t.isIdentifier(b.path.node.init)
     && b.path.scope.getBinding(b.path.node.init.name) === binding);
   // Which functions reach a `.name` read or a stringification, over the whole file.
-  const flow = observedFunctions(ast);
-  for (const binding of [...flow.name, ...flow.source]) { observedNames.add(binding); nameReflection = true; }
+  const flow = analyzeValueFlow(ast);
+  const observedNodes = new Set([...flow.nameObservedFunctions(), ...flow.stringifiedFunctions()]);
+  if (observedNodes.size) {
+    // The binding that names each observed function or class (its declaration, or the variable,
+    // parameter default or assignment an anonymous one takes its name from).
+    traverse(ast, {
+      Function(p) { mark(p); },
+      Class(p) { mark(p); },
+    });
+  }
+  function mark(p) {
+    if (!observedNodes.has(p.node)) return;
+    let name = p.node.id?.name;
+    let scope = p.parentPath.scope;
+    const parent = p.parentPath;
+    if (!name && parent.isVariableDeclarator() && t.isIdentifier(parent.node.id)) name = parent.node.id.name;
+    if (!name && (parent.isAssignmentExpression() || parent.isAssignmentPattern()) && t.isIdentifier(parent.node.left)) name = parent.node.left.name;
+    if (p.node.id && p.isExpression()) scope = p.scope; // a named function/class expression binds its own name
+    const binding = name && scope.getBinding(name);
+    if (binding) { observedNames.add(binding); nameReflection = true; }
+  }
   // Follow aliases both ways: `var b = a; b.name` observes `a`'s name.
   for (let changed = true; changed;) {
     changed = false;

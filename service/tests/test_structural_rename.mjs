@@ -43,11 +43,16 @@ assert.equal(whole.tier, 'names_only');
 assert.match(whole.code, /function a\(value\)/);
 assert.match(unitFeedback('u', whole), /Kept your names/);
 
-// Syntax errors and renamed properties are explained.
+// Syntax errors are explained; a minified key the rewrite names becomes a file-wide proposal,
+// while renaming a readable key is a change of behaviour.
 assert.match(unitFeedback('u', assessUnit(orig, 'function countItem(item){ return item.id * 2')), /does not parse/);
 const prop = assessUnit('function a(b){return b.x}', 'function read(item){return item.value}');
-assert.match(unitFeedback('u', prop), /Property `x` was renamed to `value`/);
-assert.equal(prop.local_renames.b, 'item');
+assert.equal(prop.tier, 'proven');
+assert.deepEqual(prop.prop_proposals, { x: 'value' });
+assert.match(unitFeedback('u', prop), /Property names proposed for the whole file.*`x`→`value`/);
+const readable = assessUnit('function a(b){return b.total}', 'function read(item){return item.value}');
+assert.match(unitFeedback('u', readable), /Property `total` was renamed to `value`/);
+assert.equal(readable.local_renames.b, 'item');
 
 // A local named like an outer binding is refused rather than allowed to capture it.
 const capture = assessUnit('function a(b){return c(b)}', 'function run(c){return c(c)}');
@@ -92,14 +97,16 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   const closed = renameFileProperties('function a(b){return b.h*b.w}var r={h:2,w:3};console.log(a(r));var {h}=r;', wanted);
   assert.equal(closed.code, 'function a(b){return b.height*b.width}var r={height:2,width:3};console.log(a(r));var {height: h}=r;');
   const leaks = [
-    'function a(b){return b.h}var r={h:2};console.log(JSON.stringify(r));',
-    'function a(b){return b}var r={h:2};console.log(a(r));',
-    'var r={c:{h:2}};var {c}=r;console.log(c);',
-    'function a(...x){return x}var r={h:2};console.log(a(r));',
+    'function a(b){return b.h}var r={h:2};send(JSON.stringify(r));',
+    'function a(b){return b}var r={h:2};send(a(r));',
+    'var r={c:{h:2}};var {c}=r;send(c);',
+    'function a(...x){return x}var r={h:2};window.saved=a(r);',
+    'export const r={h:2};',
   ];
   for (const file of leaks) assert.deepEqual(renameFileProperties(file, wanted).applied, {}, file);
-  assert.equal(renameFileProperties('var r={h:2};console.log(r["h"], "h" in r);', wanted).skipped.h, 'used_as_string');
-  assert.equal(renameFileProperties('function f(e){return e.x+e.y}window.onclick=f;', [{ from: 'x', to: 'left' }]).skipped.x, 'not_minified');
-  assert.equal(renameFileProperties('function f(e){return e.q}window.onclick=f;', [{ from: 'q', to: 'query' }]).skipped.q, 'not_defined_in_file');
+  // Logging is not an escape: renamed keys only change what a log line shows.
+  assert.deepEqual(renameFileProperties('var r={h:2};console.log(r);', wanted).applied, { h: 'height' });
+  assert.equal(renameFileProperties('var r={h:2};for (var k in r) send(k);', wanted).skipped.h, 'keys_enumerated');
+  assert.equal(renameFileProperties('function f(e){return e.x+e.y}window.onclick=f;', [{ from: 'x', to: 'left' }]).skipped.x, 'external_object');
   console.log('PASS property keys are restored where objects stay inside the file');
 }

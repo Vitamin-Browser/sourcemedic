@@ -25,7 +25,8 @@
     "research/src/structural_restorer.py",
     "research/src/type_registry.mjs",
     "research/src/ui_context_pack.mjs",
-    "research/src/utf8_codec.mjs"
+    "research/src/utf8_codec.mjs",
+    "research/src/value_flow.mjs"
   ],
   "active_training_datasets": {
     "data_athelas_reference_pilot": {
