@@ -4,15 +4,27 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createNamingGrader, summarizeNaming } from './naming.mjs';
+import {
+  PROFILES, PROTOCOLS, caseLabels, describeManifest, effectiveRun, parseArguments,
+  requestBody, requestSummary, resolveBenchmark, resolveConfiguration,
+} from './config.mjs';
 
-const [command, destination, report] = process.argv.slice(2);
-if (!destination || !['build', 'qualify', 'evaluate'].includes(command) || (command === 'evaluate' && !report)) {
-  throw new Error('Usage: run.mjs build|qualify DIRECTORY, or evaluate DIRECTORY REPORT');
+const usage = 'Usage: run.mjs build|qualify DIRECTORY, or evaluate DIRECTORY REPORT [--config csp-off|csp-on]';
+const { positional, configurationName, configurationSource } = parseArguments(process.argv.slice(2), process.env);
+const [command, destination, report] = positional;
+if (!destination || !['build', 'qualify', 'evaluate'].includes(command) || (command === 'evaluate' && !report)
+    || positional.length > (command === 'evaluate' ? 3 : 2)) {
+  throw new Error(usage);
+}
+if (command !== 'evaluate' && process.argv.slice(2).some(arg => arg === '--config' || arg.startsWith('--config='))) {
+  throw new Error('--config applies to evaluate only');
 }
 const adapterPath = process.env.SOURCEMEDIC_BENCHMARK_ADAPTER;
 if (!adapterPath) throw new Error('Set SOURCEMEDIC_BENCHMARK_ADAPTER to a local fixture adapter module');
 const adapterUrl = pathToFileURL(path.resolve(adapterPath));
-const { fixtures, sites, serveSite, graderFiles = [] } = await import(adapterUrl);
+const adapterModule = await import(adapterUrl);
+const { fixtures, sites, serveSite, graderFiles = [] } = adapterModule;
+const benchmark = resolveBenchmark(adapterModule.benchmark);
 const require = createRequire(adapterUrl);
 const { minify } = require('terser');
 const { transform } = require('esbuild');
@@ -27,12 +39,13 @@ if (new Set(families).size !== families.length || families.some(id => !/^[a-z0-9
   throw new Error('Fixture family IDs must be unique lowercase path segments');
 }
 
-const profiles = ['minified', 'compiled', 'obfuscated'];
+const profiles = Object.keys(benchmark.compilerProfiles);
 const hash = data => createHash('sha256').update(data).digest('hex');
 const stripMap = code => code.replace(/^\/\/[#@]\s*sourceMappingURL=.*$/gm, '');
 
 async function runnerHash() {
-  const sources = await Promise.all([import.meta.url, new URL('./naming.mjs', import.meta.url)]
+  const sources = await Promise.all([import.meta.url, new URL('./naming.mjs', import.meta.url),
+    new URL('./config.mjs', import.meta.url)]
     .map(file => fs.readFile(fileURLToPath(file))));
   return hash(JSON.stringify(sources.map(hash)));
 }
@@ -40,6 +53,18 @@ async function runnerHash() {
 async function adapterHash() {
   const sources = await Promise.all([adapterUrl, ...graderFiles].map(file => fs.readFile(file)));
   return hash(JSON.stringify(sources.map(hash)));
+}
+
+function benchmarkRecord() {
+  return {
+    metadataSource: benchmark.metadataSource, wave: benchmark.wave, split: benchmark.split,
+    protocol: benchmark.protocol, inputMode: benchmark.inputMode, compilerProfiles: benchmark.compilerProfiles,
+    settings: benchmark.settings,
+  };
+}
+
+async function adapterIdentity() {
+  return { name: path.basename(adapterUrl.pathname), sha256: await adapterHash(), graderFiles: graderFiles.length };
 }
 
 async function inventory(directory) {
@@ -52,19 +77,19 @@ async function inventory(directory) {
 }
 
 async function buildArtifact(profile, filename, source, mangleTopLevel) {
+  const settings = PROFILES[profile];
   if (profile === 'obfuscated') {
     const result = obfuscator.obfuscate(source, {
-      seed: 104729, compact: true, stringArray: true, stringArrayThreshold: 0.6,
-      renameGlobals: false, identifiersPrefix: filename.replace(/\W/g, '_') + '_',
-      sourceMap: true, sourceMapMode: 'separate', sourceMapFileName: filename + '.map',
+      ...settings.obfuscator, identifiersPrefix: filename.replace(/\W/g, '_') + '_',
+      sourceMapFileName: filename + '.map',
     });
     return { code: stripMap(result.getObfuscatedCode()), map: result.getSourceMap() };
   }
   const compiled = profile === 'compiled'
-    ? await transform(source, { loader: 'js', target: 'es2015', sourcefile: filename, sourcemap: 'external' })
+    ? await transform(source, { ...settings.esbuild, sourcefile: filename })
     : { code: source, map: undefined };
   const output = await minify({ [filename]: compiled.code }, {
-    compress: true, mangle: { toplevel: mangleTopLevel },
+    compress: settings.terser.compress, mangle: { toplevel: mangleTopLevel },
     sourceMap: { content: compiled.map, filename },
   });
   return { code: stripMap(output.code), map: output.map };
@@ -96,7 +121,7 @@ async function build(out) {
         await fs.writeFile(path.join(maps, filename + '.oracle.json'), JSON.stringify(oracle));
       }
       cases.push({
-        id, family: fixture.id, profile, split: 'benchmark-v0', wave: 'sourcemedic-v0',
+        id, family: fixture.id, profile, ...caseLabels(fixture, benchmark),
         origin: fixture.origin,
         sourceHashes, assets, inputHashes: await inventory(input), mapHashes: await inventory(maps),
       });
@@ -107,8 +132,17 @@ async function build(out) {
     fixtures: hash(JSON.stringify(fixtures)),
     adapter: await adapterHash(),
   };
+  const run = {
+    benchmark: benchmarkRecord(),
+    adapter: await adapterIdentity(),
+    runnerSha256: graderHashes.runner,
+    node: process.version,
+  };
+  if (benchmark.metadataSource === 'undeclared') {
+    process.stderr.write('Adapter exports no `benchmark` metadata: wave and split are recorded as null.\n');
+  }
   await fs.writeFile(path.join(out, 'manifest.json'),
-    JSON.stringify({ schema: 1, versions, graderHashes, cases }, null, 2) + '\n');
+    JSON.stringify({ schema: 2, versions, graderHashes, run, cases }, null, 2) + '\n');
 }
 
 async function replay(browser, fixture, directory) {
@@ -132,8 +166,8 @@ async function replay(browser, fixture, directory) {
     check.attribute ?? null);
   const observations = [];
   try {
-    page.setDefaultTimeout(5000);
-    page.setDefaultNavigationTimeout(10000);
+    page.setDefaultTimeout(benchmark.settings.browserActionTimeoutMs);
+    page.setDefaultNavigationTimeout(benchmark.settings.browserNavigationTimeoutMs);
     await page.goto(host.url);
     await page.locator(fixture.ready).first().waitFor();
     for (const check of [fixture, ...(fixture.checks ?? [])]) {
@@ -165,11 +199,16 @@ function sameObservations(a, b) {
 
 async function loadCorpus(out) {
   const manifestBytes = await fs.readFile(path.join(out, 'manifest.json'));
-  const { cases, graderHashes } = JSON.parse(manifestBytes);
+  const manifest = JSON.parse(manifestBytes);
+  const { cases, graderHashes } = manifest;
   if (graderHashes.runner !== await runnerHash() ||
       graderHashes.fixtures !== hash(JSON.stringify(fixtures)) ||
       graderHashes.adapter !== await adapterHash()) {
     throw new Error('Benchmark runner or fixtures changed. Rebuild the corpus.');
+  }
+  if (!describeManifest(manifest).legacy
+      && JSON.stringify(manifest.run.benchmark) !== JSON.stringify(benchmarkRecord())) {
+    throw new Error('Adapter benchmark settings changed. Rebuild the corpus.');
   }
   for (const item of cases) {
     for (const [directory, expected] of [
@@ -182,7 +221,7 @@ async function loadCorpus(out) {
       }
     }
   }
-  return { cases, manifestBytes };
+  return { cases, manifestBytes, manifest };
 }
 
 async function qualify(out) {
@@ -221,7 +260,7 @@ async function evaluate(out, reportDirectory) {
   if (!endpoint || !model || !runtime) {
     throw new Error('Set SOURCEMEDIC_URL, SOURCEMEDIC_MODEL_LABEL and SOURCEMEDIC_RUNTIME_COMMIT');
   }
-  const { cases, manifestBytes } = await loadCorpus(out);
+  const { cases, manifestBytes, manifest } = await loadCorpus(out);
   const qualificationBytes = await fs.readFile(path.join(out, 'qualification.json'));
   const qualification = JSON.parse(qualificationBytes);
   if (qualification.manifestSha256 !== hash(manifestBytes)
@@ -229,7 +268,14 @@ async function evaluate(out, reportDirectory) {
       || qualification.results.some(row => !row.passed)) {
     throw new Error('Qualify the complete corpus before running model comparisons');
   }
+  const configuration = resolveConfiguration(configurationName, configurationSource);
+  const run = effectiveRun(benchmark, configuration, {
+    adapter: await adapterIdentity(), runnerSha256: manifest.graderHashes.runner, node: process.version,
+  });
   await fs.mkdir(reportDirectory);
+  await fs.writeFile(path.join(reportDirectory, 'run-manifest.json'), JSON.stringify({
+    schema: 1, run, manifestSha256: hash(manifestBytes), model, runtime,
+  }, null, 2) + '\n');
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const results = [];
   try {
@@ -241,26 +287,29 @@ async function evaluate(out, reportDirectory) {
       const responses = [];
       const row = { id: item.id, family: item.family, profile: item.profile, responses };
       try {
+        let page = null;
+        try { page = { html: await fs.readFile(path.join(input, 'index.html'), 'utf8') }; } catch { /* no html shell */ }
         for (const [index, filename] of item.assets.entries()) {
           const code = await fs.readFile(path.join(input, filename), 'utf8');
-          const response = await fetch(new URL('/v1/heal', endpoint), {
+          const response = await fetch(new URL(PROTOCOLS[benchmark.protocol].path, endpoint), {
             method: 'POST',
             redirect: 'error',
             headers: { 'Content-Type': 'application/json',
               ...(process.env.SOURCEMEDIC_API_KEY ? { Authorization: 'Bearer ' + process.env.SOURCEMEDIC_API_KEY } : {}) },
-            body: JSON.stringify({ code, filename: `asset-${index + 1}.js`, use_csp: false }),
-            signal: AbortSignal.timeout(120000),
+            body: requestBody(code, index, run, page),
+            signal: AbortSignal.timeout(run.settings.requestTimeoutMs),
           });
           responses.push({ filename, http: response.status, result: await response.json() });
         }
         row.verified = responses.every(({ http, result }) => http === 200 &&
-          result.schema_version === 'sourcemedic.heal.v1' && result.ok === true &&
-          result.status === 'verified' && result.complete === true &&
-          result.verification?.static_rename_checks === 'passed' && typeof result.code === 'string');
+          result.schema_version === PROTOCOLS[benchmark.protocol].schemaVersion && result.ok === true &&
+          result.source_map?.version === 3 && Array.isArray(result.source_map?.sourcesContent));
         if (row.verified) {
           await fs.cp(input, candidate, { recursive: true });
-          for (const { filename, result } of responses)
-            await fs.writeFile(path.join(candidate, filename), stripMap(result.code));
+          for (const { filename, result } of responses) {
+            const recoveredCode = (result.source_map.sourcesContent || []).filter(Boolean).join('\n\n');
+            await fs.writeFile(path.join(candidate, filename), stripMap(recoveredCode));
+          }
           row.browser = await replay(browser, fixture, candidate);
           const { original } = qualification.results.find(result => result.id === item.id);
           row.browserParity = !row.browser.errors.length &&
@@ -296,10 +345,12 @@ async function evaluate(out, reportDirectory) {
       familyMacro: Object.fromEntries(['renameCoverage', 'exactMatch', 'subtokenF1'].map(key => [key, average(key)])),
     };
     const report = { model, runtime, naming, browser: browser.version(), manifestSha256: hash(manifestBytes),
-      qualificationSha256: hash(qualificationBytes), request: { use_csp: false, timeoutMs: 120000 },
+      qualificationSha256: hash(qualificationBytes), request: requestSummary(run),
       cases: results.length, verified: results.filter(row => row.verified).length,
       browserPassed: results.filter(row => row.browserParity).length,
-      errors: results.filter(row => row.error).length };
+      errors: results.filter(row => row.error).length,
+      configuration: run.configuration, track: run.track, experiment: run.experiment,
+      sourceProjectResult: run.sourceProjectResult, label: run.label, run };
     await fs.writeFile(path.join(reportDirectory, 'summary.json'), JSON.stringify(report, null, 2) + '\n');
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   } finally {

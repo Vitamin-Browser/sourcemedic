@@ -32,13 +32,7 @@ import re
 from typing import Any
 import urllib.request
 
-from manifest_prompt import (
-    SYSTEM_COLLISION_REPAIR,
-    SYSTEM_MANIFEST,
-    build_collision_repair_prompt,
-    build_manifest_user_prompt,
-    parse_manifest_json,
-)
+from cluster_prompt import parse_cluster_json as parse_manifest_json
 
 JS_ID_PATTERN = r"^[A-Za-z_$][A-Za-z0-9_$]{0,48}$"
 CSS_ID_PATTERN = r"^[a-z][a-z0-9_-]{1,48}$"
@@ -55,12 +49,13 @@ def build_manifest_json_schema(
     pinned_virtual_path: str | None = None,
     forbidden_by_key: dict[str, list[str]] | None = None,
     emit_types: bool = False,
+    strict_schema: bool = True,
 ) -> dict[str, Any]:
     """Compile an exact per-module JSON Schema for vLLM (`xgrammar`/`llguidance`), SGLang, or llama.cpp.
 
-    Supports dynamic per-binding collision exclusion (`not: {enum: forbidden}`), polymorphic Closure
-    `prop_renames`, enum-constrained `site_resolutions` for statically ambiguous receiver sites,
-    and `css_prefixes` for dynamic class concatenations!
+    With `strict_schema=True` (default), omits JSON Schema `not` (unsupported by OpenAI strict mode
+    and xgrammar) so Z3 enforces per-binding forbidden sets cleanly; set `strict_schema=False` for
+    permissive schema validators.
     """
     pinned = pinned_v1_symbols or {}
     forb_map = forbidden_by_key or {}
@@ -74,9 +69,10 @@ def build_manifest_json_schema(
             bindings_props[k] = {"const": str(pinned[k])}
         else:
             prop_s: dict[str, Any] = {"type": "string", "pattern": JS_ID_PATTERN}
-            forb = list(dict.fromkeys(list(forb_map.get(k) or []) + list(b.get("forbidden_names") or b.get("taken_in_scope") or [])))
-            if forb:
-                prop_s["not"] = {"enum": forb[:24]}
+            if not strict_schema:
+                forb = list(dict.fromkeys(list(forb_map.get(k) or []) + list(b.get("forbidden_names") or b.get("taken_in_scope") or [])))
+                if forb:
+                    prop_s["not"] = {"enum": forb[:24]}
             bindings_props[k] = prop_s
 
     def _css_bucket_schema(raw_dict: dict[str, Any] | None, pattern: str) -> dict[str, Any]:
@@ -251,6 +247,169 @@ def build_manifest_gbnf(
     if prop_keys:
         lines.append(_obj_rule("proprenames", prop_keys, "jsid"))
     return "\n".join(lines) + "\n"
+
+
+def build_unit_restoration_schema(language: str | None = None) -> dict[str, Any]:
+    """Strict 5-key JSON Schema envelope for Layer 3 complete-unit restoration on guided backends."""
+    lang_prop: dict[str, Any] = (
+        {"const": str(language)}
+        if language
+        else {"type": "string", "enum": ["js", "jsx", "ts", "tsx"]}
+    )
+    return {
+        "type": "object",
+        "properties": {
+            "unit_kind": {"const": "function"},
+            "language": lang_prop,
+            "path": {"type": "string", "minLength": 3, "maxLength": 160},
+            "suggested_name": {"type": "string", "pattern": JS_ID_PATTERN},
+            "source": {"type": "string", "minLength": 1},
+        },
+        "required": ["unit_kind", "language", "path", "suggested_name", "source"],
+        "additionalProperties": False,
+    }
+
+
+def build_cluster_restoration_schema(
+    *,
+    unit_ids: list[str],
+    latent_type_ids: list[str] | None = None,
+    callee_symbols: list[str] | None = None,
+) -> dict[str, Any]:
+    """Strict JSON Schema for joint cluster-level translation + top-down callee hinting + domain type naming.
+
+    Compatible with OpenAI / vLLM / SGLang / llama.cpp / Ollama structured outputs (no unsupported `not`).
+    Allows a multimodal VLM conditioned on screenshot + rendered DOM + cluster context to restore every
+    unit in a cohesive cluster, name shared latent domain structs, and emit top-down `callee_hints` in
+    one guided decoding pass!
+    """
+    unit_props: dict[str, Any] = {}
+    for uid in unit_ids:
+        unit_props[str(uid)] = {
+            "type": "object",
+            "properties": {
+                "restored_name": {"type": "string", "pattern": JS_ID_PATTERN},
+                "summary": {"type": "string", "minLength": 2, "maxLength": 180},
+                "code": {"type": "string", "minLength": 1},
+            },
+            "required": ["restored_name", "summary", "code"],
+            "additionalProperties": False,
+        }
+
+    type_props = {
+        str(tid): {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "pattern": JS_ID_PATTERN},
+                "summary": {"type": "string", "minLength": 2, "maxLength": 160},
+            },
+            "required": ["name", "summary"],
+            "additionalProperties": False,
+        }
+        for tid in (latent_type_ids or [])
+    }
+
+    callee_props = {
+        str(sym): {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "pattern": JS_ID_PATTERN},
+                "role": {"type": "string", "minLength": 2, "maxLength": 120},
+            },
+            "required": ["name", "role"],
+            "additionalProperties": False,
+        }
+        for sym in (callee_symbols or [])
+    }
+
+    return {
+        "type": "object",
+        "properties": {
+            "module_path": {"type": "string", "minLength": 3, "maxLength": 160},
+            "module_summary": {"type": "string", "minLength": 4, "maxLength": 220},
+            "units": {
+                "type": "object",
+                "properties": unit_props,
+                "required": [str(u) for u in unit_ids],
+                "additionalProperties": False,
+            },
+            "type_names": {
+                "type": "object",
+                "properties": type_props,
+                "required": list(type_props.keys()),
+                "additionalProperties": False,
+            },
+            "callee_hints": {
+                "type": "object",
+                "properties": callee_props,
+                "required": list(callee_props.keys()),
+                "additionalProperties": False,
+            },
+        },
+        "required": ["module_path", "module_summary", "units", "type_names", "callee_hints"],
+        "additionalProperties": False,
+    }
+
+
+def extract_symbol_alternatives(
+    lp_items: list[dict[str, Any]] | None,
+    *,
+    max_alts: int = 4,
+) -> dict[str, list[dict[str, Any]]]:
+    """Extract zero-extra-call alternative identifier candidates from `top_logprobs` of each manifest value.
+
+    Only alternatives whose token also closes the JSON string (for example `total"` or `total",`)
+    are complete names, and only for them is the token probability the probability of the whole
+    name. A bare alternative such as `is` may be the start of `isOpen`; its continuation is
+    unknown, so it is skipped rather than proposed as a truncated name. With tokenizers that keep
+    the closing quote in a separate token this yields few or no alternatives.
+    """
+    if not lp_items:
+        return {}
+    pieces = [str(it.get("token", "")) for it in lp_items]
+    starts: list[int] = []
+    full = ""
+    for piece in pieces:
+        starts.append(len(full))
+        full += piece
+    ends = starts[1:] + [len(full)]
+    id_re = re.compile(JS_ID_PATTERN)
+    out: dict[str, list[dict[str, Any]]] = {}
+    tok = 0
+    for m in re.finditer(r'"([^"\\]{1,64})"\s*:\s*"([^"\\]{1,80})"', full):
+        key, chosen = m.group(1), m.group(2)
+        if key in ("virtualPath", "summary"):
+            continue
+        v_start, v_end = m.start(2), m.end(2)
+        while tok < len(pieces) and ends[tok] <= v_start:
+            tok += 1
+        if tok >= len(pieces):
+            break
+        # Only use top_logprobs directly when the value fits inside one token (exact full-name probability).
+        if ends[tok] < v_end:
+            continue
+        top_list = lp_items[tok].get("top_logprobs")
+        if not isinstance(top_list, list):
+            continue
+        alts: list[dict[str, Any]] = []
+        seen: set[str] = {chosen}
+        for alt in top_list:
+            closed = re.match(r'^\s*([A-Za-z_$][A-Za-z0-9_$]*)"', str(alt.get("token", "")))
+            if not closed:
+                continue
+            raw_tok = closed.group(1)
+            lp = alt.get("logprob")
+            if raw_tok in seen or lp is None or not id_re.match(raw_tok):
+                continue
+            seen.add(raw_tok)
+            prob = float(math.exp(max(-30.0, min(0.0, float(lp)))))
+            if prob >= 0.01:
+                alts.append({"name": raw_tok, "weight": round(prob, 4), "source": "top_logprobs"})
+            if len(alts) >= max_alts:
+                break
+        if alts:
+            out[key] = alts
+    return out
 
 
 def extract_symbol_logprobs(
@@ -605,9 +764,15 @@ class UnifiedManifestClient:
                     if p.is_file():
                         os.environ["TINKER_API_KEY"] = p.read_text(encoding="utf-8").strip()
                         break
+            from tinker_cookbook import image_processing_utils
             self._types = types
             self._tokenizer = get_tokenizer(self.model)
-            self._renderer = get_renderer(model_info.get_recommended_renderer_name(self.model), self._tokenizer)
+            try:
+                img_proc = image_processing_utils.get_image_processor(self.model)
+            except Exception:
+                img_proc = None
+            r_kwargs = {"image_processor": img_proc} if img_proc is not None else {}
+            self._renderer = get_renderer(model_info.get_recommended_renderer_name(self.model), self._tokenizer, **r_kwargs)
             self._stop_seqs = self._renderer.get_stop_sequences()
             self._sc = tinker.ServiceClient()
             kw = {"model_path": self.checkpoint} if self.checkpoint else {"base_model": self.model}
@@ -689,6 +854,31 @@ class UnifiedManifestClient:
             ]
         return out_msgs
 
+    def sample_json(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        json_schema: dict[str, Any] | None = None,
+        image_path: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 4096,
+        num_samples: int = 1,
+        top_logprobs: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Generate structured JSON samples (used by `StructuralRestorer` for cluster-joint restoration)."""
+        samples = self.sample_manifest(
+            messages=messages,
+            json_schema=json_schema,
+            image_path=image_path,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            num_samples=num_samples,
+            top_logprobs=top_logprobs,
+        )
+        for s in samples:
+            s["parsed"] = s.get("manifest") or {}
+        return samples
+
     def sample_manifest(
         self,
         *,
@@ -699,6 +889,7 @@ class UnifiedManifestClient:
         temperature: float = 0.0,
         max_tokens: int = 2048,
         num_samples: int = 1,
+        top_logprobs: int = 0,
     ) -> list[dict[str, Any]]:
         """Generate `num_samples` manifest predictions with optional multimodal screenshot + per-symbol logprobs."""
         eff_messages = self._attach_image_to_messages(messages, image_path)
@@ -741,13 +932,13 @@ class UnifiedManifestClient:
                 "n": num_samples,
                 "logprobs": True,
             }
+            if top_logprobs and int(top_logprobs) > 0:
+                payload["top_logprobs"] = min(20, int(top_logprobs))
             if json_schema:
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": "rename_manifest", "strict": True, "schema": json_schema},
                 }
-                # vLLM / SGLang also accept top-level guided_json
-                payload["guided_json"] = json_schema
             data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
             out = []
             for ch in data.get("choices") or []:
@@ -758,7 +949,9 @@ class UnifiedManifestClient:
                 obj, ok = parse_manifest_json(txt)
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
                 name_lps = extract_symbol_logprobs(pieces, [it.get("logprob") for it in lp_items])
+                alts = extract_symbol_alternatives(lp_items) if top_logprobs else {}
                 out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "symbol_alternatives": alts,
                             "tokens": len(pieces) or len(txt) // 4, "raw": txt})
             return out
 
@@ -771,6 +964,8 @@ class UnifiedManifestClient:
                 "max_tokens": max_tokens,
                 "logprobs": True,
             }
+            if top_logprobs and int(top_logprobs) > 0:
+                payload["top_logprobs"] = min(20, int(top_logprobs))
             if gbnf_grammar:
                 payload["grammar"] = gbnf_grammar
             elif json_schema:
@@ -787,7 +982,9 @@ class UnifiedManifestClient:
                 obj, ok = parse_manifest_json(txt)
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
                 name_lps = extract_symbol_logprobs(pieces, [it.get("logprob") for it in lp_items])
+                alts = extract_symbol_alternatives(lp_items) if top_logprobs else {}
                 out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "symbol_alternatives": alts,
                             "tokens": len(pieces) or len(txt) // 4, "raw": txt})
             return out
 
@@ -809,3 +1006,6 @@ class UnifiedManifestClient:
             return out
 
         raise ValueError(f"Unsupported backend: {self.backend}")
+
+
+UnifiedModelClient = UnifiedManifestClient

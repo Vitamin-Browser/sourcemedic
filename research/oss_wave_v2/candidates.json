@@ -1,0 +1,138 @@
+{
+ "wave": "athelas-oss-source-v2",
+ "candidates": [
+  {
+   "repo": "excalidraw/excalidraw",
+   "framework_hint": "react",
+   "aliases": [
+    "excalidraw/excalidraw-app",
+    "excalidraw/excalidraw-room",
+    "excalidraw/excalidraw.com"
+   ]
+  },
+  {
+   "repo": "binwiederhier/ntfy",
+   "framework_hint": "react",
+   "aliases": [
+    "binwiederhier/ntfy-android",
+    "binwiederhier/ntfy.sh"
+   ]
+  },
+  {
+   "repo": "navidrome/navidrome",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "NginxProxyManager/nginx-proxy-manager",
+   "framework_hint": "react",
+   "aliases": [
+    "jc21/nginx-proxy-manager"
+   ]
+  },
+  {
+   "repo": "AdguardTeam/AdGuardHome",
+   "framework_hint": "react",
+   "aliases": [
+    "AdguardTeam/AdguardHome"
+   ]
+  },
+  {
+   "repo": "photoview/photoview",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "louislam/uptime-kuma",
+   "framework_hint": "vue"
+  },
+  {
+   "repo": "louislam/dockge",
+   "framework_hint": "vue"
+  },
+  {
+   "repo": "mayswind/ezbookkeeping",
+   "framework_hint": "vue"
+  },
+  {
+   "repo": "hoppscotch/hoppscotch",
+   "framework_hint": "vue",
+   "aliases": [
+    "hoppscotch/hoppscotch-app",
+    "liyasthomas/postwoman"
+   ]
+  },
+  {
+   "repo": "mealie-recipes/mealie",
+   "framework_hint": "vue",
+   "aliases": [
+    "hay-kot/mealie"
+   ]
+  },
+  {
+   "repo": "mermaid-js/mermaid-live-editor",
+   "framework_hint": "svelte",
+   "aliases": [
+    "mermaid-js/mermaid"
+   ]
+  },
+  {
+   "repo": "seriousm4x/UpSnap",
+   "framework_hint": "svelte"
+  },
+  {
+   "repo": "sbondCo/Watcharr",
+   "framework_hint": "svelte"
+  },
+  {
+   "repo": "MetaCubeX/metacubexd",
+   "framework_hint": "solid",
+   "aliases": [
+    "MetaCubeX/Yacd-meta",
+    "haishanh/yacd"
+   ]
+  },
+  {
+   "repo": "Nerimity/nerimity-web",
+   "framework_hint": "solid"
+  },
+  {
+   "repo": "solidjs/solid-playground",
+   "framework_hint": "solid"
+  },
+  {
+   "repo": "riccardoperra/codeimage",
+   "framework_hint": "solid"
+  },
+  {
+   "repo": "gramps-project/gramps-web",
+   "framework_hint": "lit",
+   "aliases": [
+    "gramps-project/gramps-web-api"
+   ]
+  },
+  {
+   "repo": "conversejs/converse.js",
+   "framework_hint": "lit",
+   "aliases": [
+    "jcbrand/converse.js"
+   ]
+  },
+  {
+   "repo": "gchq/CyberChef",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "gchq/cyberchef"
+   ]
+  },
+  {
+   "repo": "Kareadita/Kavita",
+   "framework_hint": "angular",
+   "aliases": [
+    "Kareadita/Kavita-webui"
+   ]
+  },
+  {
+   "repo": "ghostfolio/ghostfolio",
+   "framework_hint": "angular"
+  }
+ ]
+}

@@ -10,6 +10,7 @@ def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--history-root',type=Path,required=True)
     parser.add_argument('--candidates',type=Path,default=ROOT/'oss_candidates.json');parser.add_argument('--output',type=Path,default=ROOT/'oss-candidate-audit.json')
+    parser.add_argument('--extra-source',type=Path,action='append',default=[],help='Additional history files or directories (json/jsonl/md) to scan for project identities; later waves, catalogs, prior manifests')
     args=parser.parse_args();catalog=json.loads(args.candidates.read_text());prior=args.history_root/'data_smeagol_upstream_apps/wave_100/qa/freshness.json'
     paths={args.history_root/p for p in json.loads(prior.read_text())['history_files']}
     paths.update((args.history_root/'data_smeagol_v3/v14/sources').rglob('*.json'))
@@ -18,6 +19,8 @@ def main():
         'scripts/smeagol_v12_sources.py','data_smeagol_upstream_apps/train_episodes.jsonl','data_smeagol_upstream_apps/heldout_episodes.jsonl',
         'data_external_rl/swe_js_ts_sft_train.jsonl','data_external_rl/swe_js_ts_heldout.jsonl']:
         paths.add(args.history_root/relative)
+    for extra in args.extra_source:
+        paths.update(sorted(q for q in extra.rglob('*')if q.is_file()and q.suffix in{'.json','.jsonl','.md'}and'node_modules'not in q.parts)if extra.is_dir()else[extra])
     # This project has already generated Memos training items. Acquired-only
     # Actual Budget/Jitsi trees have not supplied tasks or training rows.
     paths.add(ROOT/'data_athelas_spa_verified/manifest.json')

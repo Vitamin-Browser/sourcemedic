@@ -60,8 +60,6 @@ jobs:
       - name: Python service tests
         working-directory: service
         run: python -m pytest -q tests
-      - name: CSP harness script test
-        run: python research/tests/test_csp_harness.py
       - name: Map an asset through a mock-mode service
         run: |
           python service/serve.py --mock-mode --port 47823 &

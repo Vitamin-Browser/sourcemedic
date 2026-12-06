@@ -245,6 +245,16 @@ The next experiment sequence is:
    sealed held-out evaluation. A near-ceiling 40-function score is insufficient
    evidence to select a production SPA model.
 
+## Follow-up: staged grading and context dispositions
+
+The December 5 implementation batch re-graded the same 40 development outputs with a
+staged, natural-form grader: base passes 39/40 and V2 31/40 (five undeclared
+TypeScript types, three behavior errors), while the frozen grader's 36/36 tie is
+unchanged as a historical result. A scope-aware audit places 30% of the 5,208
+non-sealed rows as supported standalone, 35% as linkable, 24% as needing staged
+graph requests and 11% as needing a declared interface. Details and limits are in the
+[implementation plan](athelas-source-project-implementation-and-training-plan.md#10-batch-1-results-run-2026-12-05).
+
 ## What remains before public readiness
 
 The next decisive tests must cover connected modules, imports/exports, project

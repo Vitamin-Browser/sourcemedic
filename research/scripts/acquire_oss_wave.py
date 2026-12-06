@@ -9,7 +9,7 @@ import tarfile
 import urllib.request
 
 ROOT=Path(__file__).resolve().parents[1];LOCAL=ROOT.parent/'.local/oss-wave-v1'
-LIMITS={'archive_mb':250,'tree_mb':2048}
+LIMITS={'archive_mb':250,'tree_mb':2048};RECIPES={}
 def digest(path):
     h=hashlib.sha256()
     with path.open('rb')as f:
@@ -43,6 +43,15 @@ def acquire(row):
             package.extractall(stage,filter='data')
         children=list(stage.iterdir());assert len(children)==1 and children[0].is_dir()
         tree=out/'source';children[0].rename(tree);stage.rmdir();archive.unlink()
+        for sub in RECIPES.get(row['repo'],{}).get('submodules',[]):  # pinned git submodules are absent from GitHub archives; recipes name each pinned gitlink
+            place=tree/sub['path'];assert place.is_dir()and not any(place.iterdir()),'Submodule path is not an empty placeholder'
+            subarchive=out/'submodule.tar.gz';url=f'https://codeload.github.com/{sub["repo"]}/tar.gz/{sub["sha"]}'
+            with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'SourceMedic-paired-source'}),timeout=120)as response:subarchive.write_bytes(response.read(LIMITS['archive_mb']*1024*1024))
+            substage=out/'submodule-extracting'
+            if substage.exists():shutil.rmtree(substage)
+            substage.mkdir()
+            with tarfile.open(subarchive)as package:package.extractall(substage,filter='data')
+            (child,)=list(substage.iterdir());place.rmdir();child.rename(place);substage.rmdir();subarchive.unlink()
     inventory=[];licenses={}
     for p in sorted(tree.rglob('*')):
         if p.is_symlink()or not p.is_file()or any(x in {'node_modules','.git','.yarn'}for x in p.relative_to(tree).parts):continue
@@ -55,9 +64,11 @@ def acquire(row):
         'third_party_scripts_executed':False,'stage':'acquired_pending_native_build'}
     receipt.write_text(json.dumps(record,indent=2)+'\n');return record
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--only',action='append');parser.add_argument('--max-archive-mb',type=int,default=250);parser.add_argument('--max-tree-mb',type=int,default=2048)
-    args=parser.parse_args();LIMITS.update(archive_mb=args.max_archive_mb,tree_mb=args.max_tree_mb)
-    rows=json.loads((ROOT/'oss_wave_v1/manifest.json').read_text())['apps'];LOCAL.mkdir(exist_ok=True)
+    global LOCAL
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--wave',default='oss_wave_v1',help='Wave directory under research/; outputs go to .local/<wave with dashes>');parser.add_argument('--only',action='append');parser.add_argument('--max-archive-mb',type=int,default=250);parser.add_argument('--max-tree-mb',type=int,default=2048)
+    args=parser.parse_args();LIMITS.update(archive_mb=args.max_archive_mb,tree_mb=args.max_tree_mb);LOCAL=ROOT.parent/'.local'/args.wave.replace('_','-')
+    rows=json.loads((ROOT/args.wave/'manifest.json').read_text())['apps'];LOCAL.mkdir(exist_ok=True)
+    if(ROOT/args.wave/'recipes.json').exists():RECIPES.update(json.loads((ROOT/args.wave/'recipes.json').read_text()))
     if args.only:rows=[row for row in rows if row['repo']in args.only]
     report={'apps':[],'failures':[]}
     with ThreadPoolExecutor(max_workers=3)as pool:

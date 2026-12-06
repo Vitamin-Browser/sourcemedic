@@ -1,0 +1,771 @@
+// What the structural restorer keeps from a model's rewrite of one unit, and what it tells the model.
+//
+// Tiers, best first:
+//   proven      the rewrite is alpha-equivalent to the original, exactly or after both sides are
+//               put in canonical form (`js_canonicalizer.mjs`); it is kept as written.
+//   tested      not provably equivalent, but the sandboxed differential (`unit_differential.mjs`)
+//               found no difference in results, calls into other code or argument mutation.
+//   names_only  the original structure, with the model's names for its local bindings (paired by
+//               token alignment, so they survive any restructuring).
+//   original    nothing usable.
+// In every tier the unit's program-level declarations yield `own_renames` and the names the model
+// gave to other units' bindings yield `callee_proposals`; program-level and free names in the
+// returned code are always the original ones, so units splice together consistently, and
+// `applyProgramRenames` renames program bindings once over the whole file.
+import { parse as babelParse } from '@babel/parser';
+import traverseModule from '@babel/traverse';
+import generateModule from '@babel/generator';
+import { checkJsFormalEquivalence } from './formal_equivalence_checker.mjs';
+import { canonicalizeJs } from './js_canonicalizer.mjs';
+import { lexJs, alignTokens } from './source_map_tools.mjs';
+import { verifyUnitDifferential } from './unit_differential.mjs';
+import { protectedRenameBindings } from './rename_hazards.mjs';
+import * as t from '@babel/types';
+
+const traverse = traverseModule.default || traverseModule;
+const generate = generateModule.default || generateModule;
+
+const PARSE_OPTIONS = {
+  sourceType: 'unambiguous', allowReturnOutsideFunction: true, errorRecovery: false,
+  plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'classPrivateMethods', 'topLevelAwait',
+    'decorators-legacy'],
+};
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const RESERVED = new Set(('break case catch class const continue debugger default delete do else enum export extends false ' +
+  'finally for function if import in instanceof new null return super switch this throw true try typeof var void while ' +
+  'with yield let static implements interface package private protected public await arguments eval undefined NaN ' +
+  'Infinity').split(' '));
+
+function parse(code) {
+  try { return babelParse(code, PARSE_OPTIONS); } catch { return null; }
+}
+function parseError(code) {
+  try { babelParse(code, PARSE_OPTIONS); return null; } catch (error) { return String(error.message || error).slice(0, 160); }
+}
+const print = (ast) => generate(ast, { retainLines: false, compact: false, jsescOption: { minimal: true } }).code;
+
+/** True when `name` can replace a binding: a plain identifier that is not reserved. */
+export function isUsableName(name) {
+  return typeof name === 'string' && IDENTIFIER.test(name) && !RESERVED.has(name);
+}
+
+/** Identifier paths that bind or reference a program-level or free name, in traversal order. */
+function globalIdentifiers(ast) {
+  const out = [];
+  traverse(ast, {
+    'Identifier|JSXIdentifier'(path) {
+      if (!(path.isReferencedIdentifier() || path.isBindingIdentifier())) return;
+      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+      const binding = path.scope.getBinding(path.node.name);
+      if (binding && !binding.scope.path.isProgram()) return;
+      out.push({ path, name: path.node.name, kind: binding ? 'program' : 'free' });
+    },
+  });
+  return out;
+}
+
+const firstUnsat = (r) => (r.unsat_clauses || [])[0]?.kind || r.error || 'not_equivalent';
+
+/**
+ * Rename-only equivalence of two parseable texts, with free names allowed to differ through a
+ * consistent bijection. Returns the name correspondence for program-level and free names.
+ */
+function renameEquivalence(origCode, candCode) {
+  const orig = parse(origCode);
+  const cand = parse(candCode);
+  if (!orig || !cand) return { ok: false, error: 'syntax_error' };
+  const o = globalIdentifiers(orig);
+  const c = globalIdentifiers(cand);
+  const origToCand = new Map();
+  const candToOrig = new Map();
+  let consistent = o.length === c.length;
+  for (let i = 0; consistent && i < o.length; i++) {
+    if (o[i].kind !== c[i].kind) { consistent = false; break; }
+    const known = origToCand.get(o[i].name);
+    const back = candToOrig.get(c[i].name);
+    if ((known !== undefined && known !== c[i].name) || (back !== undefined && back !== o[i].name)) { consistent = false; break; }
+    origToCand.set(o[i].name, c[i].name);
+    candToOrig.set(c[i].name, o[i].name);
+  }
+  const freeBijection = {};
+  if (consistent) for (const item of o) if (item.kind === 'free') freeBijection[item.name] = origToCand.get(item.name);
+  const check = checkJsFormalEquivalence(origCode, candCode, consistent ? { allowedGlobalBijection: freeBijection } : {});
+  if (!consistent || !check.formally_equivalent) return { ok: false, error: firstUnsat(check), check };
+  const kinds = new Map(o.map((item) => [item.name, item.kind]));
+  return { ok: true, origToCand, candToOrig, kinds };
+}
+
+/** Put the candidate's program-level and free names back to the originals they stand for. */
+function rebindGlobals(candCode, candToOrig) {
+  const ast = parse(candCode);
+  if (!ast) return null;
+  for (const item of globalIdentifiers(ast)) {
+    const orig = candToOrig.get(item.name);
+    if (orig !== undefined) item.path.node.name = orig;
+  }
+  // `{fetchUser}` restored to `{a: fetchUser}`-style pairs must keep their key.
+  traverse(ast, {
+    ObjectProperty(path) {
+      const n = path.node;
+      if (n.shorthand && n.key.type === 'Identifier' && n.value.type === 'Identifier' && n.key.name !== n.value.name) n.shorthand = false;
+    },
+  });
+  return print(ast);
+}
+
+function splitRenames(origToCand, kinds) {
+  const own = {};
+  const callee = {};
+  for (const [from, to] of origToCand) {
+    if (from === to) continue;
+    if (kinds.get(from) === 'program') own[from] = to;
+    else if (kinds.get(from) === 'free') callee[from] = to;
+  }
+  return { own, callee };
+}
+
+/**
+ * Pair the original's identifiers with the candidate's by token alignment and vote a name per
+ * original binding. Works when the structure changed. Returns renames for local bindings
+ * (applied to the original structure), `own` and `callee` proposals, and per-name rejections.
+ */
+function salvageNames(origCode, candCode) {
+  const orig = parse(origCode);
+  const ot = lexJs(origCode);
+  const ct = lexJs(candCode);
+  if (!orig || !ot || !ct) return null;
+  const at = new Map();
+  traverse(orig, {
+    'Identifier|JSXIdentifier'(path) {
+      if (!(path.isReferencedIdentifier() || path.isBindingIdentifier())) return;
+      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+      const binding = path.scope.getBinding(path.node.name);
+      const kind = !binding ? 'free' : binding.scope.path.isProgram() ? 'program' : 'local';
+      at.set(path.node.start, { key: binding || `free:${path.node.name}`, name: path.node.name, kind, binding });
+    },
+  });
+  const votes = new Map();
+  for (const [ci, oi] of alignTokens(ct, ot)) {
+    const o = ot[oi];
+    const c = ct[ci];
+    if (o.kind !== 'id' || c.kind !== 'id') continue;
+    const info = at.get(o.start);
+    if (!info) continue;
+    if (!votes.has(info.key)) votes.set(info.key, { info, counts: new Map(), total: 0 });
+    const v = votes.get(info.key);
+    v.counts.set(c.value, (v.counts.get(c.value) || 0) + 1);
+    v.total++;
+  }
+  const local = [];
+  const own = {};
+  const callee = {};
+  const rejected = {};
+  for (const { info, counts, total } of votes.values()) {
+    const [best, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
+    if (best === info.name) continue;
+    if (n / total < 0.6) { rejected[info.name] = { reason: 'ambiguous', candidates: [...counts.keys()].slice(0, 4) }; continue; }
+    if (!isUsableName(best)) { rejected[info.name] = { reason: 'unusable_name', proposed: best }; continue; }
+    if (info.kind === 'local') local.push({ binding: info.binding, from: info.name, to: best, support: n });
+    else if (info.kind === 'program') own[info.name] = best;
+    else callee[info.name] = best;
+  }
+  return { ast: orig, local, own, callee, rejected };
+}
+
+/** Apply local renames to the original structure, refusing any that would capture or collide. */
+function applyLocalRenames(origCode, salvage) {
+  const ast = salvage.ast;
+  const free = new Set();
+  traverse(ast, {
+    'Identifier|JSXIdentifier'(path) {
+      if (path.isReferencedIdentifier() && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
+    },
+  });
+  const applied = {};
+  const rejected = { ...salvage.rejected };
+  for (const { binding, from, to } of salvage.local.sort((a, b) => b.support - a.support)) {
+    const refs = [...binding.referencePaths, ...binding.constantViolations];
+    let reason = null;
+    if (free.has(to)) reason = 'shadows_global';
+    else if (binding.scope.hasBinding(to)) reason = 'name_in_use';
+    else if (refs.some((ref) => ref.scope.hasBinding(to))) reason = 'captured_by_inner_binding';
+    if (reason) { rejected[from] = { reason, proposed: to }; continue; }
+    binding.scope.rename(from, to);
+    applied[from] = to;
+  }
+  const code = Object.keys(applied).length ? print(ast) : origCode;
+  const check = checkJsFormalEquivalence(origCode, code);
+  if (!check.formally_equivalent) return { code: origCode, applied: {}, rejected: { ...rejected, '*': { reason: firstUnsat(check) } } };
+  return { code, applied, rejected };
+}
+
+function programFunctions(origCode) {
+  const ast = parse(origCode);
+  const names = [];
+  if (!ast) return names;
+  for (const stmt of ast.program.body) {
+    const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt;
+    if (!decl) continue;
+    if (decl.type === 'FunctionDeclaration' && decl.id) names.push(decl.id.name);
+    if (decl.type === 'VariableDeclaration') {
+      for (const d of decl.declarations) {
+        if (d.id.type === 'Identifier' && d.init && /Function|ArrowFunction/.test(d.init.type)) names.push(d.id.name);
+      }
+    }
+  }
+  return names;
+}
+
+function freeNames(origCode) {
+  const ast = parse(origCode);
+  const out = new Set();
+  if (!ast) return [];
+  for (const item of globalIdentifiers(ast)) if (item.kind === 'free') out.add(item.name);
+  return [...out];
+}
+
+function hasExecutionHazard(origCode) {
+  const ast = parse(origCode);
+  if (!ast) return true;
+  if (protectedRenameBindings(ast).sourceSensitive) return true;
+  let hazard = false;
+  traverse(ast, {
+    CallExpression(path) { if (path.node.callee.type === 'Identifier' && path.node.callee.name === 'eval') hazard = true; },
+    WithStatement() { hazard = true; },
+  });
+  return hazard;
+}
+
+const show = (v) => {
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  return s && s.length > 120 ? s.slice(0, 117) + '...' : s;
+};
+
+const BLOCK_FIELDS = {
+  IfStatement: ['consequent', 'alternate'],
+  ForStatement: ['body'], ForInStatement: ['body'], ForOfStatement: ['body'], WhileStatement: ['body'], DoWhileStatement: ['body'],
+  BlockStatement: null, TryStatement: ['block', 'finalizer'], LabeledStatement: ['body'],
+};
+
+function statementKey(node) {
+  const text = generate(node, { compact: true }).code;
+  const canon = canonicalizeJs(text);
+  return canon.ok ? canon.code : text;
+}
+
+/** Longest common subsequence of two key lists, as index pairs. */
+function lcsPairs(a, b) {
+  const n = a.length;
+  const m = b.length;
+  if (n * m > 250000) return [];
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const out = [];
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] === b[j]) { out.push([i, j]); i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  return out;
+}
+
+const bodyOf = (node) => (t.isBlockStatement(node) ? node.body : null);
+
+/**
+ * Merge statement lists: statements equivalent on both sides come from the model (`c`), the rest
+ * from the original structure (`n`). A single differing compound statement of the same kind on
+ * both sides is merged recursively (its header must match; the final check enforces it).
+ */
+function mergeStatements(n, c, counts, recurse) {
+  const kn = n.map(statementKey);
+  const kc = c.map(statementKey);
+  const out = [];
+  let pn = 0;
+  let pc = 0;
+  for (const [i, j] of [...lcsPairs(kn, kc), [n.length, c.length]]) {
+    const gapN = n.slice(pn, i);
+    const gapC = c.slice(pc, j);
+    if (recurse && gapN.length === 1 && gapC.length === 1 && gapN[0].type === gapC[0].type && gapN[0].type in BLOCK_FIELDS) {
+      out.push(mergeCompound(gapN[0], gapC[0], counts));
+    } else {
+      out.push(...gapN);
+      counts.reverted += gapN.length;
+    }
+    if (i < n.length) { out.push(c[j]); counts.kept++; }
+    pn = i + 1;
+    pc = j + 1;
+  }
+  return out;
+}
+
+function mergeCompound(nNode, cNode, counts) {
+  const node = t.cloneNode(cNode, true);
+  if (t.isBlockStatement(node)) { node.body = mergeStatements(nNode.body, cNode.body, counts, true); return node; }
+  for (const field of BLOCK_FIELDS[node.type]) {
+    const nb = bodyOf(nNode[field]);
+    const cb = bodyOf(cNode[field]);
+    if (nb && cb) node[field] = t.blockStatement(mergeStatements(nb, cb, counts, true));
+    else if (nNode[field] || cNode[field]) node[field] = nNode[field] ? t.cloneNode(nNode[field], true) : null;
+  }
+  return node;
+}
+
+function mainBody(ast) {
+  const body = ast.program.body;
+  if (body.length === 1) {
+    const only = body[0].type === 'ExportNamedDeclaration' || body[0].type === 'ExportDefaultDeclaration' ? body[0].declaration : body[0];
+    if (t.isFunctionDeclaration(only) || t.isClassDeclaration(only)) return t.isFunctionDeclaration(only) ? only.body : null;
+    if (t.isVariableDeclaration(only) && only.declarations.length === 1 && t.isFunction(only.declarations[0].init)
+        && t.isBlockStatement(only.declarations[0].init.body)) return only.declarations[0].init.body;
+  }
+  return ast.program;
+}
+
+/**
+ * Keep the model's statements wherever they are provably equivalent and the original's elsewhere.
+ * `namedCode` is the original structure with the model's local names; `rebound` the model's code
+ * with the original outer names. Returns null unless the merge keeps something and is proven.
+ */
+function mergeRewrite(origCode, namedCode, rebound) {
+  const nAst = parse(namedCode);
+  const cAst = parse(rebound);
+  if (!nAst || !cAst) return null;
+  const nb = mainBody(nAst);
+  const cb = mainBody(cAst);
+  if (!nb || !cb) return null;
+  const co = canonicalizeJs(origCode);
+  for (const recurse of [true, false]) {
+    const counts = { kept: 0, reverted: 0 };
+    const merged = parse(namedCode);
+    const target = mainBody(merged);
+    target.body = mergeStatements(nb.body, cb.body, counts, recurse);
+    if (!counts.kept) return null;
+    const code = print(merged);
+    const cm = canonicalizeJs(code);
+    if (co.ok && cm.ok && checkJsFormalEquivalence(co.code, cm.code).formally_equivalent) {
+      return { code, kept: counts.kept, reverted: counts.reverted };
+    }
+  }
+  return null;
+}
+
+/** One instruction per problem, in terms the model can act on. */
+export function describeIssues(clauses = [], { lines = true } = {}) {
+  // Once the structure differs, references no longer line up: binding complaints would be noise.
+  if (clauses.some((u) => u.kind === 'ast_structure_mismatch')) {
+    clauses = clauses.filter((u) => !['alpha_binder_capture', 'free_global_captured', 'bound_escaped_to_free',
+      'unauthorized_prop_mutation', 'prop_split_brain', 'string_literal_mismatch'].includes(u.kind));
+  }
+  const at = (label, line) => (lines && line ? ` (${label} line ${line})` : '');
+  const ctx = (piece, context) => (context && context !== piece && context.includes(piece) ? `\`${piece}\` in \`${context}\`` : `\`${piece}\``);
+  const out = [];
+  for (const u of clauses) {
+    switch (u.kind) {
+      case 'ast_structure_mismatch': {
+        const quoted = [];
+        for (const d of u.divergences || []) {
+          // A second difference inside a statement already quoted adds nothing.
+          if (d.change !== 'more' && quoted.some((q) => q.orig_context && q.orig_context === d.orig_context && q.orig.includes(d.orig))) continue;
+          quoted.push(d);
+          if (d.change === 'more') { out.push({ kind: 'structure', message: `${d.count} more places differ.` }); continue; }
+          out.push({
+            kind: 'structure', orig_line: d.orig_line, yours_line: d.ren_line, original: d.orig, yours: d.ren,
+            message: d.change === 'added'
+              ? `You added ${ctx(d.ren, d.ren_context)}${at('your', d.ren_line)}; the original has nothing there.`
+              : d.change === 'removed'
+                ? `You removed ${ctx(d.orig, d.orig_context)}${at('original', d.orig_line)}.`
+                : `The original has ${ctx(d.orig, d.orig_context)}${at('', d.orig_line)}; yours has ${ctx(d.ren, d.ren_context)}${at('your', d.ren_line)}.`,
+          });
+        }
+        if (!(u.divergences || []).length) out.push({ kind: 'structure', message: 'The structure differs from the original.' });
+        break;
+      }
+      case 'string_literal_mismatch':
+        out.push({ kind: 'literal', orig_line: u.line, message: `String ${show(u.orig_value)} became ${show(u.ren_value)} (original line ${u.line}). Strings are data: keep them exactly.` });
+        break;
+      case 'unauthorized_prop_mutation':
+        out.push({ kind: 'property', orig_line: u.line, message: `Property \`${u.orig_prop}\` was renamed to \`${u.ren_prop}\`. Property names are shared with code and data outside this unit: keep \`${u.orig_prop}\`.` });
+        break;
+      case 'alpha_binder_capture':
+        out.push({ kind: 'binding', orig_line: u.line, yours_line: u.ren_line, original: u.orig_snippet, yours: u.ren_snippet,
+          message: `\`${u.ren_name}\` (your line ${u.ren_line || '?'}) refers to a different variable than \`${u.orig_name}\` did (original line ${u.line}). Give each variable its own name and keep every reference pointing at the same variable.` });
+        break;
+      case 'free_global_captured':
+        out.push({ kind: 'binding', orig_line: u.line, message: `\`${u.orig_name}\` is defined outside this unit, but in yours \`${u.ren_name}\` is a local that hides it (original line ${u.line}). Rename the local.` });
+        break;
+      case 'bound_escaped_to_free':
+        out.push({ kind: 'binding', orig_line: u.line, message: `\`${u.ren_name}\` should be the local \`${u.orig_name}\` (original line ${u.line}) but is not declared in yours: a typo or a missing declaration.` });
+        break;
+      case 'unsafe_reflection_rename':
+        out.push({ kind: 'hazard', message: `\`${u.orig_name}\` is read by name at runtime (\`.name\` or \`toString\`): keep the name \`${u.orig_name}\`.` });
+        break;
+      case 'unsafe_eval_or_with_rename':
+        out.push({ kind: 'hazard', message: `\`${u.orig_name}\` is visible to \`eval\` or \`with\`: keep the name \`${u.orig_name}\`.` });
+        break;
+      case 'sloppy_block_function_rename':
+        out.push({ kind: 'hazard', message: `\`${u.orig_name}\` is a function declared in a block in sloppy mode, so it is also visible outside the block: keep the name.` });
+        break;
+      case 'global_object_binding_rename':
+        out.push({ kind: 'hazard', message: `\`${u.orig_name}\` is a global of a classic script, reachable as \`window.${u.orig_name}\` from other scripts.` });
+        break;
+      case 'observed_source_text_changed':
+        out.push({ kind: 'hazard', message: 'This code reads its own source text (`Function.prototype.toString`): return it unchanged.' });
+        break;
+      case 'export_surface_changed':
+        out.push({ kind: 'interface', message: `Exported names changed from ${show(u.orig_exports)} to ${show(u.ren_exports)}: keep exported names.` });
+        break;
+      case 'import_target_changed':
+        out.push({ kind: 'interface', message: 'Imports changed: keep every import source and imported name.' });
+        break;
+      default:
+        out.push({ kind: u.kind, message: `${u.kind}${u.line ? ` (original line ${u.line})` : ''}.` });
+    }
+  }
+  return out;
+}
+
+function describeCounterexample(diff) {
+  const f = (diff.functions || []).find((x) => !x.ok);
+  if (diff.reason === 'load_differs') return `Loading the unit behaves differently: original ${show(diff.detail?.original)}, yours ${show(diff.detail?.yours)}.`;
+  if (!f) return diff.reason ? `Runtime comparison: ${diff.reason}.` : null;
+  if (f.reason === 'not_exercised') return `\`${f.name}\` could not be exercised in the sandbox, so the change could not be tested.`;
+  if (!f.counterexample) return `\`${f.name}\`: ${f.reason}.`;
+  const { args, original, yours } = f.counterexample;
+  const outcome = (r) => (r.out?.threw ? `threw ${r.out.threw}` : `returned ${show(r.out?.returned)}`);
+  const parts = [`Calling \`${f.name}(${args.map(show).join(', ')})\`: the original ${outcome(original)}, yours ${outcome(yours)}.`];
+  if (JSON.stringify(original.calls) !== JSON.stringify(yours.calls)) parts.push(`Calls made: original ${show(original.calls)}, yours ${show(yours.calls)}.`);
+  if (JSON.stringify(original.args_after) !== JSON.stringify(yours.args_after)) parts.push(`Arguments afterwards: original ${show(original.args_after)}, yours ${show(yours.args_after)}.`);
+  return parts.join(' ');
+}
+
+/**
+ * Decide what to keep from `candCode` for the unit `origCode` and explain it.
+ * `{tier, proof, code, own_renames, callee_proposals, local_renames, rejected_names, issues, counterexample}`.
+ * `code` has the original program-level and free names.
+ */
+export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
+  const result = { tier: 'original', proof: null, code: origCode, own_renames: {}, callee_proposals: {}, local_renames: {}, rejected_names: {}, issues: [] };
+  if (!parse(origCode)) return { ...result, issues: [{ kind: 'internal', message: 'original unit does not parse on its own' }] };
+  const syntax = parseError(candCode);
+  if (syntax) {
+    result.issues.push({ kind: 'syntax', message: `Your code does not parse: ${syntax}` });
+    return result;
+  }
+
+  // Proven: exactly, then modulo canonical form.
+  const exact = renameEquivalence(origCode, candCode);
+  let proven = exact.ok ? { ...exact, proof: 'exact' } : null;
+  let canonCheck = null;
+  if (!proven) {
+    const co = canonicalizeJs(origCode);
+    const cc = canonicalizeJs(candCode);
+    if (co.ok && cc.ok) {
+      const canon = renameEquivalence(co.code, cc.code);
+      if (canon.ok) proven = { ...canon, proof: 'canonical' };
+      else canonCheck = canon.check;
+    }
+  }
+  if (proven) {
+    const rebound = rebindGlobals(candCode, proven.candToOrig);
+    const co = canonicalizeJs(origCode);
+    const cr = rebound && canonicalizeJs(rebound);
+    const recheck = cr?.ok && checkJsFormalEquivalence(co.code, cr.code);
+    if (recheck?.formally_equivalent) {
+      const { own, callee } = splitRenames(proven.origToCand, proven.kinds);
+      return { ...result, tier: 'proven', proof: proven.proof, code: rebound, verified_code: rebound, own_renames: own, callee_proposals: callee };
+    }
+    result.issues.push({ kind: 'binding', message: 'A local in your code has the same name as something defined outside this unit; rename the local.' });
+  } else {
+    // Report against the canonical comparison when it ran: that is the bar the rewrite must meet.
+    result.issues.push(...describeIssues((canonCheck || exact.check)?.unsat_clauses || [], { lines: !canonCheck }));
+  }
+
+  // Names from the rewrite, whatever its structure.
+  const salvage = salvageNames(origCode, candCode);
+  const named = salvage ? applyLocalRenames(origCode, salvage) : { code: origCode, applied: {}, rejected: {} };
+  Object.assign(result, {
+    tier: salvage && (Object.keys(named.applied).length || Object.keys(salvage.own).length) ? 'names_only' : 'original',
+    code: named.code, own_renames: salvage?.own || {}, callee_proposals: salvage?.callee || {},
+    local_renames: named.applied, rejected_names: named.rejected,
+  });
+
+  // Partly proven: the model's statements wherever equivalent, the original's where not.
+  const candToOrig = new Map(Object.entries({ ...(salvage?.own || {}), ...(salvage?.callee || {}) }).map(([o, c]) => [c, o]));
+  const reboundForMerge = salvage ? rebindGlobals(candCode, candToOrig) : null;
+  const merged = reboundForMerge && mergeRewrite(origCode, named.code, reboundForMerge);
+  if (merged) {
+    Object.assign(result, { tier: 'proven', proof: 'partial', code: merged.code,
+      kept_statements: merged.kept, reverted_statements: merged.reverted });
+  }
+
+  // Tested: run the whole rewrite (with the original's outer names) against the original.
+  if (allowTested && salvage && !hasExecutionHazard(origCode) && !(merged && !merged.reverted)) {
+    const known = new Set(freeNames(origCode));
+    const candAst = parse(candCode);
+    const unknown = candAst ? [...new Set(globalIdentifiers(candAst).filter((g) => g.kind === 'free' && !candToOrig.has(g.name) && !known.has(g.name)).map((g) => g.name))] : [];
+    const functions = programFunctions(origCode);
+    if (unknown.length) {
+      result.issues.push({ kind: 'binding', message: `Your code uses ${unknown.slice(0, 5).map((n) => `\`${n}\``).join(', ')}, which the original does not define or use.` });
+    } else if (functions.length) {
+      const rebound = rebindGlobals(candCode, candToOrig);
+      if (rebound) {
+        const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
+        if (diff.ok) return { ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) };
+        const message = describeCounterexample(diff);
+        if (message) result.counterexample = { message, detail: diff.functions?.find((f) => !f.ok)?.counterexample || diff.detail || null };
+      }
+    }
+  }
+  result.verified_code = result.code;
+  return result;
+}
+
+/** Feedback for one unit in the repair prompt. */
+export function unitFeedback(unitId, assessment) {
+  const lines = [];
+  for (const issue of assessment.issues.slice(0, 8)) lines.push(`- ${issue.message}`);
+  if (assessment.counterexample) lines.push(`- ${assessment.counterexample.message}`);
+  const rejected = Object.entries(assessment.rejected_names || {}).filter(([k]) => k !== '*');
+  if (rejected.length) {
+    const why = ([from, r]) => (r.reason === 'ambiguous'
+      ? `could not tell which of ${(r.candidates || []).map((c) => `\`${c}\``).join(' or ')} stands for \`${from}\``
+      : `\`${r.proposed}\` for \`${from}\` (${r.reason.replace(/_/g, ' ')})`);
+    lines.push(`- Names not used: ${rejected.slice(0, 8).map(why).join('; ')}.`);
+  }
+  const kept = { ...assessment.local_renames, ...assessment.own_renames };
+  if (Object.keys(kept).length && assessment.tier === 'names_only') {
+    lines.push(`- Kept your names (${Object.entries(kept).slice(0, 8).map(([a, b]) => `\`${a}\`→\`${b}\``).join(', ')}) on the original structure.`);
+  }
+  if (assessment.proof === 'partial') lines.unshift(`- Kept ${assessment.kept_statements} of your statements; ${assessment.reverted_statements} reverted to the original because of the differences below.`);
+  const label = assessment.proof === 'partial' ? 'partly kept' : assessment.tier.replace('_', ' ');
+  return `### ${unitId} (${label})\n${lines.join('\n')}`;
+}
+
+function exportedLocals(ast) {
+  const names = new Set();
+  traverse(ast, {
+    ExportNamedDeclaration(path) {
+      for (const name of Object.keys(path.getOuterBindingIdentifiers())) names.add(name);
+      for (const spec of path.node.specifiers || []) if (spec.local?.name) names.add(spec.local.name);
+    },
+    ExportDefaultDeclaration(path) {
+      const decl = path.node.declaration;
+      const id = decl?.id?.name || (decl?.type === 'Identifier' && decl.name);
+      if (id) names.add(id);
+    },
+  });
+  return names;
+}
+
+/**
+ * Rename bindings anywhere in a file. Each proposal names an identifier as it is seen from an
+ * anchor (an offset where a unit starts, or the program scope when there is none); it is resolved
+ * to the binding visible there, so the same short name in different modules or closures is told
+ * apart. Proposals for one binding are pooled: the best-verified name wins, then the most votes.
+ * Edits are textual (identifier spans only), so layout is kept and offsets map exactly; renames
+ * that would capture or be captured move the inner local to a fresh name, names already taken
+ * get a numeric suffix, and name- or source-observed bindings stay.
+ *
+ * proposals: [{ key, from, to, anchor?: number, rank?: number }]
+ */
+export function applyScopedRenames(code, proposals = []) {
+  const ast = parse(code);
+  const empty = { code, applied: {}, skipped: {}, adjusted: {}, locals_moved: 0, map: (o) => o };
+  if (!ast) return { ok: false, error: 'unparseable', ...empty };
+  let program;
+  const scopes = [];
+  const free = new Set();
+  const everyName = new Set();
+  const shorthandAt = new Set();
+  const exportShortAt = new Set();
+  traverse(ast, {
+    Program(path) { program = path; },
+    Scopable(path) { if (!path.isProgram()) scopes.push(path.scope); },
+    ObjectProperty(path) {
+      const n = path.node;
+      if (!n.shorthand) return;
+      const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
+      if (id.type === 'Identifier') shorthandAt.add(id.start);
+    },
+    ExportSpecifier(path) { if (path.node.local.start === path.node.exported.start) exportShortAt.add(path.node.local.start); },
+    'Identifier|JSXIdentifier'(path) {
+      everyName.add(path.node.name);
+      if (path.isReferencedIdentifier() && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
+    },
+  });
+  // The scope enclosing an offset: the innermost scope whose block strictly contains it.
+  scopes.sort((a, b) => a.block.start - b.block.start || b.block.end - a.block.end);
+  const scopeAt = (offset) => {
+    if (offset == null) return program.scope;
+    let best = program.scope;
+    for (const sc of scopes) {
+      if (sc.block.start >= offset) break;
+      if (offset < sc.block.end && (best === program.scope || sc.block.start >= best.block.start)) best = sc;
+    }
+    return best;
+  };
+  const observed = protectedRenameBindings(ast);
+  const fresh = (base) => {
+    let i = 2;
+    while (everyName.has(`${base}${i}`) || RESERVED.has(`${base}${i}`)) i++;
+    everyName.add(`${base}${i}`);
+    return `${base}${i}`;
+  };
+
+  // Resolve and pool.
+  const skipped = {};
+  const pools = new Map(); // binding -> {keys, votes: Map(name -> {rank, count})}
+  for (const p of proposals) {
+    if (!p || p.from === p.to) continue;
+    const scope = scopeAt(p.anchor);
+    const binding = p.anchor == null ? scope.getOwnBinding(p.from) : scope.getBinding(p.from);
+    if (!binding) { skipped[p.key] = p.anchor == null ? 'not_a_program_binding' : 'not_a_binding'; continue; }
+    if (!isUsableName(p.to)) { skipped[p.key] = 'unusable_name'; continue; }
+    if (observed.has(binding)) { skipped[p.key] = observed.sourceSensitive ? 'source_text_observed' : 'name_observed'; continue; }
+    let pool = pools.get(binding);
+    if (!pool) pools.set(binding, (pool = { keys: [], votes: new Map() }));
+    pool.keys.push(p);
+    const v = pool.votes.get(p.to) || { rank: -1, count: 0 };
+    v.rank = Math.max(v.rank, p.rank ?? 0);
+    v.count++;
+    pool.votes.set(p.to, v);
+  }
+
+  // Plan: one name per binding, unique within its scope, not shadowing anything it can see.
+  const plan = new Map(); // binding -> name
+  const nameOf = (b) => plan.get(b) ?? b.identifier.name;
+  const byScopeName = new Map(); // scope -> Map(finalName -> binding)
+  const namesIn = (sc) => {
+    let m = byScopeName.get(sc);
+    if (!m) { m = new Map(); for (const b of Object.values(sc.bindings)) m.set(nameOf(b), b); byScopeName.set(sc, m); }
+    return m;
+  };
+  const setName = (b, name) => {
+    const m = namesIn(b.scope);
+    if (m.get(nameOf(b)) === b) m.delete(nameOf(b));
+    plan.set(b, name);
+    m.set(name, b);
+  };
+  const leaving = new Set(pools.keys());
+  const taken = (b, name) => {
+    if (free.has(name) || RESERVED.has(name)) return true;
+    const own = namesIn(b.scope).get(name);
+    if (own && own !== b && !leaving.has(own)) return true;
+    // Anything of that name visible from here (outer bindings, globals) that is not itself moving.
+    const outer = b.scope.parent?.getBinding(name);
+    return Boolean(outer && !(leaving.has(outer) && plan.has(outer) && plan.get(outer) !== name));
+  };
+  const adjusted = {};
+  const wantedOf = new Map();
+  for (const [binding, pool] of pools) {
+    const [wanted] = [...pool.votes].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+    wantedOf.set(binding, wanted);
+    setName(binding, taken(binding, wanted) ? fresh(wanted) : wanted);
+  }
+  // A leaving binding gave up its name but may keep it after all: names stay unique per scope.
+  for (const binding of [...plan.keys()]) {
+    const clash = Object.values(binding.scope.bindings).some((o) => o !== binding && nameOf(o) === nameOf(binding));
+    if (clash) setName(binding, fresh(wantedOf.get(binding)));
+  }
+  // Capture: a reference that would now resolve to a different binding of the same final name.
+  let localsMoved = 0;
+  const refsOf = (b) => [...b.referencePaths, ...b.constantViolations];
+  for (let pass = 0; pass < 4; pass++) {
+    let moved = false;
+    for (const binding of [...plan.keys()]) {
+      for (const ref of refsOf(binding)) {
+        for (let sc = ref.scope; sc && sc !== binding.scope; sc = sc.parent) {
+          const other = namesIn(sc).get(nameOf(binding));
+          if (!other || other === binding) continue;
+          if (observed.has(other)) setName(binding, fresh(wantedOf.get(binding) || nameOf(binding)));
+          else { setName(other, fresh(nameOf(other))); localsMoved++; }
+          moved = true;
+          break;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+
+  // Edits at identifier spans.
+  const edits = [];
+  const exportsToAdd = [];
+  const seen = new Set();
+  const editId = (node, from, to) => {
+    if (!node || node.start == null || seen.has(node.start)) return;
+    seen.add(node.start);
+    edits.push({ start: node.start, end: node.end, text: to });
+  };
+  for (const [binding, to] of plan) {
+    const from = binding.identifier.name;
+    if (to === from) continue;
+    const decl = binding.path;
+    const exportDecl = decl.parentPath?.isExportNamedDeclaration() ? decl.parentPath
+      : decl.isVariableDeclarator() && decl.parentPath?.parentPath?.isExportNamedDeclaration() ? decl.parentPath.parentPath : null;
+    if (exportDecl) {
+      // `export function a` keeps its exported name: the declaration loses `export`, a specifier follows.
+      if (!seen.has(`x${exportDecl.node.start}`)) {
+        seen.add(`x${exportDecl.node.start}`);
+        edits.push({ start: exportDecl.node.start, end: exportDecl.node.declaration.start, text: '' });
+      }
+      exportsToAdd.push(`${to} as ${from}`);
+    }
+    const ids = [binding.identifier];
+    for (const ref of refsOf(binding)) {
+      if (ref.isIdentifier() || ref.isJSXIdentifier()) ids.push(ref.node);
+      else {
+        const found = ref.getBindingIdentifiers(true)[from];
+        for (const id of [].concat(found || [])) ids.push(id);
+      }
+    }
+    for (const node of ids) {
+      // Shorthands keep their key: `{a}` -> `{a: total}`, `{a = 1}` -> `{a: total = 1}`, `export {a}` -> `export {total as a}`.
+      if (shorthandAt.has(node.start)) editId(node, from, `${from}: ${to}`);
+      else if (exportShortAt.has(node.start)) editId(node, from, `${to} as ${from}`);
+      else editId(node, from, to);
+    }
+  }
+  edits.sort((a, b) => a.start - b.start);
+  let out = '';
+  let at = 0;
+  const shifts = [];
+  for (const e of edits) {
+    if (e.start < at) continue;
+    out += code.slice(at, e.start) + e.text;
+    shifts.push([e.end, e.text.length - (e.end - e.start)]);
+    at = e.end;
+  }
+  out += code.slice(at);
+  if (exportsToAdd.length) out += `${out.endsWith('\n') ? '' : '\n'}export { ${exportsToAdd.join(', ')} };\n`;
+  // Offset in the input -> offset in the output (for offsets outside renamed identifiers).
+  const map = (offset) => {
+    let delta = 0;
+    for (const [end, d] of shifts) { if (end > offset) break; delta += d; }
+    return offset + delta;
+  };
+  const applied = {};
+  for (const [binding, pool] of pools) {
+    for (const p of pool.keys) {
+      applied[p.key] = nameOf(binding);
+      if (nameOf(binding) !== p.to) adjusted[p.key] = { wanted: p.to, used: nameOf(binding) };
+    }
+  }
+  return { ok: true, code: out, applied, adjusted, locals_moved: localsMoved, skipped, map };
+}
+
+/** Program-scope renames by name: `{from: to}`. */
+export function applyProgramRenames(code, renames = {}) {
+  const result = applyScopedRenames(code, Object.entries(renames).map(([from, to]) => ({ key: from, from, to })));
+  return result;
+}
+
+/** Exact rename-equivalence of two whole files (program renames only). */
+export function checkWholeFile(original, candidate, options = {}) {
+  // Only bindings were renamed; property keys are untouched by construction.
+  options = { bindingsOnly: true, ...options };
+  let result = checkJsFormalEquivalence(original, candidate, options);
+  if (!result.formally_equivalent) {
+    const co = canonicalizeJs(original);
+    const cc = canonicalizeJs(candidate);
+    if (co.ok && cc.ok) result = checkJsFormalEquivalence(co.code, cc.code, options);
+  }
+  return { ok: Boolean(result.formally_equivalent), error: result.formally_equivalent ? null : firstUnsat(result), clauses: result.unsat_clauses || [] };
+}

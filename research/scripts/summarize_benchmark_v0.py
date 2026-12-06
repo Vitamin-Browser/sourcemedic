@@ -2,13 +2,18 @@
 import hashlib
 from datetime import datetime,timezone
 import json
+import os
 from pathlib import Path
 import random
 import statistics
 from compare_embedding_statistics import compare as compare_embeddings
 
 REPO=Path(__file__).resolve().parents[2]
-RUN=REPO/'.local/benchmark-comparison-v11-base'
+DEFAULT_CONFIGURATION='csp-off'
+CONFIGURATION=os.environ.get('SOURCEMEDIC_BENCHMARK_CONFIG')or DEFAULT_CONFIGURATION
+# The default keeps the historical run directory and output names; configured runs get their own.
+SUFFIX='' if CONFIGURATION==DEFAULT_CONFIGURATION else '-'+CONFIGURATION
+RUN=REPO/('.local/benchmark-comparison-v11-base'+SUFFIX)
 LABELS=['athelas-v11','inkling-mini-base']
 
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -18,6 +23,15 @@ def main():
     summaries=comparison['results'];a,b=[summaries[label]for label in LABELS]
     for key in ['runtime','browser','manifestSha256','qualificationSha256','request','cases']:
         assert a[key]==b[key],key
+    # Summaries written before named configurations carry none of these fields.
+    for key in ['configuration','track','experiment','sourceProjectResult','label']:
+        assert a.get(key)==b.get(key),key
+    configured={key:a[key]for key in ['configuration','track','experiment','sourceProjectResult','label']if key in a}
+    if configured:
+        assert a['request']['use_csp']==(a['configuration']['name']=='csp-on'),'use_csp does not match configuration'
+        assert a['configuration']['name']==CONFIGURATION,'summary configuration differs from requested configuration'
+    elif CONFIGURATION!=DEFAULT_CONFIGURATION:raise AssertionError('Summaries predate named configurations; only the default applies')
+    experiment=configured.get('experiment')
     assert a['cases']==24
     records={label:[json.loads(line)for line in (RUN/label/'results.jsonl').read_text().splitlines()]for label in LABELS}
     assert [(r['id'],r['family'],r['profile'])for r in records[LABELS[0]]]==[(r['id'],r['family'],r['profile'])for r in records[LABELS[1]]]
@@ -41,7 +55,7 @@ def main():
             aggregate[label]['semantic_diagnostic']['summary']={k:v for k,v in report['summary'].items()if k!='byFamily'}
     report={'benchmark':'synthetic-v0','independent_families':8,'variants':24,'runtime_commit':a['runtime'],
         'completed_at_utc':datetime.fromtimestamp((RUN/'comparison.json').stat().st_mtime,timezone.utc).isoformat(),
-        'runtime_unchanged':True,'browser':a['browser'],'manifest_sha256':a['manifestSha256'],
+        **configured,'runtime_unchanged':True,'browser':a['browser'],'manifest_sha256':a['manifestSha256'],
         'qualification_sha256':a['qualificationSha256'],'request':a['request'],'model_configuration':comparison['metadata'],
         'results':aggregate,'paired_family_macro_f1_difference':statistics.fmean(differences),
         'exploratory_family_bootstrap_95_percentile_interval':[boot[250],boot[9749]],
@@ -62,9 +76,11 @@ def main():
     # Keep detailed runtime inventory and local artifact paths in the private run record.
     report['model_configuration']={k:v for k,v in report['model_configuration'].items()if k not in ['runtime_hashes']}
     destination=REPO/'benchmarks/results';destination.mkdir(exist_ok=True)
-    (destination/'v0-athelas-v11-vs-inkling-mini.json').write_text(json.dumps(report,indent=2)+'\n')
+    (destination/f'v0-athelas-v11-vs-inkling-mini{SUFFIX}.json').write_text(json.dumps(report,indent=2)+'\n')
     pct=lambda x:f'{100*x:.1f}%'
-    lines=['# Synthetic v0: Athelas V11 versus base Inkling Mini','',
+    lines=['# Synthetic v0: Athelas V11 versus base Inkling Mini'+(' (naming-track CSP experiment)'if experiment else ''),'',
+        *([f'> {configured["label"]} This is a naming-track experiment on the existing `/v1/heal` protocol with refinement enabled; '
+            'it is not a source-project result and is not comparable with CSP-off scores.',''] if experiment else []),
         'Both contenders used the same SourceMedic runtime, inputs, prompts, browser and inference limits. '
         'This is a development comparison on eight existing synthetic families and 24 compiler variants. '
         'Contender-specific training exposure remains unknown.','',
@@ -84,13 +100,14 @@ def main():
         f'The exploratory paired-family bootstrap interval is [{100*boot[250]:.1f}, {100*boot[9749]:.1f}] points '
         '(10,000 resamples, eight independent families). The 24 variants are correlated within families.',
         '',f'Runtime commit: `{a["runtime"]}`. Browser: `{a["browser"]}`. '
-        'Temperature and effort: 0. Generation limit: 2,048 tokens. HTTP refinement: disabled. '
+        'Temperature and effort: 0. Generation limit: 2,048 tokens. '
+        +('HTTP refinement: enabled (use_csp=true, service-default refinement rounds). 'if experiment else 'HTTP refinement: disabled. ')+
         'Both services used the same Tinker base-model identifier; V11 supplied its pinned sampler checkpoint and '
         'the base service explicitly used `--allow-base-model`.',
         '',f'Corpus SHA-256: `{a["manifestSha256"]}`. Qualification SHA-256: `{a["qualificationSha256"]}`.',
         '', 'The offline embedding sanity calibration was rerun and preferred the acceptable alternative in only '
         '1/7 pairs. Embedding scores are reported as diagnostics and do not determine semantic correctness.',
-        '', '[Machine-readable aggregates](../../benchmarks/results/v0-athelas-v11-vs-inkling-mini.json). '
+        '', f'[Machine-readable aggregates](../../benchmarks/results/v0-athelas-v11-vs-inkling-mini{SUFFIX}.json). '
         'Private originals, oracle maps, per-binding excerpts and complete responses remain in the local run directory. '
         'These results do not establish reliable recovery of arbitrary production SPAs.','']
     if 'paired_embedding_diagnostic'in report:
@@ -105,7 +122,7 @@ def main():
             'The 694 unobserved bindings are excluded from both embedding scores. '
             'These cosine values are not percentages correct; near-identical code structure dominates this diagnostic.','']
     docs=REPO/'docs/benchmarks';docs.mkdir(exist_ok=True)
-    (docs/'v0-athelas-v11-vs-inkling-mini.md').write_text('\n'.join(lines))
+    (docs/f'v0-athelas-v11-vs-inkling-mini{SUFFIX}.md').write_text('\n'.join(lines))
     print(json.dumps({label:result['family_macro']for label,result in aggregate.items()},indent=2))
 
 if __name__=='__main__':main()

@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import {parse} from '@babel/parser';
 import traverseModule from '@babel/traverse';
-import {deobfuscateJs} from '../../../service/src/deobfuscator_unbundler.mjs';
+import {deobfuscateJs} from '../../../service/src/deobfuscator.mjs';
 import {primaryCallable} from './compiled_check.mjs';
 import {checkContextual} from './contextual_check.mjs';
 const traverse=traverseModule.default||traverseModule;

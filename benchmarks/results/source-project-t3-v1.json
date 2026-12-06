@@ -1,0 +1,2632 @@
+{
+  "schema": "sourcemedic.source-project-t3.v1",
+  "date": "2026-12-06",
+  "track": "source-project, complete-unit restoration, round T3: verifier-reward reinforcement learning on top of T2-rep",
+  "productionChanged": false,
+  "promoted": false,
+  "heldoutOpened": false,
+  "level": "screening: one attempt at temperature 0 per case; paired discordant counts; two RL seeds for the first run; development candidates only",
+  "scope": "Group-centred verifier-reward policy-gradient updates (one-shot plus on-policy bounded-repair episodes) from the T2-rep training state. Reward = stage progress, formatting-only copy penalty, rename-coverage credit, name agreement with the train row source. T3d adds an opt-in term for restored units: structure agreement with the authored source (benchmarks/source_project/structure.mjs, weight 0.5). No development case, selection-pool answer or sealed-pool answer entered the optimisation.",
+  "scripts": {
+    "research/scripts/rl_source_project.py": "1a4422b41d7fe8072184b5ad855bb2d652bf24614f41dcd276f51882a6b9d1c3",
+    "research/benchmarks/source_project/rl_reward.py": "869004939eb1274411953c4c61de2b9cc469800e51171cab1bc0b319d1fc97de",
+    "research/benchmarks/source_project/report_t3.py": "585d7214bc80f45952c41dbc887210211781828527a17baebefa698be35f47ef",
+    "research/benchmarks/source_project/report_t3b.py": "c89a6a5088bf1b006342026f723674aed77786758746d0f276048a0330649a0a"
+  },
+  "training": {
+    "rl1": {
+      "spec": {
+        "steps": 80,
+        "rows_per_step": 24,
+        "group": 8,
+        "repair_groups": 8,
+        "repair_group_size": 4,
+        "lr": 2e-05,
+        "warmup": 3,
+        "temperature": 1.0,
+        "chunk_tokens": 80000,
+        "seed": 20261208,
+        "decoder_gate": null,
+        "pool_rows": 2990,
+        "pool_by_profile": {
+          "native-production": 1169,
+          "obfuscated-control-flow": 72,
+          "terser-dense": 1749
+        },
+        "pool_by_contract": {
+          "linked": 1675,
+          "local": 1315
+        },
+        "pool_unseen": 2655,
+        "pool_hard": 302,
+        "pool_families": 31
+      },
+      "steps_logged": 80,
+      "first_quarter": {
+        "accept_rate": 0.8322,
+        "restored_rate": 0.7214,
+        "mean_reward": 0.8302,
+        "name_f1": 0.3478,
+        "repair_accept_rate": 0.8203
+      },
+      "last_quarter": {
+        "accept_rate": 0.9476,
+        "restored_rate": 0.877,
+        "mean_reward": 0.9732,
+        "name_f1": 0.3854,
+        "repair_accept_rate": 0.8057
+      },
+      "groups_without_signal_share": 0.13,
+      "unusable_verdicts": 5,
+      "mean_output_tokens": 194.8263
+    },
+    "rl2": {
+      "spec": {
+        "steps": 80,
+        "rows_per_step": 24,
+        "group": 8,
+        "repair_groups": 8,
+        "repair_group_size": 4,
+        "lr": 2e-05,
+        "warmup": 3,
+        "temperature": 1.0,
+        "chunk_tokens": 80000,
+        "seed": 20261209,
+        "pool_rows": 2990,
+        "pool_by_profile": {
+          "native-production": 1169,
+          "obfuscated-control-flow": 72,
+          "terser-dense": 1749
+        },
+        "pool_by_contract": {
+          "linked": 1675,
+          "local": 1315
+        },
+        "pool_unseen": 2655,
+        "pool_hard": 302,
+        "pool_families": 31
+      },
+      "steps_logged": 80,
+      "first_quarter": {
+        "accept_rate": 0.8255,
+        "restored_rate": 0.7184,
+        "mean_reward": 0.8277,
+        "name_f1": 0.35,
+        "repair_accept_rate": 0.7781
+      },
+      "last_quarter": {
+        "accept_rate": 0.9492,
+        "restored_rate": 0.8859,
+        "mean_reward": 0.968,
+        "name_f1": 0.3617,
+        "repair_accept_rate": 0.7515
+      },
+      "groups_without_signal_share": 0.124,
+      "unusable_verdicts": 7,
+      "mean_output_tokens": 187.8713
+    },
+    "rl3b": {
+      "spec": {
+        "steps": 80,
+        "rows_per_step": 24,
+        "group": 8,
+        "repair_groups": 8,
+        "repair_group_size": 4,
+        "lr": 2e-05,
+        "warmup": 3,
+        "temperature": 1.0,
+        "chunk_tokens": 80000,
+        "seed": 20261210,
+        "decoder_gate": "call",
+        "boost": 3.0,
+        "pool_rows": 3177,
+        "pool_by_profile": {
+          "native-production": 1241,
+          "obfuscated-control-flow": 136,
+          "terser-dense": 1800
+        },
+        "pool_by_contract": {
+          "linked": 1801,
+          "local": 1376
+        },
+        "pool_unseen": 2817,
+        "pool_boosted": 242,
+        "pool_hard": 302,
+        "pool_families": 31
+      },
+      "steps_logged": 80,
+      "first_quarter": {
+        "accept_rate": 0.945,
+        "restored_rate": 0.9115,
+        "mean_reward": 0.9759,
+        "name_f1": 0.36,
+        "repair_accept_rate": 0.7262
+      },
+      "last_quarter": {
+        "accept_rate": 0.9849,
+        "restored_rate": 0.9471,
+        "mean_reward": 1.0107,
+        "name_f1": 0.3591,
+        "repair_accept_rate": 0.6583
+      },
+      "groups_without_signal_share": 0.212,
+      "unusable_verdicts": 0,
+      "mean_output_tokens": 199.315
+    },
+    "rl3c": {
+      "spec": {
+        "steps": 80,
+        "rows_per_step": 24,
+        "group": 8,
+        "repair_groups": 8,
+        "repair_group_size": 4,
+        "lr": 2e-05,
+        "warmup": 3,
+        "temperature": 1.0,
+        "chunk_tokens": 80000,
+        "seed": 20261211,
+        "decoder_gate": "call",
+        "boost": 3.0,
+        "profile_weights": "native-production=2.0",
+        "pool_rows": 5482,
+        "pool_by_profile": {
+          "native-production": 1241,
+          "obfuscated-control-flow": 666,
+          "terser-dense": 3575
+        },
+        "pool_by_contract": {
+          "linked": 3045,
+          "local": 2437
+        },
+        "pool_unseen": 5140,
+        "pool_boosted": 241,
+        "pool_hard": 302,
+        "pool_families": 31,
+        "planned_rows_by_profile": {
+          "native-production": 755,
+          "terser-dense": 961,
+          "obfuscated-control-flow": 204
+        }
+      },
+      "steps_logged": 80,
+      "first_quarter": {
+        "accept_rate": 0.9276,
+        "restored_rate": 0.8789,
+        "mean_reward": 0.9585,
+        "name_f1": 0.3806,
+        "repair_accept_rate": 0.7099
+      },
+      "last_quarter": {
+        "accept_rate": 0.9685,
+        "restored_rate": 0.9289,
+        "mean_reward": 0.9915,
+        "name_f1": 0.373,
+        "repair_accept_rate": 0.7702
+      },
+      "groups_without_signal_share": 0.222,
+      "unusable_verdicts": 1,
+      "mean_output_tokens": 208.0637
+    },
+    "rl3d": {
+      "spec": {
+        "steps": 80,
+        "rows_per_step": 24,
+        "group": 8,
+        "repair_groups": 8,
+        "repair_group_size": 4,
+        "lr": 2e-05,
+        "warmup": 3,
+        "temperature": 1.0,
+        "chunk_tokens": 80000,
+        "seed": 20261211,
+        "decoder_gate": "call",
+        "boost": 3.0,
+        "profile_weights": "native-production=2.0",
+        "structure_weight": 0.5,
+        "pool_rows": 5482,
+        "pool_by_profile": {
+          "native-production": 1241,
+          "obfuscated-control-flow": 666,
+          "terser-dense": 3575
+        },
+        "pool_by_contract": {
+          "linked": 3045,
+          "local": 2437
+        },
+        "pool_unseen": 5140,
+        "pool_boosted": 241,
+        "pool_hard": 302,
+        "pool_families": 31,
+        "planned_rows_by_profile": {
+          "native-production": 755,
+          "terser-dense": 961,
+          "obfuscated-control-flow": 204
+        }
+      },
+      "steps_logged": 80,
+      "first_quarter": {
+        "accept_rate": 0.9276,
+        "restored_rate": 0.8818,
+        "mean_reward": 1.3612,
+        "name_f1": 0.3865,
+        "repair_accept_rate": 0.6512
+      },
+      "last_quarter": {
+        "accept_rate": 0.9576,
+        "restored_rate": 0.9198,
+        "mean_reward": 1.4007,
+        "name_f1": 0.3737,
+        "repair_accept_rate": 0.6281
+      },
+      "groups_without_signal_share": 0.146,
+      "unusable_verdicts": 0,
+      "mean_output_tokens": 205.4162
+    }
+  },
+  "stress_v6_bounded_repair": {
+    "t2rep": {
+      "cases": 161,
+      "one_shot_passed": 128,
+      "system_passes": 135,
+      "accepted": 135,
+      "extra_requests": 61,
+      "false_accepts": 0
+    },
+    "t3rl1": {
+      "cases": 161,
+      "one_shot_passed": 141,
+      "system_passes": 145,
+      "accepted": 145,
+      "extra_requests": 37,
+      "false_accepts": 0
+    },
+    "t3rl3b": {
+      "cases": 161,
+      "one_shot_passed": 149,
+      "system_passes": 157,
+      "accepted": 157,
+      "extra_requests": 17,
+      "false_accepts": 0
+    },
+    "t3rl3c": {
+      "cases": 161,
+      "one_shot_passed": 154,
+      "system_passes": 157,
+      "accepted": 157,
+      "extra_requests": 12,
+      "false_accepts": 0
+    },
+    "t3rl3d": {
+      "cases": 161,
+      "one_shot_passed": 149,
+      "system_passes": 152,
+      "accepted": 152,
+      "extra_requests": 21,
+      "false_accepts": 0
+    }
+  },
+  "front_end": {
+    "component": "string-array resolver with equivalence check on selection pools (benchmarks/source_project/resolve_prompt.mjs, frontend.py)",
+    "model_calls": 0,
+    "obfuscated_v6_prompts": 41,
+    "applied_to": 35,
+    "no_machinery": 6,
+    "reproduces_evaluated_twin_prompts": "35 of 35 identical"
+  },
+  "reports": {
+    "pooled_t3a_rl2": {
+      "protocol": "pilot rules T3 (plan 15.2)",
+      "sets": [
+        "closed",
+        "native",
+        "stress",
+        "closed-v2",
+        "native-v2",
+        "stub-local",
+        "stub-linked",
+        "v3-local",
+        "v3-linked",
+        "p2-local",
+        "p2-linked"
+      ],
+      "gold_control_excluded": 85,
+      "parent": "t2rep",
+      "parent_cases": 484,
+      "arms": {
+        "t3rl1": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 484,
+              "candidate_only": 58,
+              "other_only": 6,
+              "net": 52,
+              "sign_test_p": 0.0
+            },
+            "pooled_passed": {
+              "cases": 484,
+              "candidate_only": 37,
+              "other_only": 6,
+              "net": 31,
+              "sign_test_p": 0.0
+            },
+            "stress_passed": {
+              "cases": 90,
+              "candidate_only": 7,
+              "other_only": 4,
+              "net": 3,
+              "sign_test_p": 0.5488
+            },
+            "stress_restored": {
+              "cases": 90,
+              "candidate_only": 13,
+              "other_only": 4,
+              "net": 9,
+              "sign_test_p": 0.049
+            },
+            "fresh_passed": {
+              "cases": 124,
+              "candidate_only": 13,
+              "other_only": 0,
+              "net": 13,
+              "sign_test_p": 0.0002
+            },
+            "fresh_restored": {
+              "cases": 124,
+              "candidate_only": 17,
+              "other_only": 0,
+              "net": 17,
+              "sign_test_p": 0.0
+            },
+            "per_app_net_restored": {
+              "applications": 12,
+              "net_by_application_sorted": [
+                11,
+                10,
+                8,
+                7,
+                5,
+                3,
+                2,
+                2,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 1,
+                "typecheck": 0,
+                "behavior": 12
+              },
+              "other": {
+                "framing": 1,
+                "syntax": 0,
+                "linkage": 9,
+                "typecheck": 0,
+                "behavior": 35
+              }
+            },
+            "tokens": {
+              "candidate": 96171,
+              "other": 94551,
+              "ratio": 1.017
+            },
+            "candidate_only_losses": {
+              "count": 6,
+              "by_stage": {
+                "behavior": 5,
+                "syntax": 1
+              },
+              "by_profile": {
+                "terser-dense": 2,
+                "obfuscated-control-flow": 2,
+                "native-production": 2
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 470,
+            "passed_not_restored": 17,
+            "mean_rename_coverage_on_passing": 0.9532
+          },
+          "quality_parent": {
+            "passed": 439,
+            "passed_not_restored": 38,
+            "mean_rename_coverage_on_passing": 0.8813
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 394,
+              "arm_passed": 390,
+              "parent_passed": 362,
+              "arm_restored": 376,
+              "parent_restored": 333
+            },
+            "obfuscated-control-flow": {
+              "cases": 30,
+              "arm_passed": 24,
+              "parent_passed": 21,
+              "arm_restored": 23,
+              "parent_restored": 19
+            },
+            "terser-dense": {
+              "cases": 60,
+              "arm_passed": 56,
+              "parent_passed": 56,
+              "arm_restored": 54,
+              "parent_restored": 49
+            }
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 484,
+              "system_passes": 478,
+              "accepted": 478,
+              "false_accepts": 0,
+              "one_shot_passes": 470,
+              "extra_requests": 22,
+              "failed": 14,
+              "repaired": 8
+            },
+            "other": {
+              "cases": 484,
+              "system_passes": 468,
+              "accepted": 468,
+              "false_accepts": 0,
+              "one_shot_passes": 439,
+              "extra_requests": 65,
+              "failed": 45,
+              "repaired": 29
+            }
+          },
+          "verdict": {
+            "rule1_accuracy": true,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": true,
+            "rule4_cost": true,
+            "rule5_repair": false,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": true,
+            "advance_by_numbers_single_run": false
+          }
+        },
+        "t3rl2": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 484,
+              "candidate_only": 58,
+              "other_only": 5,
+              "net": 53,
+              "sign_test_p": 0.0
+            },
+            "pooled_passed": {
+              "cases": 484,
+              "candidate_only": 35,
+              "other_only": 5,
+              "net": 30,
+              "sign_test_p": 0.0
+            },
+            "stress_passed": {
+              "cases": 90,
+              "candidate_only": 7,
+              "other_only": 4,
+              "net": 3,
+              "sign_test_p": 0.5488
+            },
+            "stress_restored": {
+              "cases": 90,
+              "candidate_only": 15,
+              "other_only": 4,
+              "net": 11,
+              "sign_test_p": 0.0192
+            },
+            "fresh_passed": {
+              "cases": 124,
+              "candidate_only": 12,
+              "other_only": 2,
+              "net": 10,
+              "sign_test_p": 0.0129
+            },
+            "fresh_restored": {
+              "cases": 124,
+              "candidate_only": 17,
+              "other_only": 2,
+              "net": 15,
+              "sign_test_p": 0.0007
+            },
+            "per_app_net_restored": {
+              "applications": 12,
+              "net_by_application_sorted": [
+                10,
+                10,
+                8,
+                7,
+                7,
+                3,
+                2,
+                2,
+                2,
+                1,
+                1,
+                0
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 2,
+                "typecheck": 0,
+                "behavior": 13
+              },
+              "other": {
+                "framing": 1,
+                "syntax": 0,
+                "linkage": 9,
+                "typecheck": 0,
+                "behavior": 35
+              }
+            },
+            "tokens": {
+              "candidate": 93403,
+              "other": 94551,
+              "ratio": 0.988
+            },
+            "candidate_only_losses": {
+              "count": 5,
+              "by_stage": {
+                "behavior": 3,
+                "linkage": 2
+              },
+              "by_profile": {
+                "native-production": 1,
+                "obfuscated-control-flow": 3,
+                "terser-dense": 1
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 469,
+            "passed_not_restored": 15,
+            "mean_rename_coverage_on_passing": 0.9515
+          },
+          "quality_parent": {
+            "passed": 439,
+            "passed_not_restored": 38,
+            "mean_rename_coverage_on_passing": 0.8813
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 394,
+              "arm_passed": 389,
+              "parent_passed": 362,
+              "arm_restored": 375,
+              "parent_restored": 333
+            },
+            "obfuscated-control-flow": {
+              "cases": 30,
+              "arm_passed": 22,
+              "parent_passed": 21,
+              "arm_restored": 22,
+              "parent_restored": 19
+            },
+            "terser-dense": {
+              "cases": 60,
+              "arm_passed": 58,
+              "parent_passed": 56,
+              "arm_restored": 57,
+              "parent_restored": 49
+            }
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 484,
+              "system_passes": 477,
+              "accepted": 477,
+              "false_accepts": 0,
+              "one_shot_passes": 469,
+              "extra_requests": 23,
+              "failed": 15,
+              "repaired": 8
+            },
+            "other": {
+              "cases": 484,
+              "system_passes": 468,
+              "accepted": 468,
+              "false_accepts": 0,
+              "one_shot_passes": 439,
+              "extra_requests": 65,
+              "failed": 45,
+              "repaired": 29
+            }
+          },
+          "verdict": {
+            "rule1_accuracy": true,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": true,
+            "rule4_cost": true,
+            "rule5_repair": false,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": true,
+            "advance_by_numbers_single_run": false
+          }
+        }
+      }
+    },
+    "jsx_rl1": {
+      "protocol": "pilot rules T3 (plan 15.2)",
+      "sets": [
+        "jsx-local",
+        "jsx-linked",
+        "jsxr1-local",
+        "jsxr1-linked",
+        "jsxr4-local",
+        "jsxr4-linked"
+      ],
+      "gold_control_excluded": 0,
+      "parent": "t2rep",
+      "parent_cases": 95,
+      "arms": {
+        "t3rl1": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 33,
+              "other_only": 2,
+              "net": 31,
+              "sign_test_p": 0.0
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 33,
+              "other_only": 2,
+              "net": 31,
+              "sign_test_p": 0.0
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                13,
+                11,
+                5,
+                4,
+                -2
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 1,
+                "behavior": 11
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 2,
+                "typecheck": 9,
+                "behavior": 31
+              }
+            },
+            "tokens": {
+              "candidate": 26562,
+              "other": 26019,
+              "ratio": 1.021
+            },
+            "candidate_only_losses": {
+              "count": 2,
+              "by_stage": {
+                "behavior": 1,
+                "typecheck": 1
+              },
+              "by_profile": {
+                "native-production": 2
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 83,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9445
+          },
+          "quality_parent": {
+            "passed": 52,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9377
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 91,
+              "arm_passed": 79,
+              "parent_passed": 48,
+              "arm_restored": 77,
+              "parent_restored": 46
+            },
+            "terser-dense": {
+              "cases": 4,
+              "arm_passed": 4,
+              "parent_passed": 4,
+              "arm_restored": 4,
+              "parent_restored": 4
+            }
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 95,
+              "system_passes": 87,
+              "accepted": 87,
+              "false_accepts": 0,
+              "one_shot_passes": 83,
+              "extra_requests": 21,
+              "failed": 12,
+              "repaired": 4
+            },
+            "other": {
+              "cases": 95,
+              "system_passes": 64,
+              "accepted": 64,
+              "false_accepts": 0,
+              "one_shot_passes": 52,
+              "extra_requests": 74,
+              "failed": 43,
+              "repaired": 12
+            }
+          },
+          "verdict": {
+            "rule1_accuracy": true,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": true,
+            "rule4_cost": true,
+            "rule5_repair": true,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": true,
+            "advance_by_numbers_single_run": true
+          }
+        },
+        "t2ctl": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 12,
+              "other_only": 7,
+              "net": 5,
+              "sign_test_p": 0.3593
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 12,
+              "other_only": 7,
+              "net": 5,
+              "sign_test_p": 0.3593
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                3,
+                2,
+                1,
+                0,
+                -1
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 1,
+                "syntax": 0,
+                "linkage": 1,
+                "typecheck": 3,
+                "behavior": 33
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 2,
+                "typecheck": 9,
+                "behavior": 31
+              }
+            },
+            "tokens": {
+              "candidate": 33375,
+              "other": 26019,
+              "ratio": 1.283
+            },
+            "candidate_only_losses": {
+              "count": 7,
+              "by_stage": {
+                "behavior": 5,
+                "typecheck": 2
+              },
+              "by_profile": {
+                "native-production": 7
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 57,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9315
+          },
+          "quality_parent": {
+            "passed": 52,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9377
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 91,
+              "arm_passed": 53,
+              "parent_passed": 48,
+              "arm_restored": 51,
+              "parent_restored": 46
+            },
+            "terser-dense": {
+              "cases": 4,
+              "arm_passed": 4,
+              "parent_passed": 4,
+              "arm_restored": 4,
+              "parent_restored": 4
+            }
+          },
+          "repair_vs_parent": null,
+          "verdict": {
+            "rule1_accuracy": true,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": false,
+            "rule4_cost": true,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": true,
+            "advance_by_numbers_single_run": false
+          }
+        },
+        "t1": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 5,
+              "other_only": 19,
+              "net": -14,
+              "sign_test_p": 0.0066
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 5,
+              "other_only": 19,
+              "net": -14,
+              "sign_test_p": 0.0066
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 2,
+              "net": -2,
+              "sign_test_p": 0.5
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 2,
+              "net": -2,
+              "sign_test_p": 0.5
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                0,
+                -1,
+                -3,
+                -4,
+                -6
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 11,
+                "typecheck": 21,
+                "behavior": 25
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 2,
+                "typecheck": 9,
+                "behavior": 31
+              }
+            },
+            "tokens": {
+              "candidate": 27172,
+              "other": 26019,
+              "ratio": 1.044
+            },
+            "candidate_only_losses": {
+              "count": 19,
+              "by_stage": {
+                "behavior": 6,
+                "linkage": 3,
+                "typecheck": 10
+              },
+              "by_profile": {
+                "native-production": 17,
+                "terser-dense": 2
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 38,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9188
+          },
+          "quality_parent": {
+            "passed": 52,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9377
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 91,
+              "arm_passed": 36,
+              "parent_passed": 48,
+              "arm_restored": 34,
+              "parent_restored": 46
+            },
+            "terser-dense": {
+              "cases": 4,
+              "arm_passed": 2,
+              "parent_passed": 4,
+              "arm_restored": 2,
+              "parent_restored": 4
+            }
+          },
+          "repair_vs_parent": null,
+          "verdict": {
+            "rule1_accuracy": false,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": false,
+            "rule4_cost": true,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": false,
+            "advance_by_numbers_single_run": false
+          }
+        }
+      }
+    },
+    "jsx_rl2": {
+      "protocol": "pilot rules T3 (plan 15.2)",
+      "sets": [
+        "jsx-local",
+        "jsx-linked",
+        "jsxr1-local",
+        "jsxr1-linked",
+        "jsxr4-local",
+        "jsxr4-linked"
+      ],
+      "gold_control_excluded": 0,
+      "parent": "t2rep",
+      "parent_cases": 95,
+      "arms": {
+        "t3rl2": {
+          "vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 28,
+              "other_only": 3,
+              "net": 25,
+              "sign_test_p": 0.0
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 28,
+              "other_only": 3,
+              "net": 25,
+              "sign_test_p": 0.0
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                11,
+                9,
+                3,
+                3,
+                -1
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 1,
+                "behavior": 17
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 2,
+                "typecheck": 9,
+                "behavior": 31
+              }
+            },
+            "tokens": {
+              "candidate": 25797,
+              "other": 26019,
+              "ratio": 0.991
+            },
+            "candidate_only_losses": {
+              "count": 3,
+              "by_stage": {
+                "typecheck": 1,
+                "behavior": 2
+              },
+              "by_profile": {
+                "native-production": 3
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 77,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.944
+          },
+          "quality_parent": {
+            "passed": 52,
+            "passed_not_restored": 2,
+            "mean_rename_coverage_on_passing": 0.9377
+          },
+          "by_profile": {
+            "native-production": {
+              "cases": 91,
+              "arm_passed": 73,
+              "parent_passed": 48,
+              "arm_restored": 71,
+              "parent_restored": 46
+            },
+            "terser-dense": {
+              "cases": 4,
+              "arm_passed": 4,
+              "parent_passed": 4,
+              "arm_restored": 4,
+              "parent_restored": 4
+            }
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 95,
+              "system_passes": 83,
+              "accepted": 83,
+              "false_accepts": 0,
+              "one_shot_passes": 77,
+              "extra_requests": 30,
+              "failed": 18,
+              "repaired": 6
+            },
+            "other": {
+              "cases": 95,
+              "system_passes": 64,
+              "accepted": 64,
+              "false_accepts": 0,
+              "one_shot_passes": 52,
+              "extra_requests": 74,
+              "failed": 43,
+              "repaired": 12
+            }
+          },
+          "verdict": {
+            "rule1_accuracy": true,
+            "rule2_numeric_no_copy_hack": true,
+            "rule2_blinded_review": "pending",
+            "rule3_safety_pending_loss_inspection": true,
+            "rule4_cost": true,
+            "rule5_repair": true,
+            "rule6_replication": "pending",
+            "stress_not_below_parent": true,
+            "advance_by_numbers_single_run": true
+          }
+        }
+      }
+    },
+    "t3b": {
+      "protocol": "pilot rules T3b (plan 15.4)",
+      "parent": "t3rl1",
+      "arms": {
+        "t3rl3b": {
+          "pooled_cases": 484,
+          "jsx_cases": 95,
+          "weak_point_passes": {
+            "cases": 185,
+            "candidate_only": 21,
+            "other_only": 2,
+            "net": 19,
+            "sign_test_p": 0.0001
+          },
+          "vs_parent_pooled": {
+            "pooled_restored": {
+              "cases": 484,
+              "candidate_only": 14,
+              "other_only": 5,
+              "net": 9,
+              "sign_test_p": 0.0636
+            },
+            "pooled_passed": {
+              "cases": 484,
+              "candidate_only": 12,
+              "other_only": 6,
+              "net": 6,
+              "sign_test_p": 0.2379
+            },
+            "stress_passed": {
+              "cases": 90,
+              "candidate_only": 9,
+              "other_only": 1,
+              "net": 8,
+              "sign_test_p": 0.0215
+            },
+            "stress_restored": {
+              "cases": 90,
+              "candidate_only": 10,
+              "other_only": 0,
+              "net": 10,
+              "sign_test_p": 0.002
+            },
+            "fresh_passed": {
+              "cases": 124,
+              "candidate_only": 2,
+              "other_only": 4,
+              "net": -2,
+              "sign_test_p": 0.6875
+            },
+            "fresh_restored": {
+              "cases": 124,
+              "candidate_only": 2,
+              "other_only": 3,
+              "net": -1,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 12,
+              "net_by_application_sorted": [
+                9,
+                2,
+                1,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                -1,
+                -1,
+                -2
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 4,
+                "typecheck": 0,
+                "behavior": 4
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 1,
+                "typecheck": 0,
+                "behavior": 12
+              }
+            },
+            "tokens": {
+              "candidate": 92339,
+              "other": 96171,
+              "ratio": 0.96
+            },
+            "candidate_only_losses": {
+              "count": 6,
+              "by_stage": {
+                "linkage": 4,
+                "behavior": 2
+              },
+              "by_profile": {
+                "native-production": 5,
+                "obfuscated-control-flow": 1
+              }
+            }
+          },
+          "jsx_vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 12,
+              "other_only": 1,
+              "net": 11,
+              "sign_test_p": 0.0034
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 12,
+              "other_only": 1,
+              "net": 11,
+              "sign_test_p": 0.0034
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                7,
+                3,
+                2,
+                0,
+                -1
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 0,
+                "behavior": 1
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 1,
+                "behavior": 11
+              }
+            },
+            "tokens": {
+              "candidate": 25837,
+              "other": 26562,
+              "ratio": 0.973
+            },
+            "candidate_only_losses": {
+              "count": 1,
+              "by_stage": {
+                "behavior": 1
+              },
+              "by_profile": {
+                "native-production": 1
+              }
+            }
+          },
+          "quality_arm": {
+            "passed": 476,
+            "passed_not_restored": 14,
+            "mean_rename_coverage_on_passing": 0.9726
+          },
+          "quality_parent": {
+            "passed": 470,
+            "passed_not_restored": 17,
+            "mean_rename_coverage_on_passing": 0.9532
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 484,
+              "system_passes": 481,
+              "accepted": 481,
+              "false_accepts": 0,
+              "one_shot_passes": 476,
+              "extra_requests": 12,
+              "failed": 8,
+              "repaired": 5
+            },
+            "other": {
+              "cases": 484,
+              "system_passes": 478,
+              "accepted": 478,
+              "false_accepts": 0,
+              "one_shot_passes": 470,
+              "extra_requests": 22,
+              "failed": 14,
+              "repaired": 8
+            }
+          },
+          "verdict": {
+            "rule1_weak_points": true,
+            "rule2_no_regression": false,
+            "rule3_numeric_no_copy_hack": true,
+            "rule3_blinded_review": "pending",
+            "rule4_cost": true,
+            "rule6_replication": "pending",
+            "rule5_repair": true,
+            "advance_by_numbers_single_run": false
+          }
+        }
+      }
+    },
+    "t3c": {
+      "protocol": "pilot rules T3b (plan 15.4)",
+      "parent": "t3rl1",
+      "arms": {
+        "t3rl3c": {
+          "pooled_cases": 484,
+          "jsx_cases": 95,
+          "weak_point_passes": {
+            "cases": 185,
+            "candidate_only": 21,
+            "other_only": 1,
+            "net": 20,
+            "sign_test_p": 0.0
+          },
+          "vs_parent_pooled": {
+            "pooled_restored": {
+              "cases": 484,
+              "candidate_only": 13,
+              "other_only": 2,
+              "net": 11,
+              "sign_test_p": 0.0074
+            },
+            "pooled_passed": {
+              "cases": 484,
+              "candidate_only": 11,
+              "other_only": 3,
+              "net": 8,
+              "sign_test_p": 0.0574
+            },
+            "stress_passed": {
+              "cases": 90,
+              "candidate_only": 9,
+              "other_only": 1,
+              "net": 8,
+              "sign_test_p": 0.0215
+            },
+            "stress_restored": {
+              "cases": 90,
+              "candidate_only": 10,
+              "other_only": 0,
+              "net": 10,
+              "sign_test_p": 0.002
+            },
+            "fresh_passed": {
+              "cases": 124,
+              "candidate_only": 2,
+              "other_only": 1,
+              "net": 1,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 124,
+              "candidate_only": 2,
+              "other_only": 0,
+              "net": 2,
+              "sign_test_p": 0.5
+            },
+            "per_app_net_restored": {
+              "applications": 12,
+              "net_by_application_sorted": [
+                9,
+                2,
+                1,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                -2
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 3,
+                "typecheck": 0,
+                "behavior": 3
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 1,
+                "typecheck": 0,
+                "behavior": 12
+              }
+            },
+            "tokens": {
+              "candidate": 92374,
+              "other": 96171,
+              "ratio": 0.961
+            },
+            "candidate_only_losses": {
+              "count": 3,
+              "by_stage": {
+                "linkage": 2,
+                "behavior": 1
+              },
+              "by_profile": {
+                "native-production": 2,
+                "obfuscated-control-flow": 1
+              }
+            }
+          },
+          "jsx_vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 11,
+              "other_only": 0,
+              "net": 11,
+              "sign_test_p": 0.001
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 12,
+              "other_only": 0,
+              "net": 12,
+              "sign_test_p": 0.0005
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                7,
+                3,
+                1,
+                0,
+                0
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 0,
+                "behavior": 0
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 1,
+                "behavior": 11
+              }
+            },
+            "tokens": {
+              "candidate": 26443,
+              "other": 26562,
+              "ratio": 0.996
+            },
+            "candidate_only_losses": {
+              "count": 0,
+              "by_stage": {},
+              "by_profile": {}
+            }
+          },
+          "quality_arm": {
+            "passed": 478,
+            "passed_not_restored": 14,
+            "mean_rename_coverage_on_passing": 0.9669
+          },
+          "quality_parent": {
+            "passed": 470,
+            "passed_not_restored": 17,
+            "mean_rename_coverage_on_passing": 0.9532
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 484,
+              "system_passes": 482,
+              "accepted": 482,
+              "false_accepts": 0,
+              "one_shot_passes": 478,
+              "extra_requests": 8,
+              "failed": 6,
+              "repaired": 4
+            },
+            "other": {
+              "cases": 484,
+              "system_passes": 478,
+              "accepted": 478,
+              "false_accepts": 0,
+              "one_shot_passes": 470,
+              "extra_requests": 22,
+              "failed": 14,
+              "repaired": 8
+            }
+          },
+          "verdict": {
+            "rule1_weak_points": true,
+            "rule2_no_regression": false,
+            "rule3_numeric_no_copy_hack": true,
+            "rule3_blinded_review": "pending",
+            "rule4_cost": true,
+            "rule6_replication": "pending",
+            "rule5_repair": true,
+            "advance_by_numbers_single_run": false
+          }
+        }
+      }
+    },
+    "t3d": {
+      "protocol": "pilot rules T3b (plan 15.4)",
+      "parent": "t3rl1",
+      "arms": {
+        "t3rl3d": {
+          "pooled_cases": 484,
+          "jsx_cases": 95,
+          "weak_point_passes": {
+            "cases": 185,
+            "candidate_only": 12,
+            "other_only": 3,
+            "net": 9,
+            "sign_test_p": 0.0352
+          },
+          "vs_parent_pooled": {
+            "pooled_restored": {
+              "cases": 484,
+              "candidate_only": 12,
+              "other_only": 5,
+              "net": 7,
+              "sign_test_p": 0.1435
+            },
+            "pooled_passed": {
+              "cases": 484,
+              "candidate_only": 10,
+              "other_only": 6,
+              "net": 4,
+              "sign_test_p": 0.4545
+            },
+            "stress_passed": {
+              "cases": 90,
+              "candidate_only": 7,
+              "other_only": 3,
+              "net": 4,
+              "sign_test_p": 0.3438
+            },
+            "stress_restored": {
+              "cases": 90,
+              "candidate_only": 8,
+              "other_only": 2,
+              "net": 6,
+              "sign_test_p": 0.1094
+            },
+            "fresh_passed": {
+              "cases": 124,
+              "candidate_only": 0,
+              "other_only": 5,
+              "net": -5,
+              "sign_test_p": 0.0625
+            },
+            "fresh_restored": {
+              "cases": 124,
+              "candidate_only": 0,
+              "other_only": 4,
+              "net": -4,
+              "sign_test_p": 0.125
+            },
+            "per_app_net_restored": {
+              "applications": 12,
+              "net_by_application_sorted": [
+                6,
+                2,
+                1,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                -1,
+                -2
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 1,
+                "typecheck": 0,
+                "behavior": 8
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 1,
+                "linkage": 1,
+                "typecheck": 0,
+                "behavior": 12
+              }
+            },
+            "tokens": {
+              "candidate": 94223,
+              "other": 96171,
+              "ratio": 0.98
+            },
+            "candidate_only_losses": {
+              "count": 6,
+              "by_stage": {
+                "linkage": 1,
+                "behavior": 4,
+                "syntax": 1
+              },
+              "by_profile": {
+                "native-production": 3,
+                "obfuscated-control-flow": 2,
+                "terser-dense": 1
+              }
+            }
+          },
+          "jsx_vs_parent": {
+            "pooled_restored": {
+              "cases": 95,
+              "candidate_only": 5,
+              "other_only": 0,
+              "net": 5,
+              "sign_test_p": 0.0625
+            },
+            "pooled_passed": {
+              "cases": 95,
+              "candidate_only": 5,
+              "other_only": 0,
+              "net": 5,
+              "sign_test_p": 0.0625
+            },
+            "stress_passed": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "stress_restored": {
+              "cases": 4,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_passed": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "fresh_restored": {
+              "cases": 0,
+              "candidate_only": 0,
+              "other_only": 0,
+              "net": 0,
+              "sign_test_p": 1.0
+            },
+            "per_app_net_restored": {
+              "applications": 5,
+              "net_by_application_sorted": [
+                2,
+                2,
+                1,
+                0,
+                0
+              ]
+            },
+            "failures": {
+              "candidate": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 0,
+                "behavior": 7
+              },
+              "other": {
+                "framing": 0,
+                "syntax": 0,
+                "linkage": 0,
+                "typecheck": 1,
+                "behavior": 11
+              }
+            },
+            "tokens": {
+              "candidate": 25829,
+              "other": 26562,
+              "ratio": 0.972
+            },
+            "candidate_only_losses": {
+              "count": 0,
+              "by_stage": {},
+              "by_profile": {}
+            }
+          },
+          "quality_arm": {
+            "passed": 474,
+            "passed_not_restored": 14,
+            "mean_rename_coverage_on_passing": 0.966
+          },
+          "quality_parent": {
+            "passed": 470,
+            "passed_not_restored": 17,
+            "mean_rename_coverage_on_passing": 0.9532
+          },
+          "repair_vs_parent": {
+            "candidate": {
+              "cases": 484,
+              "system_passes": 479,
+              "accepted": 479,
+              "false_accepts": 0,
+              "one_shot_passes": 474,
+              "extra_requests": 15,
+              "failed": 10,
+              "repaired": 5
+            },
+            "other": {
+              "cases": 484,
+              "system_passes": 478,
+              "accepted": 478,
+              "false_accepts": 0,
+              "one_shot_passes": 470,
+              "extra_requests": 22,
+              "failed": 14,
+              "repaired": 8
+            }
+          },
+          "verdict": {
+            "rule1_weak_points": true,
+            "rule2_no_regression": false,
+            "rule3_numeric_no_copy_hack": true,
+            "rule3_blinded_review": "pending",
+            "rule4_cost": true,
+            "rule6_replication": "pending",
+            "rule5_repair": true,
+            "advance_by_numbers_single_run": false
+          }
+        }
+      }
+    },
+    "structure": {
+      "cases_in_all_arms": 645,
+      "cases_passed_by_all_arms": 549,
+      "sets": [
+        "closed",
+        "native",
+        "stress",
+        "closed-v2",
+        "native-v2",
+        "stub-local",
+        "stub-linked",
+        "v3-local",
+        "v3-linked",
+        "p2-local",
+        "p2-linked",
+        "v6-local",
+        "v6-linked"
+      ],
+      "margin": 0.1,
+      "models": {
+        "t2rep": {
+          "passing_answers": 567,
+          "mean_vs_authored": 0.9303,
+          "mean_vs_compiled": 0.8559,
+          "structure_preserving_share": 0.0582,
+          "paired_all_arms_pass": {
+            "cases": 549,
+            "mean_vs_authored": 0.9304,
+            "mean_vs_compiled": 0.8586,
+            "structure_preserving_share": 0.0583
+          },
+          "by_profile": {
+            "native-production": {
+              "answers": 362,
+              "mean_vs_authored": 0.9444,
+              "mean_vs_compiled": 0.8623,
+              "structure_preserving_share": 0.0497
+            },
+            "obfuscated-control-flow": {
+              "answers": 42,
+              "mean_vs_authored": 0.8033,
+              "mean_vs_compiled": 0.7595,
+              "structure_preserving_share": 0.2143
+            },
+            "terser-dense": {
+              "answers": 163,
+              "mean_vs_authored": 0.9316,
+              "mean_vs_compiled": 0.8667,
+              "structure_preserving_share": 0.0368
+            }
+          }
+        },
+        "t3rl1": {
+          "passing_answers": 611,
+          "mean_vs_authored": 0.9316,
+          "mean_vs_compiled": 0.8737,
+          "structure_preserving_share": 0.0884,
+          "paired_all_arms_pass": {
+            "cases": 549,
+            "mean_vs_authored": 0.9361,
+            "mean_vs_compiled": 0.8769,
+            "structure_preserving_share": 0.0838
+          },
+          "by_profile": {
+            "native-production": {
+              "answers": 390,
+              "mean_vs_authored": 0.9453,
+              "mean_vs_compiled": 0.8749,
+              "structure_preserving_share": 0.0667
+            },
+            "obfuscated-control-flow": {
+              "answers": 51,
+              "mean_vs_authored": 0.7455,
+              "mean_vs_compiled": 0.8415,
+              "structure_preserving_share": 0.3922
+            },
+            "terser-dense": {
+              "answers": 170,
+              "mean_vs_authored": 0.9561,
+              "mean_vs_compiled": 0.8808,
+              "structure_preserving_share": 0.0471
+            }
+          }
+        },
+        "t3rl3b": {
+          "passing_answers": 625,
+          "mean_vs_authored": 0.9064,
+          "mean_vs_compiled": 0.9129,
+          "structure_preserving_share": 0.2064,
+          "paired_all_arms_pass": {
+            "cases": 549,
+            "mean_vs_authored": 0.9174,
+            "mean_vs_compiled": 0.9131,
+            "structure_preserving_share": 0.184
+          },
+          "by_profile": {
+            "native-production": {
+              "answers": 388,
+              "mean_vs_authored": 0.926,
+              "mean_vs_compiled": 0.91,
+              "structure_preserving_share": 0.1649
+            },
+            "obfuscated-control-flow": {
+              "answers": 60,
+              "mean_vs_authored": 0.703,
+              "mean_vs_compiled": 0.9236,
+              "structure_preserving_share": 0.7
+            },
+            "terser-dense": {
+              "answers": 177,
+              "mean_vs_authored": 0.9323,
+              "mean_vs_compiled": 0.9156,
+              "structure_preserving_share": 0.1299
+            }
+          }
+        },
+        "t3rl3c": {
+          "passing_answers": 632,
+          "mean_vs_authored": 0.8982,
+          "mean_vs_compiled": 0.9201,
+          "structure_preserving_share": 0.2437,
+          "paired_all_arms_pass": {
+            "cases": 549,
+            "mean_vs_authored": 0.913,
+            "mean_vs_compiled": 0.9193,
+            "structure_preserving_share": 0.2131
+          },
+          "by_profile": {
+            "native-production": {
+              "answers": 390,
+              "mean_vs_authored": 0.9234,
+              "mean_vs_compiled": 0.9157,
+              "structure_preserving_share": 0.1821
+            },
+            "obfuscated-control-flow": {
+              "answers": 65,
+              "mean_vs_authored": 0.6589,
+              "mean_vs_compiled": 0.9546,
+              "structure_preserving_share": 0.8615
+            },
+            "terser-dense": {
+              "answers": 177,
+              "mean_vs_authored": 0.9306,
+              "mean_vs_compiled": 0.917,
+              "structure_preserving_share": 0.1525
+            }
+          }
+        },
+        "t3rl3d": {
+          "passing_answers": 623,
+          "mean_vs_authored": 0.9169,
+          "mean_vs_compiled": 0.8919,
+          "structure_preserving_share": 0.1541,
+          "paired_all_arms_pass": {
+            "cases": 549,
+            "mean_vs_authored": 0.9251,
+            "mean_vs_compiled": 0.8936,
+            "structure_preserving_share": 0.1366
+          },
+          "by_profile": {
+            "native-production": {
+              "answers": 390,
+              "mean_vs_authored": 0.9357,
+              "mean_vs_compiled": 0.8912,
+              "structure_preserving_share": 0.1128
+            },
+            "obfuscated-control-flow": {
+              "answers": 59,
+              "mean_vs_authored": 0.7115,
+              "mean_vs_compiled": 0.9001,
+              "structure_preserving_share": 0.6441
+            },
+            "terser-dense": {
+              "answers": 174,
+              "mean_vs_authored": 0.9445,
+              "mean_vs_compiled": 0.8909,
+              "structure_preserving_share": 0.0805
+            }
+          }
+        }
+      }
+    },
+    "raw_vs_resolved": {
+      "pairs_total": 52,
+      "models": {
+        "t2rep": {
+          "pairs": 52,
+          "raw_passed": 28,
+          "sr_passed": 39,
+          "raw_only": 3,
+          "sr_only": 14,
+          "raw_restored": 26,
+          "sr_restored": 29,
+          "tokens_raw": 27840,
+          "tokens_sr": 22511
+        },
+        "t3rl1": {
+          "pairs": 52,
+          "raw_passed": 37,
+          "sr_passed": 47,
+          "raw_only": 1,
+          "sr_only": 11,
+          "raw_restored": 35,
+          "sr_restored": 40,
+          "tokens_raw": 31658,
+          "tokens_sr": 23235
+        },
+        "t3rl2": {
+          "pairs": 52,
+          "raw_passed": 35,
+          "sr_passed": 44,
+          "raw_only": 3,
+          "sr_only": 12,
+          "raw_restored": 33,
+          "sr_restored": 36,
+          "tokens_raw": 36677,
+          "tokens_sr": 22203
+        },
+        "t3rl3b": {
+          "pairs": 52,
+          "raw_passed": 42,
+          "sr_passed": 46,
+          "raw_only": 2,
+          "sr_only": 6,
+          "raw_restored": 40,
+          "sr_restored": 46,
+          "tokens_raw": 33889,
+          "tokens_sr": 26157
+        },
+        "t3rl3c": {
+          "pairs": 52,
+          "raw_passed": 47,
+          "sr_passed": 43,
+          "raw_only": 5,
+          "sr_only": 1,
+          "raw_restored": 45,
+          "sr_restored": 42,
+          "tokens_raw": 34362,
+          "tokens_sr": 32891
+        },
+        "t3rl3d": {
+          "pairs": 52,
+          "raw_passed": 42,
+          "sr_passed": 44,
+          "raw_only": 3,
+          "sr_only": 5,
+          "raw_restored": 42,
+          "sr_restored": 42,
+          "tokens_raw": 32648,
+          "tokens_sr": 24360
+        }
+      }
+    },
+    "stress_v6": {
+      "cases": 161,
+      "models": {
+        "t2rep": {
+          "passed": 128,
+          "restored": 123,
+          "tokens": 50686,
+          "failed_at": {
+            "behavior": 25,
+            "linkage": 4,
+            "framing": 1,
+            "syntax": 2,
+            "typecheck": 1
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 107,
+              "restored": 104
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 21,
+              "restored": 19
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 63
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 65
+            }
+          },
+          "applications": 3
+        },
+        "t3rl1": {
+          "passed": 141,
+          "restored": 139,
+          "tokens": 54444,
+          "failed_at": {
+            "behavior": 16,
+            "syntax": 1,
+            "linkage": 3
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 114,
+              "restored": 113
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 27,
+              "restored": 26
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 65
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 76
+            }
+          },
+          "applications": 3
+        },
+        "t3rl2": {
+          "passed": 144,
+          "restored": 140,
+          "tokens": 58359,
+          "failed_at": {
+            "behavior": 11,
+            "linkage": 3,
+            "syntax": 2,
+            "framing": 1
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 116,
+              "restored": 114
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 28,
+              "restored": 26
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 65
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 79
+            }
+          },
+          "applications": 3
+        },
+        "t3rl3b": {
+          "passed": 149,
+          "restored": 146,
+          "tokens": 55397,
+          "failed_at": {
+            "behavior": 7,
+            "linkage": 5
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 117,
+              "restored": 116
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 32,
+              "restored": 30
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 65
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 84
+            }
+          },
+          "applications": 3
+        },
+        "t3rl3c": {
+          "passed": 154,
+          "restored": 151,
+          "tokens": 56202,
+          "failed_at": {
+            "behavior": 6,
+            "linkage": 1
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 117,
+              "restored": 116
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 37,
+              "restored": 35
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 65
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 89
+            }
+          },
+          "applications": 3
+        },
+        "t3rl3d": {
+          "passed": 149,
+          "restored": 148,
+          "tokens": 54252,
+          "failed_at": {
+            "behavior": 8,
+            "linkage": 4
+          },
+          "by_profile": {
+            "terser-dense": {
+              "cases": 120,
+              "passed": 116,
+              "restored": 115
+            },
+            "obfuscated-control-flow": {
+              "cases": 41,
+              "passed": 33,
+              "restored": 33
+            }
+          },
+          "by_contract": {
+            "local": {
+              "cases": 67,
+              "passed": 65
+            },
+            "linked": {
+              "cases": 94,
+              "passed": 84
+            }
+          },
+          "applications": 3
+        }
+      },
+      "vs_parent": {
+        "t2rep": {
+          "passed": {
+            "arm_only": 3,
+            "parent_only": 16,
+            "net": -13,
+            "sign_test_p": 0.0044
+          },
+          "restored": {
+            "arm_only": 2,
+            "parent_only": 18,
+            "net": -16,
+            "sign_test_p": 0.0004
+          }
+        },
+        "t3rl2": {
+          "passed": {
+            "arm_only": 8,
+            "parent_only": 5,
+            "net": 3,
+            "sign_test_p": 0.5811
+          },
+          "restored": {
+            "arm_only": 7,
+            "parent_only": 6,
+            "net": 1,
+            "sign_test_p": 1.0
+          }
+        },
+        "t3rl3b": {
+          "passed": {
+            "arm_only": 10,
+            "parent_only": 2,
+            "net": 8,
+            "sign_test_p": 0.0386
+          },
+          "restored": {
+            "arm_only": 9,
+            "parent_only": 2,
+            "net": 7,
+            "sign_test_p": 0.0654
+          }
+        },
+        "t3rl3c": {
+          "passed": {
+            "arm_only": 15,
+            "parent_only": 2,
+            "net": 13,
+            "sign_test_p": 0.0023
+          },
+          "restored": {
+            "arm_only": 14,
+            "parent_only": 2,
+            "net": 12,
+            "sign_test_p": 0.0042
+          }
+        },
+        "t3rl3d": {
+          "passed": {
+            "arm_only": 11,
+            "parent_only": 3,
+            "net": 8,
+            "sign_test_p": 0.0574
+          },
+          "restored": {
+            "arm_only": 11,
+            "parent_only": 2,
+            "net": 9,
+            "sign_test_p": 0.0225
+          }
+        }
+      },
+      "parent": "t3rl1"
+    }
+  },
+  "blinded_review_model_assisted": {
+    "packets": 60,
+    "raters": [
+      "model-assisted-1",
+      "model-assisted-2"
+    ],
+    "rater_kinds": [
+      "model-assisted"
+    ],
+    "by_origin": {
+      "control:authored": {
+        "rated": 60,
+        "mean_overall": 3.857,
+        "mean_semantic_fit": 3.483,
+        "misleading_rate": 0.117,
+        "overall_ci95": [
+          3.71,
+          4.003
+        ]
+      },
+      "control:compiled": {
+        "rated": 60,
+        "mean_overall": 1.463,
+        "mean_semantic_fit": 1.017,
+        "misleading_rate": 0,
+        "overall_ci95": [
+          1.387,
+          1.54
+        ]
+      },
+      "t2rep": {
+        "rated": 60,
+        "mean_overall": 3.783,
+        "mean_semantic_fit": 3.383,
+        "misleading_rate": 0.167,
+        "overall_ci95": [
+          3.6,
+          3.963
+        ]
+      },
+      "t3rl1": {
+        "rated": 60,
+        "mean_overall": 3.717,
+        "mean_semantic_fit": 3.35,
+        "misleading_rate": 0.2,
+        "overall_ci95": [
+          3.533,
+          3.903
+        ]
+      }
+    },
+    "paired_vs_compiled_floor": {
+      "t3rl1": {
+        "cases": 60,
+        "mean_delta": 2.253,
+        "ci95": [
+          2.077,
+          2.443
+        ]
+      },
+      "t2rep": {
+        "cases": 60,
+        "mean_delta": 2.32,
+        "ci95": [
+          2.133,
+          2.507
+        ]
+      }
+    },
+    "mechanical_vs_blinded": {
+      "items": 103,
+      "spearman_rename_coverage_vs_semantic_fit": 0.085
+    },
+    "status": "diagnostic only: model-assisted raters, no human agreement measured; human review not done"
+  },
+  "blinded_review_paired_deltas": {
+    "t3a_vs_t2rep": {
+      "packets": 60,
+      "arm": "t3rl1",
+      "reference": "t2rep",
+      "mean_overall_delta": -0.067,
+      "ci95": [
+        -0.207,
+        0.07
+      ],
+      "by_dimension": {
+        "semantic_fit": -0.033,
+        "consistency": -0.1,
+        "control_flow": -0.1,
+        "interface": 0,
+        "editability": -0.1
+      },
+      "by_rater": {
+        "model-assisted-1": 0.02,
+        "model-assisted-2": -0.153
+      },
+      "misleading_name_flags": {
+        "arm": 12,
+        "reference": 10
+      },
+      "note": "model-assisted raters, each packet rated by one rater; diagnostic only until human agreement is measured"
+    },
+    "t3c_vs_t3a": {
+      "packets": 40,
+      "arm": "t3rl3c",
+      "reference": "t3rl1",
+      "mean_overall_delta": -0.365,
+      "ci95": [
+        -0.515,
+        -0.22
+      ],
+      "by_dimension": {
+        "semantic_fit": -0.15,
+        "consistency": -0.325,
+        "control_flow": -0.65,
+        "interface": -0.2,
+        "editability": -0.5
+      },
+      "by_rater": {
+        "model-assisted-1": -0.34,
+        "model-assisted-2": -0.39
+      },
+      "misleading_name_flags": {
+        "arm": 8,
+        "reference": 10
+      },
+      "note": "model-assisted raters, each packet rated by one rater; diagnostic only until human agreement is measured"
+    },
+    "t3d_vs_t3a": {
+      "packets": 40,
+      "arm": "t3rl3d",
+      "reference": "t3rl1",
+      "mean_overall_delta": -0.25,
+      "ci95": [
+        -0.425,
+        -0.09
+      ],
+      "by_dimension": {
+        "semantic_fit": -0.175,
+        "consistency": -0.275,
+        "control_flow": -0.325,
+        "interface": -0.225,
+        "editability": -0.25
+      },
+      "by_rater": {
+        "model-assisted-1": -0.22,
+        "model-assisted-2": -0.28
+      },
+      "misleading_name_flags": {
+        "arm": 10,
+        "reference": 9
+      },
+      "note": "model-assisted raters, each packet rated by one rater; diagnostic only until human agreement is measured"
+    }
+  },
+  "caveats": [
+    "Screening evidence: paired counts of one temperature-0 attempt per case; sign tests are descriptive, not a population claim.",
+    "The comparison pool includes cases from development applications that earlier sets also used; the application families of the RL pool and of the development cases do not overlap.",
+    "Structure finding: behavior-and-rename reward lets the policy rename the compiled code and keep its minified control flow; the share of passing answers structurally closer to the compiled than to the authored source rises with every RL arm (see reports.structure). The structure term in T3d halves the excess but does not remove it and costs accuracy. The structure metric is mechanical and validated only against model-assisted blinded ratings (Spearman 0.80 on 40 packets).",
+    "Mechanical rename coverage is almost uncorrelated with blinded semantic-fit ratings: more renamed bindings is not shown to mean more readable code. Human review is the gate for any readability claim.",
+    "The repaired fraction of one-shot failures (pre-registered rule 5) is lower for the RL arms because their residue is smaller and harder; system-level passes after repair are higher.",
+    "JSX runtime modeling covers React automatic and classic only; Solid DOM templates, React Compiler caches, children arrays and mixed runtimes are unsupported and excluded.",
+    "Whole-application recovery, the enclosing-scope contract and held-out evaluation are not tested here. No production weights changed."
+  ]
+}

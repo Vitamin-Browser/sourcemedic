@@ -1,0 +1,1 @@
+../../service/src/shared_symbol_table.mjs

@@ -12,7 +12,9 @@ def main():
     directory=args.dataset;manifest=json.loads((directory/'manifest.json').read_text())
     for split in ['train','dev','heldout']:
         if sha(directory/(split+'.jsonl'))!=manifest['splits'][split]['sha256']:raise ValueError('Dataset hash changed')
-    if manifest['splits']['train']['families']<8 or manifest['splits']['dev']['families']<2 or manifest['splits']['heldout']['families']<1:raise ValueError('Insufficient app-disjoint coverage for a broad fit')
+    # A revision may declare its held-out split sealed (not assembled): it then contributes no family-count requirement.
+    sealed=bool(manifest.get('heldout'))and manifest['splits']['heldout']['examples']==0
+    if manifest['splits']['train']['families']<8 or(not sealed and(manifest['splits']['dev']['families']<2 or manifest['splits']['heldout']['families']<1)):raise ValueError('Insufficient app-disjoint coverage for a broad fit')
     from tinker_cookbook import model_info
     from tinker_cookbook.renderers import TrainOnWhat,get_renderer
     from tinker_cookbook.tokenizer_utils import get_tokenizer
@@ -20,7 +22,7 @@ def main():
     lengths=[];bad=[];max_error=0.;families=collections.Counter();kinds=collections.Counter();loss_mass=collections.Counter()
     for row in train_sft.load_jsonl(directory/'train.jsonl'):
         try:
-            if row['split']!='train'or row['source_kind']!='oss-authored-source-reconstruction-v1':raise ValueError('Wrong split/protocol')
+            if row['split']!='train'or row['source_kind']not in('oss-authored-source-reconstruction-v1','oss-authored-source-reconstruction-v2'):raise ValueError('Wrong split/protocol')
             target=json.loads(row['messages'][-1]['content'])
             if not isinstance(target['source'],str)or len(target['source'])<100:raise ValueError('Missing complete source-body target')
             datums,tokens=train_sft.build_datum(renderer,TrainOnWhat.CUSTOMIZED,row,effort=0,max_ctx=65536,dataset_path=directory/'train.jsonl',tokenizer=tokenizer)

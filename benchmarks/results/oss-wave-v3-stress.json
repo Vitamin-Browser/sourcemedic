@@ -1,0 +1,2223 @@
+{
+  "wave": "athelas-oss-source-v3",
+  "date": "2026-12-06",
+  "purpose": "Counts-only aggregate of the compiler-stress profiles (terser-dense, obfuscated-control-flow) built for the 21 qualified wave-v3 families from the captured native production builds and private evaluator maps, their extracted pairs, the teacher-adapted function rows, and the behavior verification of the train rows. No source, maps, case ids or private paths are included.",
+  "method": {
+    "terser-dense": "terser 3 compress passes with mangling on every captured asset, source maps composed to the pinned authored source",
+    "obfuscated-control-flow": "javascript-obfuscator (control-flow flattening 0.35, string array base64 with rotation, split strings) on assets that contain pinned first-party source and are at most 6 MB; other assets are kept unchanged",
+    "rows": "same builder as waves 1-2 (corrected contracts local and linked; teacher adapted to emitted outside names; deferred, never approximated)"
+  },
+  "splits_policy": "train families only in the train row directory, development families only in a separate development directory; no held-out split exists in this wave; development rows are evaluation material and are not verified or trained on",
+  "totals_by_split_profile": {
+    "train": {
+      "terser-dense": {
+        "pairs": 13455,
+        "function_pairs": 11794,
+        "module_pairs": 1661,
+        "considered": 11794,
+        "adapted": 6281,
+        "by_contract": {
+          "linked": 3941,
+          "local": 2340
+        },
+        "deferred": {
+          "enclosing_scope_dependency": 2984,
+          "adapt_references:unmapped_free_reference": 1130,
+          "adapt_references:jsx_tag_needs_capitalized_binding": 502,
+          "closure_unknown_runtime_name": 211,
+          "adapt_references:emitted_name_collision": 186,
+          "adapt_references:ambiguous_mapping": 166,
+          "conservative_types:undeclared_name_outside_type_position": 155,
+          "unknown_runtime_name": 33,
+          "adapt_references:authored_unparseable": 11
+        },
+        "files_transformed": 1283,
+        "files_unchanged": 0,
+        "families_built": 16,
+        "families_failed": 0
+      },
+      "obfuscated-control-flow": {
+        "pairs": 4211,
+        "function_pairs": 3669,
+        "module_pairs": 542,
+        "considered": 3669,
+        "adapted": 2097,
+        "by_contract": {
+          "linked": 2044,
+          "local": 53
+        },
+        "deferred": {
+          "enclosing_scope_dependency": 1009,
+          "adapt_references:unmapped_free_reference": 324,
+          "adapt_references:ambiguous_mapping": 83,
+          "adapt_references:jsx_tag_needs_capitalized_binding": 78,
+          "conservative_types:undeclared_name_outside_type_position": 57,
+          "unknown_runtime_name": 15,
+          "closure_unknown_runtime_name": 6
+        },
+        "files_transformed": 611,
+        "files_unchanged": 672,
+        "families_built": 16,
+        "families_failed": 0
+      }
+    },
+    "dev": {
+      "terser-dense": {
+        "pairs": 13095,
+        "function_pairs": 11641,
+        "module_pairs": 1454,
+        "considered": 11641,
+        "adapted": 5975,
+        "by_contract": {
+          "linked": 3127,
+          "local": 2848
+        },
+        "deferred": {
+          "enclosing_scope_dependency": 2657,
+          "adapt_references:unmapped_free_reference": 2113,
+          "adapt_references:jsx_tag_needs_capitalized_binding": 511,
+          "conservative_types:undeclared_name_outside_type_position": 123,
+          "adapt_references:ambiguous_mapping": 104,
+          "unknown_runtime_name": 62,
+          "closure_unknown_runtime_name": 43,
+          "adapt_references:emitted_name_collision": 22
+        },
+        "files_transformed": 750,
+        "files_unchanged": 0,
+        "families_built": 5,
+        "families_failed": 0
+      },
+      "obfuscated-control-flow": {
+        "pairs": 1530,
+        "function_pairs": 1327,
+        "module_pairs": 203,
+        "considered": 1327,
+        "adapted": 781,
+        "by_contract": {
+          "linked": 746,
+          "local": 35
+        },
+        "deferred": {
+          "enclosing_scope_dependency": 333,
+          "adapt_references:unmapped_free_reference": 127,
+          "conservative_types:undeclared_name_outside_type_position": 54,
+          "unknown_runtime_name": 15,
+          "closure_unknown_runtime_name": 9,
+          "adapt_references:jsx_tag_needs_capitalized_binding": 6,
+          "adapt_references:emitted_name_collision": 2
+        },
+        "files_transformed": 97,
+        "files_unchanged": 329,
+        "families_built": 4,
+        "families_failed": 1
+      }
+    }
+  },
+  "families": [
+    {
+      "repo": "wealthfolio/wealthfolio",
+      "split": "dev",
+      "revision": "7f54d85c27451630f93981473b2465988411d8ae",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 240,
+            "assets_transformed": 240,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 17346550
+          },
+          "pairs": {
+            "total": 3763,
+            "function": 3419,
+            "module": 344
+          },
+          "extraction_rejections": {
+            "function_target_size": 6313,
+            "function_header_owner_mismatch": 3191,
+            "not_pinned_first_party_source": 2880,
+            "complete_dependency_context_bound": 1479,
+            "low_function_line_alignment": 855,
+            "module_not_bounded_or_not_sufficiently_aligned": 539,
+            "insufficient_function_alignment": 373,
+            "ambiguous_function_scope_alignment": 186,
+            "function_interface_arity_mismatch": 26,
+            "no_bounded_complete_compiled_carrier": 8,
+            "function_body_crosses_compiled_boundary": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 3419,
+            "adapted": 2075,
+            "by_contract": {
+              "linked": 1368,
+              "local": 707
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 632,
+              "adapt_references:unmapped_free_reference": 343,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 287,
+              "adapt_references:ambiguous_mapping": 31,
+              "conservative_types:undeclared_name_outside_type_position": 21,
+              "adapt_references:emitted_name_collision": 9,
+              "closure_unknown_runtime_name": 2,
+              "unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 18
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 240,
+            "assets_transformed": 5,
+            "assets_unchanged_no_pinned_source": 235,
+            "transformed_bytes": 19840673
+          },
+          "pairs": {
+            "total": 9,
+            "function": 9,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "context_index_asset_bound": 3887,
+            "not_pinned_first_party_source": 1938,
+            "complete_dependency_context_bound": 723,
+            "function_target_size": 645,
+            "low_function_line_alignment": 390,
+            "function_header_owner_mismatch": 338,
+            "insufficient_function_alignment": 140,
+            "module_not_bounded_or_not_sufficiently_aligned": 117,
+            "ambiguous_function_scope_alignment": 65,
+            "no_bounded_complete_compiled_carrier": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 9,
+            "adapted": 5,
+            "by_contract": {
+              "linked": 5
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 4
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "Ajaxy/telegram-tt",
+      "split": "dev",
+      "revision": "f67802b364a51aa74f2dce30efeaeb648b8a4862",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 180,
+            "assets_transformed": 180,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 8778065
+          },
+          "pairs": {
+            "total": 8362,
+            "function": 7375,
+            "module": 987
+          },
+          "extraction_rejections": {
+            "function_target_size": 7618,
+            "function_header_owner_mismatch": 5996,
+            "low_function_line_alignment": 1804,
+            "complete_dependency_context_bound": 1384,
+            "module_not_bounded_or_not_sufficiently_aligned": 1143,
+            "not_pinned_first_party_source": 597,
+            "ambiguous_function_scope_alignment": 593,
+            "insufficient_function_alignment": 526,
+            "function_interface_arity_mismatch": 189,
+            "no_bounded_complete_compiled_carrier": 47,
+            "function_body_crosses_compiled_boundary": 35,
+            "expanded_complete_context_bound": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 7375,
+            "adapted": 3379,
+            "by_contract": {
+              "linked": 1402,
+              "local": 1977
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 1896,
+              "adapt_references:unmapped_free_reference": 1616,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 197,
+              "conservative_types:undeclared_name_outside_type_position": 96,
+              "adapt_references:ambiguous_mapping": 73,
+              "unknown_runtime_name": 60,
+              "closure_unknown_runtime_name": 39,
+              "adapt_references:emitted_name_collision": 13
+            },
+            "duplicate_prompts_dropped": 6
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 180,
+            "assets_transformed": 89,
+            "assets_unchanged_no_pinned_source": 91,
+            "transformed_bytes": 22052618
+          },
+          "pairs": {
+            "total": 1517,
+            "function": 1316,
+            "module": 201
+          },
+          "extraction_rejections": {
+            "function_target_size": 7610,
+            "function_header_owner_mismatch": 6986,
+            "complete_dependency_context_bound": 5910,
+            "low_function_line_alignment": 3089,
+            "module_not_bounded_or_not_sufficiently_aligned": 1357,
+            "not_pinned_first_party_source": 593,
+            "ambiguous_function_scope_alignment": 559,
+            "insufficient_function_alignment": 542,
+            "no_bounded_complete_compiled_carrier": 40,
+            "function_interface_arity_mismatch": 38,
+            "function_body_crosses_compiled_boundary": 21,
+            "expanded_complete_context_bound": 6
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 1316,
+            "adapted": 774,
+            "by_contract": {
+              "linked": 740,
+              "local": 34
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 329,
+              "adapt_references:unmapped_free_reference": 127,
+              "conservative_types:undeclared_name_outside_type_position": 54,
+              "unknown_runtime_name": 15,
+              "closure_unknown_runtime_name": 9,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 6,
+              "adapt_references:emitted_name_collision": 2
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "Redocly/redoc",
+      "split": "dev",
+      "revision": "0bbf0617684310b268fa6d6f66773e796898a411",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 2314090
+          },
+          "pairs": {
+            "total": 962,
+            "function": 840,
+            "module": 122
+          },
+          "extraction_rejections": {
+            "function_target_size": 905,
+            "function_header_owner_mismatch": 777,
+            "not_pinned_first_party_source": 714,
+            "complete_dependency_context_bound": 293,
+            "module_not_bounded_or_not_sufficiently_aligned": 248,
+            "low_function_line_alignment": 178,
+            "ambiguous_function_scope_alignment": 46,
+            "insufficient_function_alignment": 27,
+            "no_bounded_complete_compiled_carrier": 4,
+            "function_body_crosses_compiled_boundary": 3,
+            "function_interface_arity_mismatch": 3
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 840,
+            "adapted": 519,
+            "by_contract": {
+              "linked": 357,
+              "local": 162
+            },
+            "deferred": {
+              "adapt_references:unmapped_free_reference": 154,
+              "enclosing_scope_dependency": 129,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 27,
+              "conservative_types:undeclared_name_outside_type_position": 6,
+              "closure_unknown_runtime_name": 2
+            },
+            "duplicate_prompts_dropped": 3
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 5887151
+          },
+          "pairs": {
+            "total": 4,
+            "function": 2,
+            "module": 2
+          },
+          "extraction_rejections": {
+            "function_header_owner_mismatch": 1033,
+            "function_target_size": 905,
+            "not_pinned_first_party_source": 715,
+            "complete_dependency_context_bound": 660,
+            "low_function_line_alignment": 475,
+            "module_not_bounded_or_not_sufficiently_aligned": 281,
+            "insufficient_function_alignment": 41,
+            "ambiguous_function_scope_alignment": 40,
+            "function_interface_arity_mismatch": 4,
+            "no_bounded_complete_compiled_carrier": 3
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 2,
+            "adapted": 2,
+            "by_contract": {
+              "linked": 1,
+              "local": 1
+            },
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "LemmyNet/lemmy-ui",
+      "split": "dev",
+      "revision": "b76f12980d85c5ecde93a0671ea9f393c9c3e46d",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 324,
+            "assets_transformed": 324,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 12046052
+          },
+          "pairs": {
+            "total": 2,
+            "function": 1,
+            "module": 1
+          },
+          "extraction_rejections": {
+            "function_target_size": 3290,
+            "not_pinned_first_party_source": 2279,
+            "complete_dependency_context_bound": 1955,
+            "low_function_line_alignment": 506,
+            "module_not_bounded_or_not_sufficiently_aligned": 400,
+            "ambiguous_function_scope_alignment": 293,
+            "function_interface_arity_mismatch": 107,
+            "insufficient_function_alignment": 65,
+            "no_bounded_complete_compiled_carrier": 8,
+            "function_header_owner_mismatch": 7
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 1,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {
+              "unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "failed",
+            "failure_class": "obfuscator_output_rejected_by_babel_parser (emitted async computed-key class member; the input asset parses)"
+          }
+        }
+      }
+    },
+    {
+      "repo": "opensheetmusicdisplay/opensheetmusicdisplay",
+      "split": "dev",
+      "revision": "3bfed9f002360c06ee036272fb412d4e2d2edb83",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 5,
+            "assets_transformed": 5,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 3872523
+          },
+          "pairs": {
+            "total": 6,
+            "function": 6,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "function_target_size": 867,
+            "module_not_bounded_or_not_sufficiently_aligned": 593,
+            "complete_dependency_context_bound": 581,
+            "not_pinned_first_party_source": 274,
+            "function_header_owner_mismatch": 76,
+            "low_function_line_alignment": 56,
+            "ambiguous_function_scope_alignment": 32,
+            "no_bounded_complete_compiled_carrier": 6,
+            "insufficient_function_alignment": 5,
+            "function_interface_arity_mismatch": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 6,
+            "adapted": 2,
+            "by_contract": {
+              "local": 2
+            },
+            "deferred": {},
+            "duplicate_prompts_dropped": 4
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 5,
+            "assets_transformed": 2,
+            "assets_unchanged_no_pinned_source": 3,
+            "transformed_bytes": 10431263
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "function_target_size": 867,
+            "module_not_bounded_or_not_sufficiently_aligned": 593,
+            "complete_dependency_context_bound": 527,
+            "not_pinned_first_party_source": 274,
+            "low_function_line_alignment": 94,
+            "function_header_owner_mismatch": 78,
+            "ambiguous_function_scope_alignment": 51,
+            "no_bounded_complete_compiled_carrier": 6,
+            "insufficient_function_alignment": 4,
+            "function_body_crosses_compiled_boundary": 2,
+            "function_interface_arity_mismatch": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "monkeytypegame/monkeytype",
+      "split": "train",
+      "revision": "8c0dd42833255c6578dd72ba46446098a7ac55f1",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 17,
+            "assets_transformed": 17,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 2759821
+          },
+          "pairs": {
+            "total": 216,
+            "function": 195,
+            "module": 21
+          },
+          "extraction_rejections": {
+            "function_target_size": 1588,
+            "function_header_owner_mismatch": 862,
+            "not_pinned_first_party_source": 819,
+            "complete_dependency_context_bound": 770,
+            "low_function_line_alignment": 417,
+            "module_not_bounded_or_not_sufficiently_aligned": 249,
+            "function_interface_arity_mismatch": 87,
+            "insufficient_function_alignment": 83,
+            "ambiguous_function_scope_alignment": 75,
+            "function_body_crosses_compiled_boundary": 8,
+            "no_bounded_complete_compiled_carrier": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 195,
+            "adapted": 143,
+            "by_contract": {
+              "linked": 37,
+              "local": 106
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 33,
+              "adapt_references:unmapped_free_reference": 10,
+              "conservative_types:undeclared_name_outside_type_position": 7,
+              "adapt_references:emitted_name_collision": 1
+            },
+            "duplicate_prompts_dropped": 1
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 17,
+            "assets_transformed": 3,
+            "assets_unchanged_no_pinned_source": 14,
+            "transformed_bytes": 3086607
+          },
+          "pairs": {
+            "total": 16,
+            "function": 11,
+            "module": 5
+          },
+          "extraction_rejections": {
+            "function_target_size": 1588,
+            "function_header_owner_mismatch": 890,
+            "not_pinned_first_party_source": 820,
+            "complete_dependency_context_bound": 783,
+            "low_function_line_alignment": 513,
+            "module_not_bounded_or_not_sufficiently_aligned": 344,
+            "insufficient_function_alignment": 82,
+            "function_interface_arity_mismatch": 74,
+            "ambiguous_function_scope_alignment": 67,
+            "no_bounded_complete_compiled_carrier": 4,
+            "function_body_crosses_compiled_boundary": 3
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 11,
+            "adapted": 7,
+            "by_contract": {
+              "linked": 1,
+              "local": 6
+            },
+            "deferred": {
+              "conservative_types:undeclared_name_outside_type_position": 3,
+              "adapt_references:unmapped_free_reference": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "Sonarr/Sonarr",
+      "split": "train",
+      "revision": "03f822c78293981e6e1459fbce59d11476b2107f",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 9,
+            "assets_transformed": 9,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 3127437
+          },
+          "pairs": {
+            "total": 674,
+            "function": 534,
+            "module": 140
+          },
+          "extraction_rejections": {
+            "function_target_size": 1975,
+            "complete_dependency_context_bound": 968,
+            "not_pinned_first_party_source": 734,
+            "function_header_owner_mismatch": 708,
+            "low_function_line_alignment": 412,
+            "module_not_bounded_or_not_sufficiently_aligned": 356,
+            "ambiguous_function_scope_alignment": 164,
+            "insufficient_function_alignment": 77,
+            "function_body_crosses_compiled_boundary": 70,
+            "ambiguous_duplicate_authored_file": 5,
+            "function_interface_arity_mismatch": 2,
+            "no_bounded_complete_compiled_carrier": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 534,
+            "adapted": 299,
+            "by_contract": {
+              "linked": 225,
+              "local": 74
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 111,
+              "closure_unknown_runtime_name": 71,
+              "adapt_references:unmapped_free_reference": 26,
+              "adapt_references:ambiguous_mapping": 11,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 8,
+              "conservative_types:undeclared_name_outside_type_position": 2,
+              "adapt_references:emitted_name_collision": 1
+            },
+            "duplicate_prompts_dropped": 5
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 9,
+            "assets_transformed": 3,
+            "assets_unchanged_no_pinned_source": 6,
+            "transformed_bytes": 7602095
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "context_index_asset_bound": 1267,
+            "not_pinned_first_party_source": 349,
+            "function_target_size": 6,
+            "complete_dependency_context_bound": 3,
+            "low_function_line_alignment": 3,
+            "module_not_bounded_or_not_sufficiently_aligned": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "morpheus65535/bazarr",
+      "split": "train",
+      "revision": "bfe4593b04caa16eb4a09c2a233777b0bd7723b6",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 17,
+            "assets_transformed": 17,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 1698653
+          },
+          "pairs": {
+            "total": 492,
+            "function": 330,
+            "module": 162
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 977,
+            "function_target_size": 632,
+            "function_header_owner_mismatch": 439,
+            "low_function_line_alignment": 232,
+            "module_not_bounded_or_not_sufficiently_aligned": 59,
+            "ambiguous_function_scope_alignment": 37,
+            "complete_dependency_context_bound": 15,
+            "insufficient_function_alignment": 14,
+            "function_interface_arity_mismatch": 3,
+            "ambiguous_duplicate_authored_file": 2,
+            "function_body_crosses_compiled_boundary": 1,
+            "no_bounded_complete_compiled_carrier": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 330,
+            "adapted": 147,
+            "by_contract": {
+              "linked": 109,
+              "local": 38
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 101,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 39,
+              "adapt_references:unmapped_free_reference": 39,
+              "adapt_references:ambiguous_mapping": 1
+            },
+            "duplicate_prompts_dropped": 3
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 17,
+            "assets_transformed": 4,
+            "assets_unchanged_no_pinned_source": 13,
+            "transformed_bytes": 1284950
+          },
+          "pairs": {
+            "total": 11,
+            "function": 6,
+            "module": 5
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 981,
+            "function_target_size": 632,
+            "complete_dependency_context_bound": 528,
+            "function_header_owner_mismatch": 392,
+            "low_function_line_alignment": 259,
+            "module_not_bounded_or_not_sufficiently_aligned": 62,
+            "ambiguous_function_scope_alignment": 27,
+            "insufficient_function_alignment": 11,
+            "ambiguous_duplicate_authored_file": 2,
+            "function_body_crosses_compiled_boundary": 2,
+            "no_bounded_complete_compiled_carrier": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 6,
+            "adapted": 5,
+            "by_contract": {
+              "linked": 4,
+              "local": 1
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "marimo-team/marimo",
+      "split": "train",
+      "revision": "748136961df0b38703f1306b815d152c49d29582",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 411,
+            "assets_transformed": 411,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 20737587
+          },
+          "pairs": {
+            "total": 1954,
+            "function": 1585,
+            "module": 369
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 3436,
+            "function_target_size": 3230,
+            "function_header_owner_mismatch": 2128,
+            "low_function_line_alignment": 911,
+            "module_not_bounded_or_not_sufficiently_aligned": 644,
+            "complete_dependency_context_bound": 602,
+            "ambiguous_function_scope_alignment": 487,
+            "function_body_crosses_compiled_boundary": 210,
+            "function_interface_arity_mismatch": 203,
+            "insufficient_function_alignment": 169,
+            "no_bounded_complete_compiled_carrier": 12
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 1585,
+            "adapted": 965,
+            "by_contract": {
+              "linked": 491,
+              "local": 474
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 329,
+              "adapt_references:unmapped_free_reference": 179,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 65,
+              "adapt_references:ambiguous_mapping": 15,
+              "adapt_references:authored_unparseable": 11,
+              "conservative_types:undeclared_name_outside_type_position": 8,
+              "closure_unknown_runtime_name": 6,
+              "adapt_references:emitted_name_collision": 2,
+              "unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 4
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 411,
+            "assets_transformed": 126,
+            "assets_unchanged_no_pinned_source": 285,
+            "transformed_bytes": 36048151
+          },
+          "pairs": {
+            "total": 474,
+            "function": 368,
+            "module": 106
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 3427,
+            "function_target_size": 3220,
+            "function_header_owner_mismatch": 2075,
+            "complete_dependency_context_bound": 1629,
+            "low_function_line_alignment": 1473,
+            "module_not_bounded_or_not_sufficiently_aligned": 759,
+            "ambiguous_function_scope_alignment": 361,
+            "function_interface_arity_mismatch": 193,
+            "insufficient_function_alignment": 193,
+            "function_body_crosses_compiled_boundary": 141,
+            "no_bounded_complete_compiled_carrier": 13,
+            "expanded_complete_context_bound": 2,
+            "context_index_asset_bound": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 368,
+            "adapted": 265,
+            "by_contract": {
+              "linked": 241,
+              "local": 24
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 74,
+              "adapt_references:unmapped_free_reference": 13,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 6,
+              "conservative_types:undeclared_name_outside_type_position": 6,
+              "adapt_references:ambiguous_mapping": 3,
+              "closure_unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "bluewave-labs/Checkmate",
+      "split": "train",
+      "revision": "4237e8a1fc6d455dd371c7174b1a646321aab68b",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 3,
+            "assets_transformed": 3,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 5291372
+          },
+          "pairs": {
+            "total": 238,
+            "function": 219,
+            "module": 19
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 1242,
+            "complete_dependency_context_bound": 873,
+            "function_target_size": 778,
+            "low_function_line_alignment": 108,
+            "function_header_owner_mismatch": 80,
+            "module_not_bounded_or_not_sufficiently_aligned": 67,
+            "ambiguous_function_scope_alignment": 39,
+            "insufficient_function_alignment": 21,
+            "function_interface_arity_mismatch": 9,
+            "no_bounded_complete_compiled_carrier": 1,
+            "function_body_crosses_compiled_boundary": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 219,
+            "adapted": 134,
+            "by_contract": {
+              "linked": 94,
+              "local": 40
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 44,
+              "adapt_references:unmapped_free_reference": 38,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 3
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 3,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 2,
+            "transformed_bytes": 12326685
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "context_index_asset_bound": 1146,
+            "not_pinned_first_party_source": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "henrygd/beszel",
+      "split": "train",
+      "revision": "4c8b62b42ead4f6440a16eaca4c0d97d13ebf0a2",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 96,
+            "assets_transformed": 96,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 2983359
+          },
+          "pairs": {
+            "total": 732,
+            "function": 688,
+            "module": 44
+          },
+          "extraction_rejections": {
+            "function_target_size": 939,
+            "not_pinned_first_party_source": 676,
+            "low_function_line_alignment": 152,
+            "complete_dependency_context_bound": 78,
+            "module_not_bounded_or_not_sufficiently_aligned": 76,
+            "ambiguous_function_scope_alignment": 50,
+            "function_header_owner_mismatch": 46,
+            "function_body_crosses_compiled_boundary": 10,
+            "no_bounded_complete_compiled_carrier": 7,
+            "insufficient_function_alignment": 6,
+            "function_interface_arity_mismatch": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 688,
+            "adapted": 323,
+            "by_contract": {
+              "linked": 173,
+              "local": 150
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 146,
+              "adapt_references:unmapped_free_reference": 131,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 58,
+              "conservative_types:undeclared_name_outside_type_position": 8,
+              "adapt_references:emitted_name_collision": 6,
+              "adapt_references:ambiguous_mapping": 6,
+              "closure_unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 9
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 96,
+            "assets_transformed": 40,
+            "assets_unchanged_no_pinned_source": 56,
+            "transformed_bytes": 4391967
+          },
+          "pairs": {
+            "total": 419,
+            "function": 397,
+            "module": 22
+          },
+          "extraction_rejections": {
+            "function_target_size": 939,
+            "not_pinned_first_party_source": 676,
+            "complete_dependency_context_bound": 286,
+            "low_function_line_alignment": 220,
+            "module_not_bounded_or_not_sufficiently_aligned": 84,
+            "ambiguous_function_scope_alignment": 75,
+            "function_header_owner_mismatch": 43,
+            "function_body_crosses_compiled_boundary": 13,
+            "no_bounded_complete_compiled_carrier": 8,
+            "insufficient_function_alignment": 7,
+            "expanded_complete_context_bound": 5,
+            "function_interface_arity_mismatch": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 397,
+            "adapted": 221,
+            "by_contract": {
+              "linked": 218,
+              "local": 3
+            },
+            "deferred": {
+              "adapt_references:unmapped_free_reference": 92,
+              "enclosing_scope_dependency": 61,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 12,
+              "adapt_references:ambiguous_mapping": 8,
+              "conservative_types:undeclared_name_outside_type_position": 3
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "tinode/webapp",
+      "split": "train",
+      "revision": "36ac427915dadcd576ef72c1b1414260fa3ae5bd",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 36,
+            "assets_transformed": 36,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 1069705
+          },
+          "pairs": {
+            "total": 238,
+            "function": 192,
+            "module": 46
+          },
+          "extraction_rejections": {
+            "function_target_size": 278,
+            "not_pinned_first_party_source": 119,
+            "module_not_bounded_or_not_sufficiently_aligned": 64,
+            "low_function_line_alignment": 38,
+            "complete_dependency_context_bound": 23,
+            "ambiguous_function_scope_alignment": 7,
+            "insufficient_function_alignment": 3,
+            "function_body_crosses_compiled_boundary": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 192,
+            "adapted": 88,
+            "by_contract": {
+              "linked": 35,
+              "local": 53
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 91,
+              "adapt_references:unmapped_free_reference": 6,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 3,
+              "unknown_runtime_name": 2
+            },
+            "duplicate_prompts_dropped": 2
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 36,
+            "assets_transformed": 15,
+            "assets_unchanged_no_pinned_source": 21,
+            "transformed_bytes": 1202507
+          },
+          "pairs": {
+            "total": 61,
+            "function": 52,
+            "module": 9
+          },
+          "extraction_rejections": {
+            "function_target_size": 278,
+            "complete_dependency_context_bound": 155,
+            "not_pinned_first_party_source": 119,
+            "module_not_bounded_or_not_sufficiently_aligned": 71,
+            "low_function_line_alignment": 42,
+            "function_body_crosses_compiled_boundary": 16,
+            "ambiguous_function_scope_alignment": 10,
+            "insufficient_function_alignment": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 52,
+            "adapted": 28,
+            "by_contract": {
+              "linked": 28
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 23,
+              "adapt_references:unmapped_free_reference": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "getfider/fider",
+      "split": "train",
+      "revision": "b1f43c9bff39016422f4cb056e5f920cee744a36",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 59,
+            "assets_transformed": 59,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 1535192
+          },
+          "pairs": {
+            "total": 511,
+            "function": 452,
+            "module": 59
+          },
+          "extraction_rejections": {
+            "function_target_size": 410,
+            "not_pinned_first_party_source": 193,
+            "low_function_line_alignment": 153,
+            "module_not_bounded_or_not_sufficiently_aligned": 129,
+            "function_header_owner_mismatch": 35,
+            "ambiguous_function_scope_alignment": 22,
+            "insufficient_function_alignment": 15,
+            "function_interface_arity_mismatch": 11,
+            "no_bounded_complete_compiled_carrier": 7
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 452,
+            "adapted": 44,
+            "by_contract": {
+              "linked": 10,
+              "local": 34
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 406,
+              "adapt_references:emitted_name_collision": 1,
+              "unknown_runtime_name": 1
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 59,
+            "assets_transformed": 35,
+            "assets_unchanged_no_pinned_source": 24,
+            "transformed_bytes": 2674819
+          },
+          "pairs": {
+            "total": 169,
+            "function": 146,
+            "module": 23
+          },
+          "extraction_rejections": {
+            "function_target_size": 410,
+            "complete_dependency_context_bound": 260,
+            "low_function_line_alignment": 194,
+            "not_pinned_first_party_source": 193,
+            "module_not_bounded_or_not_sufficiently_aligned": 159,
+            "function_header_owner_mismatch": 34,
+            "ambiguous_function_scope_alignment": 30,
+            "function_interface_arity_mismatch": 11,
+            "insufficient_function_alignment": 11,
+            "no_bounded_complete_compiled_carrier": 6,
+            "expanded_complete_context_bound": 5,
+            "function_body_crosses_compiled_boundary": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 146,
+            "adapted": 12,
+            "by_contract": {
+              "linked": 10,
+              "local": 2
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 134
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "Tonejs/Tone.js",
+      "split": "train",
+      "revision": "8a5f0c8db4a3c3bda1f6f5a483dbbb450d51c126",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 355634
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 272,
+            "function_target_size": 210,
+            "module_not_bounded_or_not_sufficiently_aligned": 178,
+            "complete_dependency_context_bound": 99,
+            "low_function_line_alignment": 23,
+            "ambiguous_function_scope_alignment": 11,
+            "insufficient_function_alignment": 5,
+            "function_header_owner_mismatch": 1,
+            "function_interface_arity_mismatch": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 972093
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "not_pinned_first_party_source": 272,
+            "function_target_size": 210,
+            "module_not_bounded_or_not_sufficiently_aligned": 178,
+            "complete_dependency_context_bound": 81,
+            "low_function_line_alignment": 43,
+            "ambiguous_function_scope_alignment": 8,
+            "insufficient_function_alignment": 6,
+            "function_header_owner_mismatch": 1,
+            "function_interface_arity_mismatch": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "moment/luxon",
+      "split": "train",
+      "revision": "f427515a38f6a671f8de663e6bcc040ed81f114e",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 9,
+            "assets_transformed": 9,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 737839
+          },
+          "pairs": {
+            "total": 425,
+            "function": 407,
+            "module": 18
+          },
+          "extraction_rejections": {
+            "function_target_size": 444,
+            "complete_dependency_context_bound": 387,
+            "module_not_bounded_or_not_sufficiently_aligned": 117,
+            "ambiguous_function_scope_alignment": 55,
+            "function_interface_arity_mismatch": 32,
+            "low_function_line_alignment": 11,
+            "no_bounded_complete_compiled_carrier": 9,
+            "insufficient_function_alignment": 6,
+            "missing_embedded_source": 3,
+            "function_header_owner_mismatch": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 407,
+            "adapted": 335,
+            "by_contract": {
+              "linked": 236,
+              "local": 99
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 54,
+              "adapt_references:unmapped_free_reference": 7
+            },
+            "duplicate_prompts_dropped": 11
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 9,
+            "assets_transformed": 6,
+            "assets_unchanged_no_pinned_source": 3,
+            "transformed_bytes": 1522951
+          },
+          "pairs": {
+            "total": 299,
+            "function": 286,
+            "module": 13
+          },
+          "extraction_rejections": {
+            "complete_dependency_context_bound": 455,
+            "function_target_size": 444,
+            "module_not_bounded_or_not_sufficiently_aligned": 119,
+            "low_function_line_alignment": 79,
+            "ambiguous_function_scope_alignment": 57,
+            "no_bounded_complete_compiled_carrier": 12,
+            "function_interface_arity_mismatch": 12,
+            "insufficient_function_alignment": 8,
+            "function_header_owner_mismatch": 3,
+            "missing_embedded_source": 3
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 286,
+            "adapted": 259,
+            "by_contract": {
+              "linked": 259
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 27
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "josdejong/mathjs",
+      "split": "train",
+      "revision": "40bab9c5739ced66621e1426e343f204aa74c2d5",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 653977
+          },
+          "pairs": {
+            "total": 30,
+            "function": 30,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "function_target_size": 1257,
+            "complete_dependency_context_bound": 1234,
+            "module_not_bounded_or_not_sufficiently_aligned": 655,
+            "ambiguous_function_scope_alignment": 289,
+            "no_bounded_complete_compiled_carrier": 72,
+            "function_interface_arity_mismatch": 48,
+            "low_function_line_alignment": 38,
+            "not_pinned_first_party_source": 33,
+            "insufficient_function_alignment": 23,
+            "function_header_owner_mismatch": 1,
+            "function_body_crosses_compiled_boundary": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 30,
+            "adapted": 26,
+            "by_contract": {
+              "local": 26
+            },
+            "deferred": {},
+            "duplicate_prompts_dropped": 4
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 1,
+            "assets_transformed": 1,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 2159212
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "function_target_size": 1257,
+            "complete_dependency_context_bound": 1103,
+            "module_not_bounded_or_not_sufficiently_aligned": 654,
+            "low_function_line_alignment": 243,
+            "ambiguous_function_scope_alignment": 235,
+            "no_bounded_complete_compiled_carrier": 77,
+            "function_interface_arity_mismatch": 47,
+            "not_pinned_first_party_source": 33,
+            "insufficient_function_alignment": 25,
+            "function_body_crosses_compiled_boundary": 5,
+            "function_header_owner_mismatch": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "bradymholt/cRonstrue",
+      "split": "train",
+      "revision": "3595b0a20f92232e266d3847d9f867f55cae132b",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 4,
+            "assets_transformed": 4,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 446086
+          },
+          "pairs": {
+            "total": 47,
+            "function": 35,
+            "module": 12
+          },
+          "extraction_rejections": {
+            "function_target_size": 180,
+            "module_not_bounded_or_not_sufficiently_aligned": 100,
+            "complete_dependency_context_bound": 49,
+            "not_pinned_first_party_source": 8,
+            "ambiguous_function_scope_alignment": 4,
+            "function_body_crosses_compiled_boundary": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 35,
+            "adapted": 1,
+            "by_contract": {
+              "local": 1
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 33
+            },
+            "duplicate_prompts_dropped": 1
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 4,
+            "assets_transformed": 4,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 1272937
+          },
+          "pairs": {
+            "total": 0,
+            "function": 0,
+            "module": 0
+          },
+          "extraction_rejections": {
+            "function_target_size": 180,
+            "module_not_bounded_or_not_sufficiently_aligned": 112,
+            "complete_dependency_context_bound": 82,
+            "not_pinned_first_party_source": 8,
+            "low_function_line_alignment": 6,
+            "function_body_crosses_compiled_boundary": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 0,
+            "adapted": 0,
+            "by_contract": {},
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "Mintplex-Labs/anything-llm",
+      "split": "train",
+      "revision": "b01447009150507ae0cfd1304e3492fcaf2a92d8",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 91,
+            "assets_transformed": 91,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 8958109
+          },
+          "pairs": {
+            "total": 3054,
+            "function": 2727,
+            "module": 327
+          },
+          "extraction_rejections": {
+            "function_target_size": 3026,
+            "not_pinned_first_party_source": 1535,
+            "complete_dependency_context_bound": 609,
+            "function_header_owner_mismatch": 300,
+            "ambiguous_function_scope_alignment": 234,
+            "module_not_bounded_or_not_sufficiently_aligned": 205,
+            "low_function_line_alignment": 172,
+            "insufficient_function_alignment": 22,
+            "no_bounded_complete_compiled_carrier": 8,
+            "function_body_crosses_compiled_boundary": 7,
+            "function_interface_arity_mismatch": 5,
+            "ambiguous_duplicate_authored_file": 4
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 2727,
+            "adapted": 1465,
+            "by_contract": {
+              "linked": 871,
+              "local": 594
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 604,
+              "adapt_references:unmapped_free_reference": 239,
+              "adapt_references:ambiguous_mapping": 114,
+              "closure_unknown_runtime_name": 114,
+              "adapt_references:emitted_name_collision": 81,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 78,
+              "unknown_runtime_name": 2
+            },
+            "duplicate_prompts_dropped": 30
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 91,
+            "assets_transformed": 60,
+            "assets_unchanged_no_pinned_source": 31,
+            "transformed_bytes": 20595664
+          },
+          "pairs": {
+            "total": 884,
+            "function": 740,
+            "module": 144
+          },
+          "extraction_rejections": {
+            "function_target_size": 1538,
+            "not_pinned_first_party_source": 1288,
+            "complete_dependency_context_bound": 1137,
+            "context_index_asset_bound": 822,
+            "low_function_line_alignment": 231,
+            "ambiguous_function_scope_alignment": 192,
+            "module_not_bounded_or_not_sufficiently_aligned": 152,
+            "function_header_owner_mismatch": 133,
+            "insufficient_function_alignment": 5,
+            "ambiguous_duplicate_authored_file": 4,
+            "expanded_complete_context_bound": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 740,
+            "adapted": 421,
+            "by_contract": {
+              "linked": 418,
+              "local": 3
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 173,
+              "adapt_references:ambiguous_mapping": 68,
+              "adapt_references:unmapped_free_reference": 56,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 22
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "kaplayjs/kaplay",
+      "split": "train",
+      "revision": "d93844595b21ea4b98d349a76b4d9adb9d854469",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 4,
+            "assets_transformed": 4,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 925296
+          },
+          "pairs": {
+            "total": 956,
+            "function": 876,
+            "module": 80
+          },
+          "extraction_rejections": {
+            "function_target_size": 994,
+            "complete_dependency_context_bound": 366,
+            "module_not_bounded_or_not_sufficiently_aligned": 254,
+            "low_function_line_alignment": 184,
+            "ambiguous_function_scope_alignment": 86,
+            "insufficient_function_alignment": 52,
+            "function_header_owner_mismatch": 40,
+            "function_interface_arity_mismatch": 8,
+            "no_bounded_complete_compiled_carrier": 6,
+            "not_pinned_first_party_source": 3
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 876,
+            "adapted": 573,
+            "by_contract": {
+              "linked": 435,
+              "local": 138
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 148,
+              "adapt_references:unmapped_free_reference": 86,
+              "conservative_types:undeclared_name_outside_type_position": 26,
+              "adapt_references:emitted_name_collision": 10,
+              "unknown_runtime_name": 2,
+              "closure_unknown_runtime_name": 2
+            },
+            "duplicate_prompts_dropped": 29
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 4,
+            "assets_transformed": 2,
+            "assets_unchanged_no_pinned_source": 2,
+            "transformed_bytes": 2022254
+          },
+          "pairs": {
+            "total": 6,
+            "function": 5,
+            "module": 1
+          },
+          "extraction_rejections": {
+            "complete_dependency_context_bound": 1107,
+            "function_target_size": 994,
+            "low_function_line_alignment": 402,
+            "module_not_bounded_or_not_sufficiently_aligned": 277,
+            "ambiguous_function_scope_alignment": 86,
+            "insufficient_function_alignment": 60,
+            "function_header_owner_mismatch": 12,
+            "not_pinned_first_party_source": 2,
+            "no_bounded_complete_compiled_carrier": 2
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 5,
+            "adapted": 5,
+            "by_contract": {
+              "local": 5
+            },
+            "deferred": {},
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "OpenListTeam/OpenList-Frontend",
+      "split": "train",
+      "revision": "2ee108fda6fb1bbaafb0a85e23ee28ae016d2970",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 394,
+            "assets_transformed": 394,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 46919609
+          },
+          "pairs": {
+            "total": 1993,
+            "function": 1781,
+            "module": 212
+          },
+          "extraction_rejections": {
+            "function_target_size": 3811,
+            "not_pinned_first_party_source": 1990,
+            "function_header_owner_mismatch": 1291,
+            "low_function_line_alignment": 500,
+            "module_not_bounded_or_not_sufficiently_aligned": 293,
+            "ambiguous_function_scope_alignment": 173,
+            "complete_dependency_context_bound": 101,
+            "function_body_crosses_compiled_boundary": 63,
+            "insufficient_function_alignment": 44,
+            "function_interface_arity_mismatch": 21,
+            "no_bounded_complete_compiled_carrier": 5,
+            "expanded_complete_context_bound": 1
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 1781,
+            "adapted": 909,
+            "by_contract": {
+              "linked": 680,
+              "local": 229
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 439,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 161,
+              "adapt_references:unmapped_free_reference": 117,
+              "adapt_references:emitted_name_collision": 66,
+              "conservative_types:undeclared_name_outside_type_position": 36,
+              "unknown_runtime_name": 23,
+              "closure_unknown_runtime_name": 15,
+              "adapt_references:ambiguous_mapping": 6
+            },
+            "duplicate_prompts_dropped": 9
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 394,
+            "assets_transformed": 204,
+            "assets_unchanged_no_pinned_source": 190,
+            "transformed_bytes": 30619738
+          },
+          "pairs": {
+            "total": 1022,
+            "function": 891,
+            "module": 131
+          },
+          "extraction_rejections": {
+            "function_target_size": 3808,
+            "not_pinned_first_party_source": 1848,
+            "function_header_owner_mismatch": 1415,
+            "complete_dependency_context_bound": 860,
+            "low_function_line_alignment": 588,
+            "module_not_bounded_or_not_sufficiently_aligned": 341,
+            "ambiguous_function_scope_alignment": 136,
+            "insufficient_function_alignment": 42,
+            "function_body_crosses_compiled_boundary": 35,
+            "function_interface_arity_mismatch": 21,
+            "expanded_complete_context_bound": 12,
+            "no_bounded_complete_compiled_carrier": 10
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 891,
+            "adapted": 456,
+            "by_contract": {
+              "linked": 447,
+              "local": 9
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 351,
+              "adapt_references:unmapped_free_reference": 35,
+              "conservative_types:undeclared_name_outside_type_position": 18,
+              "unknown_runtime_name": 15,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 9,
+              "closure_unknown_runtime_name": 5,
+              "adapt_references:ambiguous_mapping": 2
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    },
+    {
+      "repo": "jeffvli/feishin",
+      "split": "train",
+      "revision": "1ebd61b3f72944feacb3b45892d4c66d874bc87a",
+      "profiles": {
+        "terser-dense": {
+          "build": {
+            "status": "built",
+            "assets": 131,
+            "assets_transformed": 131,
+            "assets_unchanged_no_pinned_source": 0,
+            "transformed_bytes": 9141221
+          },
+          "pairs": {
+            "total": 1895,
+            "function": 1743,
+            "module": 152
+          },
+          "extraction_rejections": {
+            "function_target_size": 3076,
+            "not_pinned_first_party_source": 1759,
+            "complete_dependency_context_bound": 1738,
+            "low_function_line_alignment": 798,
+            "function_header_owner_mismatch": 751,
+            "module_not_bounded_or_not_sufficiently_aligned": 440,
+            "ambiguous_function_scope_alignment": 280,
+            "function_interface_arity_mismatch": 187,
+            "insufficient_function_alignment": 166,
+            "function_body_crosses_compiled_boundary": 117,
+            "no_bounded_complete_compiled_carrier": 31
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 1743,
+            "adapted": 829,
+            "by_contract": {
+              "linked": 545,
+              "local": 284
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 445,
+              "adapt_references:unmapped_free_reference": 252,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 87,
+              "conservative_types:undeclared_name_outside_type_position": 68,
+              "adapt_references:emitted_name_collision": 18,
+              "adapt_references:ambiguous_mapping": 13,
+              "unknown_runtime_name": 2,
+              "closure_unknown_runtime_name": 2
+            },
+            "duplicate_prompts_dropped": 27
+          }
+        },
+        "obfuscated-control-flow": {
+          "build": {
+            "status": "built",
+            "assets": 131,
+            "assets_transformed": 106,
+            "assets_unchanged_no_pinned_source": 25,
+            "transformed_bytes": 17435155
+          },
+          "pairs": {
+            "total": 850,
+            "function": 767,
+            "module": 83
+          },
+          "extraction_rejections": {
+            "context_index_asset_bound": 2637,
+            "function_target_size": 922,
+            "low_function_line_alignment": 260,
+            "function_header_owner_mismatch": 200,
+            "module_not_bounded_or_not_sufficiently_aligned": 174,
+            "complete_dependency_context_bound": 170,
+            "not_pinned_first_party_source": 149,
+            "function_interface_arity_mismatch": 106,
+            "ambiguous_function_scope_alignment": 98,
+            "function_body_crosses_compiled_boundary": 44,
+            "insufficient_function_alignment": 22,
+            "no_bounded_complete_compiled_carrier": 19,
+            "expanded_complete_context_bound": 7
+          },
+          "adapted_rows": {
+            "function_pairs_considered": 767,
+            "adapted": 418,
+            "by_contract": {
+              "linked": 418
+            },
+            "deferred": {
+              "enclosing_scope_dependency": 165,
+              "adapt_references:unmapped_free_reference": 126,
+              "adapt_references:jsx_tag_needs_capitalized_binding": 29,
+              "conservative_types:undeclared_name_outside_type_position": 27,
+              "adapt_references:ambiguous_mapping": 2
+            },
+            "duplicate_prompts_dropped": 0
+          }
+        }
+      }
+    }
+  ],
+  "teacher_verification": {
+    "split": "train",
+    "scope": "train stress rows only; development rows are never verified here or used for training",
+    "rows": 8378,
+    "behavior_qualifiable": 2206,
+    "accepted": 2148,
+    "rejected_at_behavior": 58,
+    "not_qualifiable": 6172,
+    "not_qualifiable_reasons": {
+      "reference_not_exercised": 2482,
+      "stubbed_obfuscator_decoder": 1087,
+      "async_or_generator": 962,
+      "reference_needs_imports": 634,
+      "reference_execution_excluded": 552,
+      "probes_not_mutation_sensitive": 376,
+      "jsx_runtime_unsupported:react_compiler_cache": 53,
+      "arity_above_6": 14,
+      "jsx_runtime_unsupported:no_factory_in_reference": 11,
+      "jsx_runtime_unsupported:dom_template": 1
+    },
+    "rejected_failed_at": {
+      "behavior": 58
+    },
+    "by_profile": {
+      "terser-dense": {
+        "rows": 6281,
+        "behavior_qualifiable": 1942,
+        "accepted": 1888,
+        "rejected_at_behavior": 54,
+        "not_qualifiable": 4339,
+        "not_qualifiable_reasons": {
+          "reference_not_exercised": 2134,
+          "async_or_generator": 633,
+          "reference_needs_imports": 621,
+          "reference_execution_excluded": 518,
+          "probes_not_mutation_sensitive": 357,
+          "jsx_runtime_unsupported:react_compiler_cache": 53,
+          "arity_above_6": 11,
+          "jsx_runtime_unsupported:no_factory_in_reference": 11,
+          "jsx_runtime_unsupported:dom_template": 1
+        },
+        "rejected_failed_at": {
+          "behavior": 54
+        }
+      },
+      "obfuscated-control-flow": {
+        "rows": 2097,
+        "behavior_qualifiable": 264,
+        "accepted": 260,
+        "rejected_at_behavior": 4,
+        "not_qualifiable": 1833,
+        "not_qualifiable_reasons": {
+          "stubbed_obfuscator_decoder": 1087,
+          "reference_not_exercised": 348,
+          "async_or_generator": 329,
+          "reference_execution_excluded": 34,
+          "probes_not_mutation_sensitive": 19,
+          "reference_needs_imports": 13,
+          "arity_above_6": 3
+        },
+        "rejected_failed_at": {
+          "behavior": 4
+        }
+      }
+    },
+    "by_profile_contract": {
+      "terser-dense": {
+        "linked": {
+          "rows": 3941,
+          "behavior_qualifiable": 834,
+          "accepted": 799,
+          "rejected_at_behavior": 35,
+          "not_qualifiable": 3107,
+          "not_qualifiable_reasons": {
+            "reference_not_exercised": 1251,
+            "reference_needs_imports": 621,
+            "async_or_generator": 492,
+            "reference_execution_excluded": 474,
+            "probes_not_mutation_sensitive": 224,
+            "jsx_runtime_unsupported:react_compiler_cache": 33,
+            "arity_above_6": 9,
+            "jsx_runtime_unsupported:no_factory_in_reference": 2,
+            "jsx_runtime_unsupported:dom_template": 1
+          },
+          "rejected_failed_at": {
+            "behavior": 35
+          }
+        },
+        "local": {
+          "rows": 2340,
+          "behavior_qualifiable": 1108,
+          "accepted": 1089,
+          "rejected_at_behavior": 19,
+          "not_qualifiable": 1232,
+          "not_qualifiable_reasons": {
+            "reference_not_exercised": 883,
+            "async_or_generator": 141,
+            "probes_not_mutation_sensitive": 133,
+            "reference_execution_excluded": 44,
+            "jsx_runtime_unsupported:react_compiler_cache": 20,
+            "jsx_runtime_unsupported:no_factory_in_reference": 9,
+            "arity_above_6": 2
+          },
+          "rejected_failed_at": {
+            "behavior": 19
+          }
+        }
+      },
+      "obfuscated-control-flow": {
+        "linked": {
+          "rows": 2044,
+          "behavior_qualifiable": 236,
+          "accepted": 232,
+          "rejected_at_behavior": 4,
+          "not_qualifiable": 1808,
+          "not_qualifiable_reasons": {
+            "stubbed_obfuscator_decoder": 1075,
+            "reference_not_exercised": 340,
+            "async_or_generator": 327,
+            "reference_execution_excluded": 34,
+            "probes_not_mutation_sensitive": 16,
+            "reference_needs_imports": 13,
+            "arity_above_6": 3
+          },
+          "rejected_failed_at": {
+            "behavior": 4
+          }
+        },
+        "local": {
+          "rows": 53,
+          "behavior_qualifiable": 28,
+          "accepted": 28,
+          "rejected_at_behavior": 0,
+          "not_qualifiable": 25,
+          "not_qualifiable_reasons": {
+            "stubbed_obfuscator_decoder": 12,
+            "reference_not_exercised": 8,
+            "probes_not_mutation_sensitive": 3,
+            "async_or_generator": 2
+          },
+          "rejected_failed_at": {}
+        }
+      }
+    },
+    "by_family": {
+      "bluewave-labs/checkmate": {
+        "terser-dense": {
+          "rows": 134,
+          "qualifiable": 39,
+          "accepted": 39
+        },
+        "obfuscated-control-flow": {
+          "rows": 0,
+          "qualifiable": 0,
+          "accepted": 0
+        }
+      },
+      "bradymholt/cronstrue": {
+        "terser-dense": {
+          "rows": 1,
+          "qualifiable": 1,
+          "accepted": 1
+        },
+        "obfuscated-control-flow": {
+          "rows": 0,
+          "qualifiable": 0,
+          "accepted": 0
+        }
+      },
+      "getfider/fider": {
+        "terser-dense": {
+          "rows": 44,
+          "qualifiable": 21,
+          "accepted": 20
+        },
+        "obfuscated-control-flow": {
+          "rows": 12,
+          "qualifiable": 3,
+          "accepted": 3
+        }
+      },
+      "henrygd/beszel": {
+        "terser-dense": {
+          "rows": 323,
+          "qualifiable": 122,
+          "accepted": 120
+        },
+        "obfuscated-control-flow": {
+          "rows": 221,
+          "qualifiable": 15,
+          "accepted": 15
+        }
+      },
+      "jeffvli/feishin": {
+        "terser-dense": {
+          "rows": 829,
+          "qualifiable": 266,
+          "accepted": 260
+        },
+        "obfuscated-control-flow": {
+          "rows": 418,
+          "qualifiable": 16,
+          "accepted": 16
+        }
+      },
+      "josdejong/mathjs": {
+        "terser-dense": {
+          "rows": 26,
+          "qualifiable": 0,
+          "accepted": 0
+        },
+        "obfuscated-control-flow": {
+          "rows": 0,
+          "qualifiable": 0,
+          "accepted": 0
+        }
+      },
+      "kaplayjs/kaplay": {
+        "terser-dense": {
+          "rows": 573,
+          "qualifiable": 163,
+          "accepted": 163
+        },
+        "obfuscated-control-flow": {
+          "rows": 5,
+          "qualifiable": 5,
+          "accepted": 5
+        }
+      },
+      "marimo-team/marimo": {
+        "terser-dense": {
+          "rows": 965,
+          "qualifiable": 371,
+          "accepted": 355
+        },
+        "obfuscated-control-flow": {
+          "rows": 265,
+          "qualifiable": 38,
+          "accepted": 38
+        }
+      },
+      "mintplex-labs/anything-llm": {
+        "terser-dense": {
+          "rows": 1465,
+          "qualifiable": 387,
+          "accepted": 371
+        },
+        "obfuscated-control-flow": {
+          "rows": 421,
+          "qualifiable": 16,
+          "accepted": 16
+        }
+      },
+      "moment/luxon": {
+        "terser-dense": {
+          "rows": 335,
+          "qualifiable": 207,
+          "accepted": 206
+        },
+        "obfuscated-control-flow": {
+          "rows": 259,
+          "qualifiable": 143,
+          "accepted": 141
+        }
+      },
+      "monkeytypegame/monkeytype": {
+        "terser-dense": {
+          "rows": 143,
+          "qualifiable": 76,
+          "accepted": 76
+        },
+        "obfuscated-control-flow": {
+          "rows": 7,
+          "qualifiable": 1,
+          "accepted": 1
+        }
+      },
+      "morpheus65535/bazarr": {
+        "terser-dense": {
+          "rows": 147,
+          "qualifiable": 42,
+          "accepted": 39
+        },
+        "obfuscated-control-flow": {
+          "rows": 5,
+          "qualifiable": 0,
+          "accepted": 0
+        }
+      },
+      "openlistteam/openlist-frontend": {
+        "terser-dense": {
+          "rows": 909,
+          "qualifiable": 151,
+          "accepted": 146
+        },
+        "obfuscated-control-flow": {
+          "rows": 456,
+          "qualifiable": 24,
+          "accepted": 24
+        }
+      },
+      "sonarr/sonarr": {
+        "terser-dense": {
+          "rows": 299,
+          "qualifiable": 76,
+          "accepted": 75
+        },
+        "obfuscated-control-flow": {
+          "rows": 0,
+          "qualifiable": 0,
+          "accepted": 0
+        }
+      },
+      "tinode/webapp": {
+        "terser-dense": {
+          "rows": 88,
+          "qualifiable": 20,
+          "accepted": 17
+        },
+        "obfuscated-control-flow": {
+          "rows": 28,
+          "qualifiable": 3,
+          "accepted": 1
+        }
+      }
+    }
+  },
+  "limits": [
+    "Stress rows are augmentations of authored units that also have native-production rows; they share authored units with the native dataset by design.",
+    "Behavior verification is limited to the rows whose reference function is exercisable by the stubbed oracle (see the not-qualifiable reasons); the others have syntax and reference-adaptation verification only.",
+    "Whole assets above 6 MB that contain first-party source make the obfuscated profile fail for the family; recorded as failure classes, not worked around."
+  ]
+}

@@ -1,0 +1,400 @@
+"""Whole-Bundle Structural Restoration Orchestrator (`service/src/structural_restorer.py`).
+
+The ONE canonical inference orchestrator powering `POST /v1/map` (and sharing its exact cluster
+context packs, prompts, and JSON Schema with `research/` training):
+  1. Layer 1: Deterministic deobfuscation + AST/control-flow/JSX lifting (`structural-prepare`).
+  2. Global Indexing: `DomEventGraph` (HTML + JSX + `addEventListener` + multimodal `AppContextHeader`
+     with live screenshot) + `BundleContextEngine` (ALL call/callback/JSX/handler contexts) +
+     `LatentTypeRegistry` (TypeScript domain structs) + `partitionBundle` + top-down
+     `buildTranslationClusters`.
+  3. Top-Down Bidirectional Cluster-Joint Loop:
+     - Pops highest-priority dirty cluster (DOM/JSX event roots & exports first)
+     - Builds canonical multimodal prompt (`build_cluster_messages`) + strict JSON Schema
+       (`build_cluster_restoration_schema`)
+     - Calls `UnifiedModelClient.sample_json(...)` with optional live screenshot
+     - Assesses every unit (`structural-verify-unit`): a rewrite is kept when it is proven
+       equivalent (exactly or modulo canonical form) or passes the sandboxed differential; otherwise
+       the model's names are kept on the original structure. Units that fell short get one repair
+       round with located feedback.
+     - Publishes verified names, `type_names`, and top-down `callee_hints`, propagating discoveries
+       to neighboring clusters until fixed point
+  4. Optional isolated runtime parity verification (`verify-runtime` in Bubblewrap sandbox)
+  5. Reconstructs multi-module source files + byte-accurate validated Source Map v3 (`structural-assemble`).
+"""
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+import json
+import re
+from collections import Counter
+from typing import Any
+
+from cluster_prompt import build_cluster_messages, build_repair_message
+from guided_inference import build_cluster_restoration_schema
+from node_rpc_pool import get_rpc_pool
+
+
+def _default_virtual_path(filename: str) -> str:
+    stem = PurePosixPath(str(filename or "app.js").replace("\\", "/")).name or "app.js"
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem)
+    if not stem.endswith((".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")):
+        stem += ".js"
+    return "src/" + stem
+
+
+TIER_RANK = {"original": 0, "names_only": 1, "partial": 2, "tested": 3, "proven": 4}
+
+
+def tier_of(assessment: dict[str, Any]) -> str:
+    """`partial` for a proven merge that kept the original structure in places."""
+    return "partial" if assessment.get("tier") == "proven" and assessment.get("proof") == "partial" else assessment.get("tier", "original")
+IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+MAX_CONNECTED = 60
+
+
+def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any] | None = None,
+                    screenshot_path: str | None = None, screenshot_data_url: str | None = None,
+                    max_cluster_units: int = 6, max_cluster_chars: int = 12000) -> dict[str, Any]:
+    """The `structural-prepare` request for an asset. Training data is built from the same request."""
+    html = str((page or {}).get("html") or "")
+    page_url = str((page or {}).get("url") or "")
+    ui_ctx: dict[str, Any] = {"filename": filename}
+    if page_url:
+        ui_ctx["page_url"] = page_url
+    return {
+        "code": code,
+        "filename": filename,
+        "default_virtual_path": _default_virtual_path(filename),
+        "html": html,
+        "ui_context": ui_ctx,
+        "screenshot_path": screenshot_path,
+        "screenshot_data_url": screenshot_data_url,
+        "max_cluster_units": max_cluster_units,
+        "max_cluster_chars": max_cluster_chars,
+    }
+
+
+def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None,
+                callee_votes: dict[str, list[dict[str, Any]]] | None = None,
+                known_connected: dict[str, dict[str, Any]] | None = None,
+                inbox: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The cluster pack as the model sees it on a visit (training rows use the first visit)."""
+    pack = dict(pack)
+    units = []
+    for u in pack.get("units") or []:
+        u_copy = dict(u)
+        if rewritten and u["unit_id"] in rewritten:
+            u_copy["code"] = rewritten[u["unit_id"]]
+        votes = (callee_votes or {}).get(u.get("emitted_name") or "")
+        if votes:
+            name, count = Counter(v["name"] for v in votes).most_common(1)[0]
+            roles = [v.get("role") for v in votes if v["name"] == name and v.get("role")]
+            u_copy["incoming_top_down_hints"] = {"name": name, "role": roles[0] if roles else None, "votes": count, "of": len(votes)}
+        units.append(u_copy)
+    pack["units"] = units
+    # Only names this cluster mentions: the prompt does not grow with the bundle.
+    mentioned = set(IDENT_RE.findall(" ".join(u.get("code") or "" for u in units) + json.dumps(
+        [u.get("caller_sites") for u in units] + [pack.get("external_callees_to_name")], default=str)))
+    connected = {**(pack.get("connected_names") or {}), **(known_connected or {})}
+    pack["connected_names"] = dict(list({k: v for k, v in connected.items() if k in mentioned}.items())[:MAX_CONNECTED])
+    pack["propagation_inbox"] = (inbox or [])[-8:]
+    return pack
+
+
+class StructuralRestorer:
+    """Whole-bundle top-down cluster-joint structural restoration -> validated Source Map v3."""
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        rpc_pool: Any = None,
+        max_tokens: int = 4096,
+        max_cluster_units: int = 6,
+        max_cluster_chars: int = 12000,
+        max_revisits: int = 2,
+        max_repairs: int = 1,
+        allow_tested: bool = True,
+        temperature: float = 0.0,
+    ) -> None:
+        self.client = client
+        self.rpc = rpc_pool or get_rpc_pool(size=4)
+        self.max_tokens = int(max_tokens)
+        self.max_cluster_units = max(1, int(max_cluster_units))
+        self.max_cluster_chars = max(2000, int(max_cluster_chars))
+        self.max_revisits = max(1, int(max_revisits))
+        self.max_repairs = max(0, int(max_repairs))
+        self.allow_tested = bool(allow_tested)
+        self.temperature = float(temperature)
+        self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama")
+
+    def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None) -> dict[str, Any]:
+        schema = (
+            build_cluster_restoration_schema(
+                unit_ids=unit_ids,
+                latent_type_ids=[t["id"] for t in (pack.get("latent_types") or [])],
+                callee_symbols=[c["emitted"] for c in (pack.get("external_callees_to_name") or [])],
+            )
+            if self.use_guided
+            else None
+        )
+        samples = self.client.sample_json(
+            messages=messages,
+            json_schema=schema,
+            image_path=screenshot_path,
+            temperature=self.temperature,
+            max_tokens=self.max_tokens,
+            num_samples=1,
+        )
+        sample = samples[0] if samples else {}
+        parsed = sample.get("parsed") if isinstance(sample.get("parsed"), dict) else {}
+        return {"parsed": parsed, "raw": str(sample.get("raw") or json.dumps(parsed)), "tokens": int(sample.get("tokens") or 0)}
+
+    def _assess(self, unit: dict[str, Any], original: str, candidate: Any) -> dict[str, Any]:
+        cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
+        if not isinstance(cand_code, str) or not cand_code.strip():
+            message = "No code was returned for this unit."
+            return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
+                    "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "missing", "message": message}],
+                    "feedback": f"### {unit['unit_id']} (original)\n- {message}"}
+        v = self.rpc.call("structural-verify-unit", {
+            "unit_id": unit["unit_id"], "orig_code": original, "cand_code": cand_code, "allow_tested": self.allow_tested,
+        })
+        if not v.get("ok"):
+            return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
+                    "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "internal", "message": str(v.get("error"))}],
+                    "feedback": ""}
+        v["summary"] = candidate.get("summary") if isinstance(candidate, dict) else None
+        return v
+
+    def restore_asset(
+        self,
+        code: str,
+        *,
+        filename: str = "app.js",
+        page: dict[str, Any] | None = None,
+        screenshot_path: str | None = None,
+        screenshot_data_url: str | None = None,
+        verify_parity: bool = False,
+        parity_harness: str = "",
+        function_probes: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Run whole-bundle structural restoration on `code` and build a validated Source Map v3."""
+        default_vp = _default_virtual_path(filename)
+        prep = self.rpc.call("structural-prepare", prepare_request(
+            code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
+            max_cluster_units=self.max_cluster_units, max_cluster_chars=self.max_cluster_chars))
+        if not prep.get("ok"):
+            return {"ok": False, "error": prep.get("error") or "structural_prepare_failed"}
+
+        lifted_code = prep["lifted_code"]
+        modules = list(prep.get("modules") or [])
+        mod_by_id = {m["id"]: m for m in modules}
+        clusters = list(prep.get("clusters") or [])
+        packs_by_cid = {p["cluster_id"]: p for p in (prep.get("cluster_packs") or [])}
+        unit_spans = prep.get("unit_spans") or {}
+        type_registry = prep.get("type_registry") or {"types": {}}
+
+        unit_results: dict[str, dict[str, Any]] = {}
+        unit_outcomes: dict[str, dict[str, Any]] = {}
+        # Name proposals per (unit, identifier as the unit sees it); assembly resolves each to its
+        # binding from the unit's position and pools proposals for the same binding.
+        symbol_renames: dict[str, dict[str, Any]] = {}
+        known_connected: dict[str, dict[str, Any]] = {}
+        callee_hints_store: dict[str, list[dict[str, Any]]] = {}
+
+        for emitted, rec in ((prep.get("symbol_table") or {}).get("entries") or {}).items():
+            if rec.get("restoredName"):
+                known_connected[emitted] = {"restored_name": rec["restoredName"], "summary": rec.get("summary"), "pinned": bool(rec.get("pinned"))}
+
+        sym_to_cids: dict[str, set[str]] = {}
+        for c in clusters:
+            for uid in c.get("unitIds") or []:
+                sp = unit_spans.get(uid)
+                if sp and sp.get("name"):
+                    sym_to_cids.setdefault(sp["name"], set()).add(c["id"])
+
+        dirty: dict[str, dict[str, Any]] = {c["id"]: {"priority": float(c.get("initialPriority", 0.0)), "inbox": []} for c in clusters}
+        visits: dict[str, int] = {}
+        stats = Counter()
+
+        def wake(target_cid: str, source_cid: str, priority: float, note: dict[str, Any]) -> None:
+            if target_cid == source_cid or visits.get(target_cid, 0) >= self.max_revisits:
+                return
+            entry = dirty.setdefault(target_cid, {"priority": priority, "inbox": []})
+            entry["priority"] = max(entry["priority"], priority) + 0.1
+            entry["inbox"].append(note)
+
+        while dirty:
+            cid = max(dirty, key=lambda k: dirty[k]["priority"])
+            entry = dirty.pop(cid)
+            visits[cid] = visits.get(cid, 0) + 1
+
+            pack = prompt_pack(packs_by_cid[cid], rewritten={k: v["code"] for k, v in unit_results.items()},
+                               callee_votes=callee_hints_store, known_connected=known_connected, inbox=entry["inbox"])
+            units = pack["units"]
+
+            unit_ids = [u["unit_id"] for u in units]
+            messages = build_cluster_messages(pack)
+            sample = self._sample(messages, unit_ids, pack, screenshot_path)
+            stats["model_calls"] += 1
+            stats["tokens"] += sample["tokens"]
+            parsed = sample["parsed"]
+
+            mod_rec = mod_by_id.get((pack.get("module") or {}).get("id"))
+            for key, field in (("module_path", "path"), ("module_summary", "summary")):
+                if mod_rec and isinstance(parsed.get(key), str) and parsed[key].strip():
+                    mod_rec[field] = parsed[key].strip()
+
+            newly_named_types: list[str] = []
+            for tid, tinfo in (parsed.get("type_names") or {}).items():
+                trec = (type_registry.get("types") or {}).get(tid)
+                tname = tinfo.get("name") if isinstance(tinfo, dict) else (tinfo if isinstance(tinfo, str) else None)
+                if trec and tname and trec.get("name") != tname and re.fullmatch(r"[A-Za-z_$][\w$]*", str(tname)):
+                    trec["name"] = str(tname)
+                    if isinstance(tinfo, dict) and tinfo.get("summary"):
+                        trec["summary"] = str(tinfo["summary"])
+                    newly_named_types.append(str(tname))
+                    stats["types_named"] += 1
+
+            def candidates(resp: dict[str, Any]) -> dict[str, Any]:
+                got = resp.get("units") if isinstance(resp.get("units"), dict) else {}
+                return {u["unit_id"]: got.get(u["unit_id"]) or got.get(u["emitted_name"]) for u in units}
+
+            originals = {u["unit_id"]: (unit_spans.get(u["unit_id"]) or {}).get("code") or u["code"] for u in units}
+            by_id = {u["unit_id"]: u for u in units}
+            cands = candidates(parsed)
+            assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid]) for uid in unit_ids}
+            first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
+
+            # Repair: units whose rewrite was not kept get their feedback and one more try.
+            history = messages + [{"role": "assistant", "content": sample["raw"]}]
+            for _ in range(self.max_repairs):
+                weak = [uid for uid in unit_ids if tier_of(assessed[uid]) in ("names_only", "original", "partial") and assessed[uid].get("feedback")]
+                if not weak:
+                    break
+                history = history + [{"role": "user", "content": build_repair_message([assessed[uid]["feedback"] for uid in weak], weak)}]
+                retry = self._sample(history, weak, pack, screenshot_path)
+                stats["model_calls"] += 1
+                stats["repair_calls"] += 1
+                stats["tokens"] += retry["tokens"]
+                history = history + [{"role": "assistant", "content": retry["raw"]}]
+                retry_cands = candidates(retry["parsed"])
+                for uid in weak:
+                    if retry_cands.get(uid) is None:
+                        continue
+                    again = self._assess(by_id[uid], originals[uid], retry_cands[uid])
+                    if TIER_RANK[tier_of(again)] > TIER_RANK[tier_of(assessed[uid])] or (
+                            TIER_RANK[tier_of(again)] == TIER_RANK[tier_of(assessed[uid])]
+                            and len(again.get("local_renames") or {}) + len(again.get("own_renames") or {})
+                            > len(assessed[uid].get("local_renames") or {}) + len(assessed[uid].get("own_renames") or {})):
+                        assessed[uid] = again
+                for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
+                    parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
+
+            cluster_gain = bool(newly_named_types)
+            for uid in unit_ids:
+                a = assessed[uid]
+                tier = tier_of(a)
+                rank = TIER_RANK[tier]
+                prev = unit_results.get(uid)
+                if prev is None or rank >= TIER_RANK[prev["tier"]]:
+                    unit_results[uid] = {"code": a["code"], "verified_code": a.get("verified_code") or a["code"],
+                                         "tier": tier, "summary": a.get("summary")}
+                stats[f"units_{tier}"] += 1
+                if tier != first_tiers[uid]:
+                    stats["units_improved_by_repair"] += 1
+                unit_outcomes[uid] = {
+                    "tier": tier, "proof": a.get("proof"),
+                    **({"kept_statements": a.get("kept_statements"), "reverted_statements": a.get("reverted_statements")} if tier == "partial" else {}),
+                    "issues": sorted({i.get("kind") for i in a.get("issues") or []})[:6],
+                    "names": len(a.get("local_renames") or {}) + len(a.get("own_renames") or {}),
+                    "rejected_names": len(a.get("rejected_names") or {}),
+                }
+                for orig, new in (a.get("own_renames") or {}).items():
+                    key = f"{uid}|{orig}"
+                    if (symbol_renames.get(key) or {}).get("to") != new:
+                        symbol_renames[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
+                        known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
+                        cluster_gain = True
+                # Names the model gave other units' functions are top-down evidence for them.
+                for orig, new in (a.get("callee_proposals") or {}).items():
+                    callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
+                    for target in sym_to_cids.get(orig, ()):
+                        wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": orig, "proposed_name": new})
+
+            for callee_sym, hinfo in (parsed.get("callee_hints") or {}).items():
+                hname = hinfo.get("name") if isinstance(hinfo, dict) else (hinfo if isinstance(hinfo, str) else None)
+                if not hname:
+                    continue
+                hrole = hinfo.get("role") if isinstance(hinfo, dict) else None
+                callee_hints_store.setdefault(callee_sym, []).append({"from": cid, "name": str(hname), "role": hrole})
+                stats["callee_hints_emitted"] += 1
+                known_connected.setdefault(callee_sym, {"restored_name": str(hname), "role": hrole, "verified": False})
+                for target in sym_to_cids.get(callee_sym, ()):
+                    wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": callee_sym, "proposed_name": str(hname), "role": hrole})
+
+            if cluster_gain and len(clusters) > 1:
+                for u in units:
+                    for cs in (u.get("caller_sites") or []):
+                        for target in sym_to_cids.get(cs.get("caller") or "", ()):
+                            wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "restored": (known_connected.get(u["emitted_name"]) or {}).get("restored_name")})
+
+        assembled = self.rpc.call(
+            "structural-assemble",
+            {
+                "shipped": code,
+                "filename": filename,
+                "default_virtual_path": default_vp,
+                "lifted_code": lifted_code,
+                "modules": modules,
+                "unit_results": unit_results,
+                "unit_spans": unit_spans,
+                "symbol_renames": list(symbol_renames.values()),
+                "type_registry": type_registry,
+            },
+        )
+        if not assembled.get("ok") or not assembled.get("source_map"):
+            return {"ok": False, "error": assembled.get("error") or "source_map_assembly_failed"}
+
+        whole = assembled.get("whole_file") or {}
+        tiers = Counter(r["tier"] for r in unit_results.values())
+        verification: dict[str, Any] = {
+            # Units are proven (exactly or modulo canonical form), tested in the sandbox, or keep
+            # their original structure; program renames are checked over the whole file.
+            "units": {t: tiers.get(t, 0) for t in ("proven", "partial", "tested", "names_only", "original")},
+            "rename_check": whole.get("rename_check"),
+            "source_map": "passed" if (assembled.get("source_map_report") or {}).get("ok") else "failed",
+            "runtime_parity": "not_run",
+        }
+
+        if verify_parity:
+            parity = self.rpc.call(
+                "verify-runtime",
+                {"orig_code": code, "ren_code": assembled["code"], "options": {"harness": parity_harness, "functionProbes": function_probes or []}},
+            )
+            if not (parity.get("status") == "passed" and parity.get("identical") and parity.get("exercised")):
+                verification["runtime_parity"] = "failed"
+                reason = parity.get("error") or parity.get("reason") or (
+                    "not_exercised" if parity.get("status") == "passed" and not parity.get("exercised") else parity.get("status"))
+                return {"ok": False, "error": f"runtime_parity_failed: {reason}", "verification": verification, "parity": parity}
+            verification["runtime_parity"] = "passed"
+
+        return {
+            "ok": True,
+            "code": assembled["code"],
+            "modules": assembled["modules"],
+            "source_map": assembled["source_map"],
+            "source_map_report": assembled.get("source_map_report") or {},
+            "verification": verification,
+            "stats": {
+                **{k: stats.get(k, 0) for k in ("model_calls", "repair_calls", "tokens", "types_named", "callee_hints_emitted", "units_improved_by_repair")},
+                "clusters": len(clusters),
+                "renames_applied": whole.get("renames_applied", 0),
+                "renames_skipped": len(whole.get("renames_skipped") or {}),
+                "deobfuscated": bool(prep.get("deobfuscated")),
+                "lifted_stages": prep.get("lifted_stages") or [],
+                "dom_triggers": ((prep.get("dom_event_graph") or {}).get("stats") or {}).get("total_triggers", 0),
+                "unit_outcomes": dict(list(unit_outcomes.items())[:300]),
+            },
+        }

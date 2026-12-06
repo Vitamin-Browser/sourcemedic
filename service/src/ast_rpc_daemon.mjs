@@ -7,30 +7,35 @@
  *   { "id": 1, "method": "extract-page" | "apply-page" | "extract-js" | "apply-js" |
  *                        "prename" | "unbundle" | "sticky" | "ui-pack" | "rebundle", "params": {...} }
  */
-
 import readline from 'node:readline';
-import {
-  preDeobfuscateHtml,
-  extractPage,
-  applyPageManifest,
-  normalizeJs,
-  extractJsBindings,
-  prepareReflectionAwareJs,
-  applyJsManifest,
-} from './ast_rename_engine.mjs';
-import { deterministicPreName } from './deterministic_prenamer.mjs';
-import { matchAndPinSticky } from './sticky_ast_matcher.mjs';
-import { buildDisplayContextPack } from './ui_context_pack.mjs';
-import { unbundleJs, deobfuscateJs, detectObfuscation } from './deobfuscator_unbundler.mjs';
-import { writeAndRebundleVirtualRepo } from './rebundle_verifier.mjs';
-import { aggregateCrossModuleProps } from './cross_module_prop_aggregator.mjs';
-import { checkJsFormalEquivalence, checkPageFormalEquivalence, checkMultiChunkFormalEquivalence } from './formal_equivalence_checker.mjs';
-import { checkIncrementalCorrespondence, verifyBehavioralDifferential } from './incremental_correspondence.mjs';
-import { segmentObfuscatedOrFlatBundle } from './obfuscated_segmenter.mjs';
-import { verifyWasmLiftParity, applyWasmManifest } from './wasm_decompiler.mjs';
+import { normalizeJs } from './js_normalizer.mjs';
+import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
-import { buildShippedMap, buildReadableMap, validateShippedMap, checkNativeMap } from './source_map_tools.mjs';
+import { buildShippedMap, buildReadableMap, checkNativeMap, lexJs, alignTokens } from './source_map_tools.mjs';
+import { BundleContextEngine } from './bundle_explorer.mjs';
+import { SharedSymbolTable } from './shared_symbol_table.mjs';
+import { GlobalBeliefPropagator } from './global_propagator.mjs';
+import { liftDeterministic } from './deterministic_lifter.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile } from './structural_rename.mjs';
+import { parse as babelParse } from '@babel/parser';
+import generateModule from '@babel/generator';
 import remapping from '@jridgewell/remapping';
+
+const babelGenerate = generateModule.default || generateModule;
+
+function safeParseAst(code) {
+  for (const sourceType of ['unambiguous', 'module', 'script']) {
+    try {
+      return babelParse(String(code || ''), {
+        sourceType,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+        plugins: ['jsx', 'typescript'],
+      });
+    } catch { /* next */ }
+  }
+  return null;
+}
 
 function composeMaps(outer, inner) {
   if (!outer || !inner) return outer || null;
@@ -46,127 +51,10 @@ async function dispatch(method, params = {}) {
   switch (method) {
     case 'ping':
       return { ok: true, pong: true };
-    case 'extract-page': {
-      const prep = useDeobf ? await preDeobfuscateHtml(params.html || '') : { html: params.html || '', deobfuscated_scripts: 0 };
-      const res = extractPage(prep.html);
-      res.deobfuscated_scripts = prep.deobfuscated_scripts;
-      return res;
-    }
-    case 'apply-page': {
-      const prep = useDeobf ? await preDeobfuscateHtml(params.html || '') : { html: params.html || '', deobfuscated_scripts: 0 };
-      const res = applyPageManifest(prep.html, params.manifest || {});
-      res.stats.deobfuscated_scripts = prep.deobfuscated_scripts;
-      return res;
-    }
-    case 'extract-js': {
-      let srcCode = params.code || '';
-      let deobf = false;
-      let deobfMap = null;
-      if (useDeobf && !params.rewrite_reflection && detectObfuscation(srcCode)) {
-        const d = await deobfuscateJs(srcCode, { withMap: Boolean(params.chain_sourcemap), sourceFileName: params.filename || 'original.min.js' });
-        srcCode = d.code;
-        deobf = d.deobfuscated;
-        deobfMap = d.deobfuscated ? d.map : null;
-      }
-      if (params.rewrite_reflection) {
-        const prepared=prepareReflectionAwareJs(srcCode, {
-          includeAll:Boolean(params.include_all),closureMode:Boolean(params.closure_mode),minPropRefs:params.min_prop_refs??2,
-        });
-        return {...prepared,deobfuscated:false,pre_renames:{},use_state_pairs:[],vendor:null};
-      }
-      const norm = normalizeJs(srcCode, { sourceMap: Boolean(params.chain_sourcemap) });
-      const ext = extractJsBindings(norm.code, {
-        includeAll: Boolean(params.include_all),
-        closureMode: Boolean(params.closure_mode),
-        minPropRefs: params.min_prop_refs ?? 2,
-      });
-      const pre = params.prename ? deterministicPreName(norm.code, { filename: params.filename || '' }) : null;
-      return {
-        ok: norm.ok && ext.ok,
-        normalized_code: norm.code,
-        // With deobfuscation the normalizer's map ends at the deobfuscated text; compose it with
-        // webcrack's map so the chain reaches the original input when one is available.
-        norm_sourcemap: composeMaps(norm.sourcemap, deobfMap),
-        bindings: ext.bindings,
-        mangled_props: ext.mangled_props || [],
-        ambiguous_sites: ext.ambiguous_sites || [],
-        closure_mode: Boolean(ext.closure_mode),
-        js_styles: ext.js_styles || null,
-        scope_count: ext.scope_count,
-        deobfuscated: deobf,
-        pre_renames: pre ? pre.pre_renames : {},
-        use_state_pairs: pre ? pre.use_state_pairs : [],
-        vendor: pre ? pre.vendor : null,
-      };
-    }
-    case 'apply-js': {
-      let srcCode = params.code || '';
-      let deobf = false;
-      if (!params.already_normalized && useDeobf && detectObfuscation(srcCode)) {
-        const d = await deobfuscateJs(srcCode);
-        srcCode = d.code;
-        deobf = d.deobfuscated;
-      }
-      const norm = params.already_normalized
-        ? { ok: true, code: srcCode, sourcemap: params.norm_sourcemap || null }
-        : normalizeJs(srcCode, { sourceMap: true });
-      const mf = params.manifest || {};
-      const applied = applyJsManifest(norm.code, mf.bindings || params.bindings || {}, {
-        virtualPath: mf.virtualPath || params.virtual_path || 'src/module.js',
-        propRenames: mf.prop_renames || params.prop_renames || {},
-        siteResolutions: mf.site_resolutions || params.site_resolutions || {},
-        cssRenames: mf.classes || params.classes || {},
-        cssPrefixes: mf.css_prefixes || params.css_prefixes || {},
-        closureMode: Boolean(params.closure_mode || mf.closure_mode),
-        verifyRuntimeParity: Boolean(params.verify_parity),
-        parityHarness: params.parity_harness || '',
-        parityFunctionProbes: params.function_probes || [],
-        normSourceMap: norm.sourcemap || params.norm_sourcemap || null,
-        forbiddenRootNames: new Set(params.forbidden_root_names || []),
-        crossChunkGlobalRenames: params.cross_chunk_global_renames || null,
-        jsdocTypes: mf.types || params.jsdoc_types || null,
-      });
-      applied.stats.deobfuscated = deobf;
-      return applied;
-    }
-    case 'prename':
-      return deterministicPreName(params.code || '', { filename: params.filename || '' });
-    case 'sticky':
-      return matchAndPinSticky(params.v1_code || '', params.v1_bindings || {}, params.v2_code || '', {
-        fuzzyThreshold: params.fuzzy_threshold ?? 0.68,
-      });
-    case 'ui-pack':
-      return buildDisplayContextPack(params.html || '', params.ref_dom || null, params.code || '');
-    case 'unbundle':
-      return await unbundleJs(params.code || '', {
-        maxModuleChars: params.max_module_chars || 10000,
-        minSplitChars: params.min_split_chars || 11000,
-        forceDeobfuscate: Boolean(params.force_deobfuscate),
-      });
-    case 'segment-obfuscated':
-      return segmentObfuscatedOrFlatBundle(params.code || '', {
-        maxModuleChars: params.max_module_chars || 24000,
-        minSplitChars: params.min_split_chars || 24000,
-        enableAffinityClustering: params.enable_affinity_clustering !== false,
-        enableDecoderGlossary: params.enable_decoder_glossary !== false,
-        enableSubUnitSlicing: params.enable_sub_unit_slicing !== false,
-      });
-    case 'shipped-map': {
-      // Map for the shipped asset (generated) to the recovered files (sources), plus a readable
-      // map per recovered file back to the shipped asset.
-      const built = buildShippedMap({ shipped: params.shipped || '', file: params.file || '', modules: params.modules || [] });
-      const readable = params.readable === false ? [] : (params.modules || []).map((mod) => ({
-        virtualPath: mod.path,
-        map: buildReadableMap({ recovered: mod.code, recoveredPath: mod.path, shipped: params.shipped || '',
-          shippedPath: params.file || 'shipped.js', includeShippedContent: params.include_shipped_content !== false,
-          map: mod.map || null }),
-      }));
-      return { ok: Boolean(built.map), map: built.map, report: built.report, readable };
-    }
     case 'check-native-map':
       return checkNativeMap(params.shipped || '', params.map || {}, { minCoverage: params.min_coverage ?? 0.5 });
     case 'normalized-map': {
-      // Deterministic map without a model: deobfuscate (with its map) and normalize, keeping names.
+      // Deterministic Layer-1 lifted map without a model: deobfuscate + simplify/CF/JSX lift + format.
       const shipped = params.code || '';
       let code = shipped;
       let deobfMap = null;
@@ -177,45 +65,275 @@ async function dispatch(method, params = {}) {
         deobfuscated = d.deobfuscated;
         deobfMap = d.deobfuscated ? d.map : null;
       }
-      const norm = normalizeJs(code, { sourceMap: true, sourceFileName: params.file || 'shipped.js' });
-      if (!norm.ok) return { ok: false, error: 'normalize_failed' };
-      const path = params.virtual_path || 'src/app.js';
-      const built = buildShippedMap({ shipped, file: params.file || '', modules: [{ path, code: norm.code, map: composeMaps(norm.sourcemap, deobfMap) }] });
-      return { ok: Boolean(built.map), code: norm.code, virtual_path: path, deobfuscated, map: built.map, report: built.report };
+      const lifted = liftDeterministic(code, { simplify: true, normalizeCf: true, liftJsx: true });
+      const workCode = lifted.ok && lifted.changed ? lifted.code : code;
+      const norm = normalizeJs(workCode, { sourceMap: true, sourceFileName: params.file || 'shipped.js' });
+      const finalCode = norm.ok ? norm.code : workCode;
+      const vpath = params.virtual_path || 'src/app.js';
+      const built = buildShippedMap({ shipped, file: params.file || '', modules: [{ path: vpath, code: finalCode, map: lifted.changed ? null : composeMaps(norm.sourcemap, deobfMap) }] });
+      return { ok: Boolean(built.map), code: finalCode, virtual_path: vpath, deobfuscated, lifted_stages: lifted.stages || [], map: built.map, report: built.report };
     }
-    case 'validate-map':
-      return validateShippedMap(params.shipped || '', params.map || {});
-    case 'cross-props':
-      return aggregateCrossModuleProps(params.modules || []);
-    case 'verify-formal':
-      return params.mode === 'page'
-        ? checkPageFormalEquivalence(params.orig_html || '', params.ren_html || '', params.manifest || {})
-        : checkJsFormalEquivalence(params.orig_code || '', params.ren_code || '', {
-            propRenames: params.prop_renames || {},
-            allowedGlobalBijection: params.allowed_global_bijection || null,
-          });
-    case 'verify-incremental':
-      return checkIncrementalCorrespondence(params.orig_code || '', params.ren_code || '', {
-        isClassicScript: Boolean(params.is_classic_script),
-        lockedUnits: params.locked_units ? new Set(params.locked_units) : null,
+    case 'structural-prepare': {
+      const shipped = String(params.code || '');
+      const filename = String(params.filename || 'app.js');
+      let workCode = shipped;
+      let deobfuscated = false;
+      if (params.deobfuscate !== false && detectObfuscation(workCode)) {
+        const d = await deobfuscateJs(workCode);
+        if (d.deobfuscated && d.code) { workCode = d.code; deobfuscated = true; }
+      }
+      const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true });
+      const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
+
+      const htmlStr = String(params.html || '');
+      const table = params.symbol_table ? SharedSymbolTable.fromJSON(params.symbol_table) : new SharedSymbolTable();
+      const engine = new BundleContextEngine({ [filename]: liftedCode }, {
+        symbolTable: table,
+        html: htmlStr,
+        refDom: params.ref_dom || null,
+        uiContext: params.ui_context || null,
+        screenshotPath: params.screenshot_path || null,
+        screenshotDataUrl: params.screenshot_data_url || null,
       });
+      const prop = new GlobalBeliefPropagator(engine, {
+        functionsOnly: true,
+        resolution: Number(params.resolution ?? 1.0),
+      });
+      await prop.prepare();
+      let { clusters } = prop.buildTranslationClusters({
+        maxClusterUnits: Number(params.max_cluster_units || 6),
+        maxClusterChars: Number(params.max_cluster_chars || 12000),
+      });
+      const emptyResults = new Map();
+      let clusterPacks = clusters
+        .sort((a, b) => b.initialPriority - a.initialPriority)
+        .map(c => prop.buildClusterContext(c, emptyResults));
+
+      // Fallback for single-expression/IIFE assets with 0 named top-level function units
+      let fallbackEntry = false;
+      if (!clusterPacks.length) {
+        fallbackEntry = true;
+        const fallbackUid = `${filename}::__entry__@0`;
+        clusters = [{ id: 'cluster_0', moduleId: 'mod_0', modulePath: params.default_virtual_path || 'src/app.js', unitIds: [fallbackUid], totalChars: liftedCode.length, initialPriority: 1.0 }];
+        clusterPacks = [{
+          cluster_id: 'cluster_0',
+          module: { id: 'mod_0', path: params.default_virtual_path || 'src/app.js', summary: null, exports: [] },
+          app_context_header: engine.domEventGraph.getAppContextHeader(),
+          dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 12),
+          latent_types: [],
+          units: [{
+            unit_id: fallbackUid,
+            emitted_name: '__entry__',
+            code: liftedCode,
+            compiled_signature: '__entry__()',
+            exports: [],
+            strings_in_unit: [],
+            dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 8),
+            inherited_dom_triggers: [],
+            caller_sites: [],
+            caller_arg_shapes: {},
+            return_value_props: [],
+            incoming_top_down_hints: null,
+          }],
+          connected_names: {},
+          external_callees_to_name: [],
+          propagation_inbox: [],
+        }];
+      }
+
+      // Each unit's original text is cut here (UTF-16 offsets), so verification and splicing agree.
+      const unitSpans = {};
+      for (const u of engine.units.values()) {
+        unitSpans[u.id] = { id: u.id, name: u.name, start: u.start, end: u.end, isFunction: u.isFunction, code: liftedCode.slice(u.start, u.end) };
+      }
+      // Where each unit came from in the shipped bytes (lifting moves offsets): training data
+      // matches units to ground truth there.
+      if (liftedCode === shipped) {
+        for (const sp of Object.values(unitSpans)) Object.assign(sp, { shipped_start: sp.start, shipped_end: sp.end });
+      } else {
+        const lt = lexJs(liftedCode);
+        const st = lexJs(shipped);
+        if (lt && st) {
+          const pairs = alignTokens(lt, st); // sorted by lifted token index
+          // First pair whose lifted token starts at or after `offset`.
+          const lowerBound = (offset) => {
+            let lo = 0, hi = pairs.length;
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (lt[pairs[mid][0]].start < offset) lo = mid + 1; else hi = mid; }
+            return lo;
+          };
+          for (const sp of Object.values(unitSpans)) {
+            const a = lowerBound(sp.start);
+            const b = lowerBound(sp.end) - 1;
+            if (a > b || lt[pairs[b][0]].end > sp.end) continue;
+            const first = st[pairs[a][1]];
+            const last = st[pairs[b][1]];
+            if (last.end > first.start) Object.assign(sp, { shipped_start: first.start, shipped_end: last.end });
+          }
+        }
+      }
+      if (fallbackEntry) {
+        const uid = clusterPacks[0].units[0].unit_id;
+        unitSpans[uid] = { id: uid, name: '__entry__', start: 0, end: liftedCode.length, isFunction: false, code: liftedCode };
+      }
+
+      return {
+        ok: true,
+        deobfuscated,
+        lifted_code: liftedCode,
+        lifted_stages: lifted.stages || [],
+        fallback_entry: fallbackEntry,
+        graph_stats: engine.graphStats(),
+        modules: prop.partition.modules,
+        clusters,
+        cluster_packs: clusterPacks,
+        unit_spans: unitSpans,
+        symbol_table: engine.symbolTable.toJSON(),
+        type_registry: prop.typeRegistry.toJSON(),
+        dom_event_graph: engine.domEventGraph.toJSON(),
+      };
+    }
+    case 'structural-verify-unit': {
+      // What to keep from the model's rewrite of one unit, and feedback for a repair round.
+      const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), { allowTested: params.allow_tested !== false });
+      return { ok: true, ...assessment, feedback: unitFeedback(params.unit_id || 'unit', assessment) };
+    }
+    case 'structural-assemble': {
+      const shipped = String(params.shipped || '');
+      const filename = String(params.filename || 'app.js');
+      const liftedCode = String(params.lifted_code || shipped);
+      const unitResults = params.unit_results || {};
+      const unitSpans = params.unit_spans || {};
+      const rawModules = Array.isArray(params.modules) ? params.modules : [];
+      const fallbackPath = params.default_virtual_path || 'src/app.js';
+
+      // Outermost, non-overlapping units whose recorded text is exactly their span of the lifted code.
+      const spans = Object.values(unitSpans).filter(sp => sp && sp.end > sp.start).sort((a, b) => a.start - b.start || b.end - a.end);
+      const chosen = [];
+      let cursor = 0;
+      let spliceMismatch = 0;
+      for (const sp of spans) {
+        if (sp.start < cursor) continue;
+        if (typeof sp.code === 'string' && liftedCode.slice(sp.start, sp.end) !== sp.code) { spliceMismatch++; continue; }
+        chosen.push(sp);
+        cursor = sp.end;
+      }
+      // Splice the chosen units in; record where each one lands.
+      const splice = (pick) => {
+        let out = '';
+        let at = 0;
+        const where = {};
+        for (const sp of chosen) {
+          out += liftedCode.slice(at, sp.start);
+          const piece = pick(unitResults[sp.id]) ?? liftedCode.slice(sp.start, sp.end);
+          where[sp.id] = { start: out.length, end: out.length + piece.length };
+          out += piece;
+          at = sp.end;
+        }
+        return { code: out + liftedCode.slice(at), where };
+      };
+      // `verified`: proven, named-only and original units (statically checked); `display`: also
+      // the runtime-tested rewrites. Free and declared names are still the originals in both.
+      const verified = splice(r => r?.verified_code ?? r?.code);
+      const display = splice(r => r?.code);
+
+      // Names, resolved to bindings from each proposing unit's position; both versions must accept
+      // the same set, and the verified one is checked over the whole file.
+      const proposalsFor = (version, keys) => (params.symbol_renames || [])
+        .filter(p => p && (!keys || keys.has(p.key)))
+        .map(p => ({ ...p, anchor: p.unit ? version.where[p.unit]?.start : undefined }))
+        .filter(p => !p.unit || p.anchor != null);
+      let keys = null;
+      let rv;
+      let rd;
+      for (let round = 0; round < 3; round++) {
+        rv = applyScopedRenames(verified.code, proposalsFor(verified, keys));
+        rd = applyScopedRenames(display.code, proposalsFor(display, new Set(Object.keys(rv.applied))));
+        if (Object.keys(rd.applied).length === Object.keys(rv.applied).length) break;
+        keys = new Set(Object.keys(rd.applied));
+      }
+      const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
+      const renamed = renameCheck.ok && rd.ok;
+      const renames = renamed ? rv.applied : {};
+      const displayCode = renamed ? rd.code : display.code;
+      const at = renamed ? rd.map : (o) => o;
+      const pretty = (code) => {
+        const ast = safeParseAst(code);
+        return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : code;
+      };
+      const finalCode = pretty(displayCode);
+      const wholeFile = {
+        splice_checked_units: chosen.length,
+        splice_mismatches: spliceMismatch,
+        renames_applied: Object.keys(renames).length,
+        renames_adjusted: Object.keys(rv.adjusted || {}).length,
+        renames_skipped: rv.skipped || {},
+        locals_moved: rv.locals_moved || 0,
+        rename_check: renameCheck.ok ? 'passed' : `failed: ${renameCheck.error}`,
+      };
+
+      // Module views: slices of the renamed file (each module's units, the rest in the last one).
+      let outModules = [];
+      const typeMap = (params.type_registry || {}).types || {};
+      if (rawModules.length <= 1) {
+        outModules = [{ path: rawModules[0]?.path || fallbackPath, code: finalCode, id: rawModules[0]?.id || 'mod_0' }];
+      } else {
+        const slice = (start, end) => displayCode.slice(at(start), at(end));
+        const owned = new Set();
+        for (const m of rawModules) {
+          const parts = [];
+          if (m.summary) parts.push(`/** ${m.summary} */`);
+          const modUnitIds = m.unitIds || [];
+          for (const [, trec] of Object.entries(typeMap)) {
+            if (trec?.name && (trec.unitIds || []).some(id => modUnitIds.includes(id))) {
+              parts.push(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
+            }
+          }
+          for (const uid of modUnitIds) {
+            const w = display.where[uid];
+            if (!w) continue;
+            owned.add(uid);
+            const piece = slice(w.start, w.end);
+            if (piece.trim()) parts.push(pretty(piece));
+          }
+          if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n') });
+        }
+        // Everything outside the units (wrappers, entry statements) goes with the last module.
+        let entry = '';
+        let cursor2 = 0;
+        for (const sp of chosen) {
+          const w = display.where[sp.id];
+          if (!owned.has(sp.id)) continue;
+          entry += slice(cursor2, w.start).trim() ? slice(cursor2, w.start) + '\n' : '';
+          cursor2 = w.end;
+        }
+        const tail = displayCode.slice(at(cursor2));
+        if (tail.trim()) entry += tail;
+        if (entry.trim() && outModules.length) outModules[outModules.length - 1].code += '\n\n' + entry.trim();
+      }
+      if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+
+      const built = buildShippedMap({
+        shipped,
+        file: filename.split('/').pop() || 'shipped.js',
+        modules: outModules.map(m => ({ path: m.path, code: m.code })),
+      });
+      const readable = outModules.map(m => ({
+        virtualPath: m.path,
+        map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true }),
+      }));
+      return {
+        ok: Boolean(built.map),
+        code: finalCode,
+        modules: outModules,
+        source_map: built.map,
+        source_map_report: built.report,
+        readable,
+        renames,
+        whole_file: wholeFile,
+      };
+    }
     case 'verify-runtime':
       return checkRuntimeParity(params.orig_code || '', params.ren_code || '', params.options || {});
-    case 'verify-wasm':
-      return verifyWasmLiftParity(Buffer.from(params.wasm_b64 || '', 'base64'), params.lifted_js || '', params.test_specs || []);
-    case 'apply-wasm':
-      return applyWasmManifest(params.code || '', params.manifest || {});
-    case 'verify-behavioral':
-      return verifyBehavioralDifferential(params.orig_code || '', params.ren_code || '', params.fn_pairs || []);
-    case 'verify-multi-chunk':
-      return checkMultiChunkFormalEquivalence(params.modules || [], { bundler: params.bundler || 'rollup_vite_dag' });
-    case 'rebundle':
-      return await writeAndRebundleVirtualRepo({
-        bundler: params.bundler || 'rollup_vite_dag',
-        outDir: params.out_dir,
-        modules: params.modules || [],
-        entryId: params.entry_id || null,
-      });
     default:
       return { ok: false, error: `Unknown RPC method: ${method}` };
   }

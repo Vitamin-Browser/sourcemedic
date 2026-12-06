@@ -14,3 +14,4 @@ research/spa/benchmarks/vendor/
 research/spa/benchmarks/**/capture/
 research/spa/benchmarks/**/evaluator-only/
 research/spa/benchmarks/browser/
+research/benchmarks/fixtures/

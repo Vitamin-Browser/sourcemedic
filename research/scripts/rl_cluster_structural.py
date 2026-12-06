@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+"""Stage 2 / 3 — Unified 4-Tier Structural Verifier & Solver-Feedback Fixup RL Trainer (Tinker GRPO).
+
+Zero train/serve drift with production `/v1/map` (`service/src/structural_restorer.py`):
+  - Exact same cluster prompt & repair prompt (`cluster_prompt.py`: `build_repair_message`)
+  - Exact same 5-tier verifier RPC (`ast_rpc_daemon.mjs`: `structural-verify-unit` -> `assessUnit` + `unitFeedback`)
+    covering:
+      * `proven`     (exact or canonical AST alpha-equivalence via `js_canonicalizer.mjs` + `formal_equivalence_checker.mjs`)
+      * `tested`     (sandboxed Bubblewrap `fast-check` differential via `unit_differential.mjs`)
+      * `partial`    (statement-level proven merge)
+      * `names_only` (token-aligned local/program renames salvaged onto original structure)
+      * `original`   (unusable/unparseable)
+  - Anti-copy-hacking gate: echoing `orig_code` verbatim when the target has a real name cannot collect `proven` reward.
+  - Multi-turn Fixup RL (`--enable-fixup`): whenever a Pass-1 rollout has weak units (`original`/`names_only`/`partial`),
+    feeds verbatim `unitFeedback()` back in and runs GRPO on the Pass-2 repair turn (`tier_after - tier_before`).
+
+Modes:
+  --score-targets : Self-check reward + 5-tier verifier on ground-truth targets (0 model calls)
+  --dry-run       : Validate dataset, curriculum, and Tinker renderer setup (0 network calls)
+  --run           : Live Tinker GRPO training (Pass 1 + optional Pass 2 Fixup RL)
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import math
+import os
+from pathlib import Path
+import random
+import re
+import sys
+import time
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "service" / "src"))
+sys.path.insert(0, str(REPO_ROOT / "research" / "benchmarks" / "source_project"))
+
+from cluster_prompt import build_repair_message, parse_cluster_json  # noqa: E402
+from frontier_curriculum import FrontierCurriculum  # noqa: E402
+from node_rpc_pool import get_rpc_pool  # noqa: E402
+from structural_restorer import TIER_RANK, tier_of  # noqa: E402
+
+DEFAULT_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
+
+PLACEHOLDER_NAMES = frozenset({
+    "fn", "func", "helper", "handler", "process", "doWork", "run", "exec", "util", "utils",
+    "temp", "tmp", "val", "value", "data", "item", "obj", "arg", "res", "result", "foo", "bar",
+})
+
+TIER_SCORE: dict[str, float] = {
+    "original": 0.00,
+    "names_only": 0.25,
+    "partial": 0.65,
+    "tested": 0.85,
+    "proven": 1.00,
+}
+
+UNIT_BLOCK_RE = re.compile(
+    r"### Unit `([^`]+)` \(emitted: `[^`]*`\)\nContext: [^\n]*\n```js\n(.*?)\n```",
+    re.DOTALL,
+)
+
+
+def load_api_key() -> str:
+    if os.environ.get("TINKER_API_KEY"):
+        return os.environ["TINKER_API_KEY"].strip()
+    for fn in ("tinker2", "tinker"):
+        p = Path.home() / fn
+        if p.is_file():
+            raw = p.read_text(encoding="utf-8").strip()
+            key = raw.split("=", 1)[-1].strip().strip("\"'")
+            os.environ["TINKER_API_KEY"] = key
+            return key
+    raise RuntimeError("No TINKER_API_KEY found in environment or ~/tinker2")
+
+
+def _subtokens(ident: str) -> set[str]:
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(ident or ""))
+    return {tok for tok in re.split(r"[^A-Za-z0-9]+", s.lower()) if len(tok) >= 2}
+
+
+def _ident_f1(pred: str, truth: str) -> float:
+    a, b = _subtokens(pred), _subtokens(truth)
+    if not a or not b:
+        return 1.0 if (pred == truth and pred) else 0.0
+    inter = len(a & b)
+    if inter == 0:
+        return 0.0
+    p = inter / len(a)
+    r = inter / len(b)
+    return (2 * p * r) / (p + r)
+
+
+def _norm_ws(code: str) -> str:
+    return re.sub(r"\s+", " ", str(code or "")).strip()
+
+
+def extract_original_units_from_row(row: dict[str, Any]) -> dict[str, str]:
+    """Extract `{unit_id: orig_code}` from row metadata or the first user prompt."""
+    if isinstance(row.get("original_units"), dict) and row["original_units"]:
+        return {str(k): str(v) for k, v in row["original_units"].items()}
+    msgs = row.get("messages") or []
+    user_text = ""
+    for m in msgs:
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                user_text = c
+            elif isinstance(c, list):
+                user_text = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            break
+    return {m.group(1): m.group(2) for m in UNIT_BLOCK_RE.finditer(user_text)}
+
+
+def assess_cluster_response(
+    parsed: dict[str, Any],
+    row: dict[str, Any],
+    *,
+    rpc: Any = None,
+    allow_tested: bool = True,
+    unit_subset: list[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Run production `structural-verify-unit` (`assessUnit` + `unitFeedback`) for each unit in a cluster."""
+    target = json.loads(row["assistant_target"]) if isinstance(row.get("assistant_target"), str) else (row.get("assistant_target") or {})
+    target_units: dict[str, Any] = target.get("units") or {}
+    pred_units: dict[str, Any] = parsed.get("units") if isinstance(parsed.get("units"), dict) else {}
+    orig_units = extract_original_units_from_row(row)
+    rpc = rpc or get_rpc_pool(size=2)
+
+    uids = list(unit_subset) if unit_subset is not None else list(target_units.keys())
+    out: dict[str, dict[str, Any]] = {}
+    for uid in uids:
+        emitted = uid.split("::", 1)[-1].split("@", 1)[0]
+        orig_code = orig_units.get(uid, "")
+        pspec = pred_units.get(uid) or pred_units.get(emitted)
+        if not isinstance(pspec, dict) or not str(pspec.get("code") or "").strip():
+            out[uid] = {
+                "ok": False,
+                "tier": "original",
+                "effective_tier": "original",
+                "feedback": f"### {uid} (original)\n- Missing unit output for `{uid}`.",
+                "issues": [{"kind": "missing", "message": "missing unit output"}],
+                "pred_name": "",
+                "pred_code": "",
+                "orig_code": orig_code,
+            }
+            continue
+        pcode = str(pspec.get("code") or "").strip()
+        pname = str(pspec.get("restored_name") or "").strip()
+        v = rpc.call(
+            "structural-verify-unit",
+            {
+                "unit_id": uid,
+                "orig_code": orig_code,
+                "cand_code": pcode,
+                "allow_tested": bool(allow_tested),
+            },
+        )
+        eff_tier = tier_of(v)
+        v["effective_tier"] = eff_tier
+        v["pred_name"] = pname
+        v["pred_code"] = pcode
+        v["orig_code"] = orig_code
+        out[uid] = v
+    return out
+
+
+def score_cluster_rollout(
+    raw_text: str,
+    row: dict[str, Any],
+    *,
+    rpc: Any = None,
+    allow_tested: bool = True,
+    return_assessments: bool = False,
+) -> dict[str, Any]:
+    """Compute a dense, verifier-grounded reward in `[-1.0, +2.0]` using production `structural-verify-unit`."""
+    parsed, ok = parse_cluster_json(raw_text)
+    if not ok or not isinstance(parsed, dict):
+        res: dict[str, Any] = {
+            "reward": -1.0,
+            "json_ok": False,
+            "tier_score": 0.0,
+            "pass_frac": 0.0,
+            "proven_tested_frac": 0.0,
+            "copy_rate": 0.0,
+            "weak_units": [],
+            "feedback_blocks": [],
+        }
+        if return_assessments:
+            res["assessments"] = {}
+        return res
+
+    target = json.loads(row["assistant_target"]) if isinstance(row.get("assistant_target"), str) else (row.get("assistant_target") or {})
+    target_units: dict[str, Any] = target.get("units") or {}
+    if not target_units:
+        return {"reward": 0.0, "json_ok": True, "tier_score": 0.0, "pass_frac": 0.0, "proven_tested_frac": 0.0, "copy_rate": 0.0, "weak_units": [], "feedback_blocks": []}
+
+    assessments = assess_cluster_response(parsed, row, rpc=rpc, allow_tested=allow_tested)
+    total = len(target_units)
+
+    tier_scores: list[float] = []
+    proven_or_tested = 0
+    non_original = 0
+    name_f1s: list[float] = []
+    clean_rename_hits = 0
+    placeholder_hits = 0
+    copy_hits = 0
+    rejected_hits = 0
+    weak_units: list[str] = []
+    feedback_blocks: list[str] = []
+    tier_counts: dict[str, int] = {}
+
+    for uid, tspec in target_units.items():
+        emitted = uid.split("::", 1)[-1].split("@", 1)[0]
+        tname = str(tspec.get("restored_name") or "").strip()
+        a = assessments[uid]
+        eff_tier = a["effective_tier"]
+        tier_counts[eff_tier] = tier_counts.get(eff_tier, 0) + 1
+        pname = a.get("pred_name") or ""
+        pcode = a.get("pred_code") or ""
+        orig_code = a.get("orig_code") or ""
+
+        is_lazy_copy = bool(orig_code and pcode and _norm_ws(pcode) == _norm_ws(orig_code) and tname and tname != emitted)
+        n_renames = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+        n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
+
+        t_sc = TIER_SCORE.get(eff_tier, 0.0)
+        if is_lazy_copy and n_renames == 0:
+            # Close the verbatim-echo loophole: minified copy is trivially `proven`, so cap its tier credit.
+            t_sc = min(t_sc, 0.15)
+            copy_hits += 1
+        elif pname == emitted and tname != emitted and n_renames == 0:
+            copy_hits += 1
+
+        tier_scores.append(t_sc)
+        if eff_tier in ("proven", "tested"):
+            proven_or_tested += 1
+        if eff_tier != "original":
+            non_original += 1
+            if pname:
+                name_f1s.append(_ident_f1(pname, tname))
+                if pname.lower() in PLACEHOLDER_NAMES or (len(pname) <= 2 and len(tname) >= 4):
+                    placeholder_hits += 1
+            if n_renames > 0 and n_rejected == 0:
+                clean_rename_hits += 1
+        if n_rejected > 0:
+            rejected_hits += 1
+
+        if eff_tier in ("original", "names_only", "partial") and a.get("feedback"):
+            weak_units.append(uid)
+            feedback_blocks.append(str(a["feedback"]))
+
+    mean_tier = sum(tier_scores) / total
+    proven_tested_frac = proven_or_tested / total
+    pass_frac = non_original / total
+    mean_name_f1 = sum(name_f1s) / total if name_f1s else 0.0
+    clean_rename_rate = clean_rename_hits / total
+    placeholder_rate = placeholder_hits / total
+    copy_rate = copy_hits / total
+    rejected_rate = rejected_hits / total
+
+    # Top-down `callee_hints` reward
+    target_hints: dict[str, Any] = target.get("callee_hints") or {}
+    pred_hints: dict[str, Any] = parsed.get("callee_hints") if isinstance(parsed.get("callee_hints"), dict) else {}
+    callee_f1 = 0.0
+    if target_hints:
+        scores = []
+        for sym, th in target_hints.items():
+            ph = pred_hints.get(sym)
+            pname = ph.get("name") if isinstance(ph, dict) else (ph if isinstance(ph, str) else "")
+            tname = th.get("name") if isinstance(th, dict) else str(th)
+            scores.append(_ident_f1(str(pname), str(tname)))
+        callee_f1 = sum(scores) / len(target_hints)
+
+    # Latent domain struct `type_names` reward
+    target_types: dict[str, Any] = target.get("type_names") or {}
+    pred_types: dict[str, Any] = parsed.get("type_names") if isinstance(parsed.get("type_names"), dict) else {}
+    type_f1 = 0.0
+    if target_types:
+        scores = []
+        for tid, tt in target_types.items():
+            pt = pred_types.get(tid)
+            pname = pt.get("name") if isinstance(pt, dict) else (pt if isinstance(pt, str) else "")
+            tname = tt.get("name") if isinstance(tt, dict) else str(tt)
+            scores.append(_ident_f1(str(pname), str(tname)))
+        type_f1 = sum(scores) / len(target_types)
+
+    path_score = _ident_f1(str(parsed.get("module_path") or ""), str(target.get("module_path") or ""))
+
+    reward = (
+        1.05 * mean_tier
+        + 0.45 * mean_name_f1
+        + 0.15 * clean_rename_rate
+        + 0.25 * callee_f1
+        + 0.20 * type_f1
+        + 0.10 * path_score
+        - 0.35 * placeholder_rate
+        - 0.45 * copy_rate
+        - 0.20 * rejected_rate
+    )
+    if pass_frac == 0.0:
+        reward = min(reward, -0.5)
+
+    out: dict[str, Any] = {
+        "reward": round(reward, 4),
+        "json_ok": True,
+        "tier_score": round(mean_tier, 4),
+        "proven_tested_frac": round(proven_tested_frac, 4),
+        "pass_frac": round(pass_frac, 4),
+        "name_f1": round(mean_name_f1, 4),
+        "callee_f1": round(callee_f1, 4),
+        "type_f1": round(type_f1, 4),
+        "path_score": round(path_score, 4),
+        "placeholder_rate": round(placeholder_rate, 4),
+        "copy_rate": round(copy_rate, 4),
+        "rejected_rate": round(rejected_rate, 4),
+        "tiers": tier_counts,
+        "weak_units": weak_units,
+        "feedback_blocks": feedback_blocks,
+    }
+    if return_assessments:
+        out["assessments"] = assessments
+    return out
+
+
+def score_fixup_rollout(
+    raw_repair_text: str,
+    row: dict[str, Any],
+    weak_units: list[str],
+    prior_assessments: dict[str, dict[str, Any]],
+    *,
+    rpc: Any = None,
+    allow_tested: bool = True,
+) -> dict[str, Any]:
+    """Score a Pass-2 solver-feedback repair completion against the prior Pass-1 assessment."""
+    parsed, ok = parse_cluster_json(raw_repair_text)
+    if not ok or not isinstance(parsed, dict) or not weak_units:
+        return {"reward": -1.0, "json_ok": False, "tier_gain": 0.0, "resolved_frac": 0.0}
+
+    target = json.loads(row["assistant_target"]) if isinstance(row.get("assistant_target"), str) else (row.get("assistant_target") or {})
+    target_units: dict[str, Any] = target.get("units") or {}
+    after = assess_cluster_response(parsed, row, rpc=rpc, allow_tested=allow_tested, unit_subset=weak_units)
+
+    gains: list[float] = []
+    resolved = 0
+    regressed = 0
+    name_f1s: list[float] = []
+    copy_hits = 0
+
+    for uid in weak_units:
+        emitted = uid.split("::", 1)[-1].split("@", 1)[0]
+        tname = str((target_units.get(uid) or {}).get("restored_name") or "").strip()
+        b_tier = (prior_assessments.get(uid) or {}).get("effective_tier", "original")
+        a = after[uid]
+        a_tier = a["effective_tier"]
+
+        b_sc = TIER_SCORE.get(b_tier, 0.0)
+        a_sc = TIER_SCORE.get(a_tier, 0.0)
+        is_lazy_copy = bool(a.get("orig_code") and a.get("pred_code") and _norm_ws(a["pred_code"]) == _norm_ws(a["orig_code"]) and tname and tname != emitted)
+        n_renames = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+        if is_lazy_copy and n_renames == 0:
+            a_sc = min(a_sc, 0.15)
+            copy_hits += 1
+
+        gains.append(a_sc - b_sc)
+        if a_tier in ("proven", "tested") and not (is_lazy_copy and n_renames == 0):
+            resolved += 1
+        if TIER_RANK.get(a_tier, 0) < TIER_RANK.get(b_tier, 0):
+            regressed += 1
+        if a_tier != "original" and a.get("pred_name"):
+            name_f1s.append(_ident_f1(a["pred_name"], tname))
+
+    n = len(weak_units)
+    mean_gain = sum(gains) / n
+    resolved_frac = resolved / n
+    regressed_frac = regressed / n
+    mean_name_f1 = sum(name_f1s) / n if name_f1s else 0.0
+    copy_rate = copy_hits / n
+
+    reward = (
+        1.25 * mean_gain
+        + 0.55 * resolved_frac
+        + 0.30 * mean_name_f1
+        - 0.50 * regressed_frac
+        - 0.45 * copy_rate
+    )
+    return {
+        "reward": round(reward, 4),
+        "json_ok": True,
+        "tier_gain": round(mean_gain, 4),
+        "resolved_frac": round(resolved_frac, 4),
+        "regressed_frac": round(regressed_frac, 4),
+        "name_f1": round(mean_name_f1, 4),
+        "copy_rate": round(copy_rate, 4),
+    }
+
+
+def _attach_screenshot(messages: list[dict[str, Any]], shot: str | None) -> list[dict[str, Any]]:
+    msgs = [dict(m) for m in messages]
+    if shot and Path(shot).is_file():
+        from PIL import Image
+
+        with Image.open(shot) as im:
+            pil_img = im.convert("RGB")
+            if pil_img.width > 640 or pil_img.height > 400:
+                pil_img.thumbnail((640, 400))
+        u_idx = next((i for i, m in enumerate(msgs) if m.get("role") == "user"), -1)
+        if u_idx >= 0 and isinstance(msgs[u_idx].get("content"), str):
+            msgs[u_idx]["content"] = [
+                {"type": "image", "image": pil_img},
+                {"type": "text", "text": msgs[u_idx]["content"]},
+            ]
+    return msgs
+
+
+def _make_grpo_datum(
+    prompt_mi: Any,
+    comp_tokens: list[int],
+    comp_logprobs: list[float],
+    advantage: float,
+    types_mod: Any,
+) -> Any | None:
+    """Build an `importance_sampling` RL Datum preserving multimodal `ImageChunk`s in `prompt_mi`."""
+    if not comp_tokens or abs(advantage) < 1e-6:
+        return None
+    full_chunks = list(prompt_mi.chunks) + [types_mod.EncodedTextChunk(tokens=list(comp_tokens))]
+    # Right-shifted input / left-shifted target tokens via cookbook utility
+    from tinker_cookbook.supervised.common import create_rightshifted_model_input_and_leftshifted_targets
+
+    input_mi, target_tokens = create_rightshifted_model_input_and_leftshifted_targets(full_chunks)
+    prompt_len = prompt_mi.length
+    n_targets = len(target_tokens)
+    comp_start = max(0, prompt_len - 1)
+    comp_len = min(len(comp_tokens), n_targets - comp_start)
+    if comp_len <= 0:
+        return None
+
+    adv_arr = [0.0] * n_targets
+    lp_arr = [0.0] * n_targets
+    for i in range(comp_len):
+        adv_arr[comp_start + i] = float(advantage)
+        lp_arr[comp_start + i] = float(comp_logprobs[i]) if i < len(comp_logprobs) else 0.0
+
+    return types_mod.Datum(
+        model_input=input_mi,
+        loss_fn_inputs={
+            "target_tokens": types_mod.TensorData(data=target_tokens, dtype="int64", shape=[n_targets]),
+            "logprobs": types_mod.TensorData(data=lp_arr, dtype="float32", shape=[n_targets]),
+            "advantages": types_mod.TensorData(data=adv_arr, dtype="float32", shape=[n_targets]),
+        },
+    )
+
+
+def _decode_completion(renderer: Any, tokens: list[int]) -> str:
+    parsed_msg, _ = renderer.parse_response(tokens)
+    content = parsed_msg.get("content", "")
+    if isinstance(content, list):
+        return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return str(content or "")
+
+
+def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> None:
+    import tinker
+    from tinker import types
+    from tinker_cookbook import image_processing_utils, model_info
+    from tinker_cookbook.renderers import get_renderer
+    from tinker_cookbook.tokenizer_utils import get_tokenizer
+
+    load_api_key()
+    t0 = time.time()
+    tokenizer = get_tokenizer(args.model)
+    try:
+        img_proc = image_processing_utils.get_image_processor(args.model)
+    except Exception:
+        img_proc = None
+    r_kwargs = {"image_processor": img_proc} if img_proc is not None else {}
+    renderer = get_renderer(model_info.get_recommended_renderer_name(args.model), tokenizer, **r_kwargs)
+    stop_seqs = renderer.get_stop_sequences()
+
+    sc = tinker.ServiceClient()
+    if args.init_state:
+        tc = sc.create_training_client_from_state_with_optimizer(args.init_state).result(timeout=180.0)
+    else:
+        tc = sc.create_lora_training_client(base_model=args.model, rank=args.rank).result(timeout=180.0)
+
+    for idx, r in enumerate(rows):
+        r.setdefault("id", f"{r.get('repo','r')}:{r.get('cluster_id','c')}:{idx}")
+    curriculum = FrontierCurriculum(rows, base_weight=lambda r: 1.4 if r.get("screenshot_path") else 1.0)
+    rpc = get_rpc_pool(size=max(2, args.rpc_workers))
+    rng = random.Random(args.seed)
+
+    history: list[dict[str, Any]] = []
+    for step in range(1, args.steps + 1):
+        sampler = tc.save_weights_and_get_sampling_client(name=f"{args.prefix}-step{step:04d}").result(timeout=180.0)
+        batch = curriculum.sample_batch(args.batch_size, rng=rng)
+
+        datums: list[Any] = []
+        p1_rewards: list[float] = []
+        p1_proven_tested: list[float] = []
+        p2_rewards: list[float] = []
+        p2_resolved: list[float] = []
+
+        for row in batch:
+            base_msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
+            pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
+            if pmi.length > args.max_prompt_tokens:
+                continue
+            sres = sampler.sample(
+                prompt=pmi,
+                num_samples=args.group_size,
+                sampling_params=types.SamplingParams(
+                    max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    stop=stop_seqs,
+                ),
+            ).result(timeout=240.0)
+
+            seqs = list(sres.sequences)
+            raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
+            with ThreadPoolExecutor(max_workers=min(4, len(raws))) as ex:
+                scored = list(
+                    ex.map(
+                        lambda txt: score_cluster_rollout(
+                            txt, row, rpc=rpc, allow_tested=args.allow_tested, return_assessments=args.enable_fixup
+                        ),
+                        raws,
+                    )
+                )
+
+            rs = [s["reward"] for s in scored]
+            mean_r = sum(rs) / max(1, len(rs))
+            std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rs) / max(1, len(rs)))
+            p1_rewards.extend(rs)
+            p1_proven_tested.extend([s["proven_tested_frac"] for s in scored])
+
+            curriculum.update(
+                row["id"],
+                pass_rate=sum(s["proven_tested_frac"] for s in scored) / max(1, len(scored)),
+                sp_rate=sum(s["copy_rate"] for s in scored) / max(1, len(scored)),
+            )
+
+            if std_r > 1e-4:
+                for seq, s in zip(seqs, scored):
+                    adv = (s["reward"] - mean_r) / (std_r + 1e-6)
+                    lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
+                    d = _make_grpo_datum(pmi, list(seq.tokens), lps, adv, types)
+                    if d is not None:
+                        datums.append(d)
+
+            # Optional Pass-2 Solver-Feedback Fixup GRPO on the first weak Pass-1 attempt
+            if args.enable_fixup:
+                weak_cand = next(
+                    ((raw, s) for raw, s in zip(raws, scored) if s.get("json_ok") and s.get("weak_units") and s.get("feedback_blocks")),
+                    None,
+                )
+                if weak_cand is not None:
+                    raw1, s1 = weak_cand
+                    repair_user = build_repair_message(s1["feedback_blocks"], s1["weak_units"])
+                    repair_msgs = base_msgs + [
+                        {"role": "assistant", "content": raw1},
+                        {"role": "user", "content": repair_user},
+                    ]
+                    rpmi = renderer.build_generation_prompt(repair_msgs, effort=args.fixup_effort)
+                    if rpmi.length <= args.max_prompt_tokens + 2048:
+                        rsres = sampler.sample(
+                            prompt=rpmi,
+                            num_samples=args.fixup_group_size,
+                            sampling_params=types.SamplingParams(
+                                max_tokens=args.max_tokens,
+                                temperature=args.temperature,
+                                stop=stop_seqs,
+                            ),
+                        ).result(timeout=240.0)
+                        rseqs = list(rsres.sequences)
+                        rraws = [_decode_completion(renderer, list(s.tokens)) for s in rseqs]
+                        rsc = [
+                            score_fixup_rollout(
+                                txt, row, s1["weak_units"], s1.get("assessments") or {}, rpc=rpc, allow_tested=args.allow_tested
+                            )
+                            for txt in rraws
+                        ]
+                        rrs = [x["reward"] for x in rsc]
+                        rmean = sum(rrs) / max(1, len(rrs))
+                        rstd = math.sqrt(sum((x - rmean) ** 2 for x in rrs) / max(1, len(rrs)))
+                        p2_rewards.extend(rrs)
+                        p2_resolved.extend([x["resolved_frac"] for x in rsc])
+                        if rstd > 1e-4:
+                            for seq, x in zip(rseqs, rsc):
+                                adv = (x["reward"] - rmean) / (rstd + 1e-6)
+                                lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
+                                d = _make_grpo_datum(rpmi, list(seq.tokens), lps, adv, types)
+                                if d is not None:
+                                    datums.append(d)
+
+        if datums:
+            tc.forward_backward(datums, loss_fn="importance_sampling").result(timeout=240.0)
+            tc.optim_step(types.AdamParams(learning_rate=args.lr)).result(timeout=120.0)
+
+        rec = {
+            "step": step,
+            "steps": args.steps,
+            "datums": len(datums),
+            "p1_reward": round(sum(p1_rewards) / max(1, len(p1_rewards)), 4),
+            "p1_proven_tested": round(sum(p1_proven_tested) / max(1, len(p1_proven_tested)), 4),
+            "p2_count": len(p2_rewards),
+            "p2_reward": round(sum(p2_rewards) / max(1, len(p2_rewards)), 4) if p2_rewards else None,
+            "p2_resolved": round(sum(p2_resolved) / max(1, len(p2_resolved)), 4) if p2_resolved else None,
+            "elapsed_s": round(time.time() - t0, 1),
+        }
+        history.append(rec)
+        print(json.dumps(rec), flush=True)
+
+    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=180.0).path
+    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=180.0).path
+    summary = {
+        "ok": True,
+        "prefix": args.prefix,
+        "sampler_path": sampler_path,
+        "state_path": state_path,
+        "steps": args.steps,
+        "curriculum": curriculum.summary(),
+        "history_tail": history[-10:],
+    }
+    runs_dir = Path(".local/sourcemedic-v2-runs")
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    (runs_dir / f"{args.prefix}.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary, indent=2), flush=True)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--dataset", required=True, type=Path, help="Path to train.jsonl from build_cluster_training_rows.py")
+    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--init-state", default=None, help="Tinker training state URI (Stage 1 / 1b SFT state)")
+    ap.add_argument("--prefix", default="sourcemedic-v2-cluster-rl")
+    ap.add_argument("--rank", type=int, default=32)
+    ap.add_argument("--steps", type=int, default=20, help="Short final RL polish steps (default 20)")
+    ap.add_argument("--batch-size", type=int, default=6)
+    ap.add_argument("--group-size", type=int, default=4)
+    ap.add_argument("--fixup-group-size", type=int, default=2)
+    ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--temperature", type=float, default=0.7)
+    ap.add_argument("--effort", type=float, default=0.0)
+    ap.add_argument("--fixup-effort", type=float, default=0.0)
+    ap.add_argument("--max-prompt-tokens", type=int, default=9000)
+    ap.add_argument("--max-tokens", type=int, default=3072)
+    ap.add_argument("--rpc-workers", type=int, default=4)
+    ap.add_argument("--seed", type=int, default=20261222)
+    ap.add_argument("--enable-fixup", action="store_true", help="Run Pass-2 solver-feedback Fixup GRPO on weak Pass-1 units")
+    ap.add_argument("--static-only", action="store_true", help="Disable Bubblewrap differential `tested` tier during scoring (faster)")
+    ap.add_argument("--score-targets", action="store_true", help="Self-check 5-tier reward scorer on ground-truth targets (0 model calls)")
+    ap.add_argument("--dry-run", action="store_true", help="Audit dataset & curriculum setup without network calls")
+    ap.add_argument("--run", action="store_true", help="Launch live Tinker GRPO training")
+    ap.add_argument("--limit", type=int, default=30)
+    args = ap.parse_args()
+    args.allow_tested = not args.static_only
+
+    rows = [json.loads(l) for l in args.dataset.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if args.score_targets:
+        rpc = get_rpc_pool(size=2)
+        subset = rows[: args.limit]
+        for idx, r in enumerate(subset):
+            r.setdefault("id", f"{r['repo']}:{r['cluster_id']}:{idx}")
+        curriculum = FrontierCurriculum(subset, base_weight=lambda _r: 1.0)
+        rewards = []
+        tier_totals: dict[str, int] = {}
+        weak_total = 0
+        for row in subset:
+            sc = score_cluster_rollout(row["assistant_target"], row, rpc=rpc, allow_tested=args.allow_tested)
+            rewards.append(sc["reward"])
+            weak_total += len(sc.get("weak_units") or [])
+            for k, v in (sc.get("tiers") or {}).items():
+                tier_totals[k] = tier_totals.get(k, 0) + v
+            curriculum.update(row["id"], pass_rate=sc["proven_tested_frac"], sp_rate=sc["copy_rate"])
+        print(json.dumps({
+            "checked": len(rewards),
+            "allow_tested": args.allow_tested,
+            "tier_totals": tier_totals,
+            "weak_units_needing_fixup": weak_total,
+            "mean_target_reward": round(sum(rewards) / max(1, len(rewards)), 4),
+            "min_target_reward": round(min(rewards), 4) if rewards else 0.0,
+            "curriculum_summary": curriculum.summary(),
+        }, indent=2))
+        return
+
+    if args.dry_run or not args.run:
+        print(json.dumps({
+            "mode": "dry_run",
+            "dataset_rows": len(rows),
+            "prefix": args.prefix,
+            "init_state": args.init_state,
+            "steps": args.steps,
+            "batch_size": args.batch_size,
+            "group_size": args.group_size,
+            "enable_fixup": args.enable_fixup,
+            "allow_tested": args.allow_tested,
+            "effort": args.effort,
+            "fixup_effort": args.fixup_effort,
+        }, indent=2))
+        return
+
+    run_tinker_grpo(args, rows)
+
+
+if __name__ == "__main__":
+    main()

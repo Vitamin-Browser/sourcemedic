@@ -1,13 +1,23 @@
 import traverseMod from '@babel/traverse';
 import * as t from '@babel/types';
 const traverse = traverseMod.default || traverseMod;
+import { observedFunctions } from './function_flow.mjs';
+
+const memo = new WeakMap();
 
 /** Conservative local guards. External reflection remains an explicit verification assumption. */
 export function protectedRenameBindings(ast) {
+  if (!memo.has(ast)) memo.set(ast, computeProtectedBindings(ast));
+  return memo.get(ast);
+}
+
+function computeProtectedBindings(ast) {
   const bindings = new Set();
   const seenScopes = new Set();
   const inferredNameBindings = new Set();
   let nameReflection = false;
+  let constructorNameReflection = false;
+  const observedNames = new Set();
   let sourceReflection = false;
   const isCallableBinding = (binding, seen = new Set()) => {
     if (!binding || seen.has(binding)) return false;
@@ -35,7 +45,19 @@ export function protectedRenameBindings(ast) {
       }
       if (t.isMemberExpression(p.node) || t.isOptionalMemberExpression(p.node)) {
         const prop = p.node.computed ? p.node.property.value : p.node.property.name;
-        if (prop === 'name') nameReflection = true;
+        // A function's name is observed when `.name` is read on that function (or an alias), on a
+        // function or class expression, or through `.constructor`/`new.target`. Reads on values of
+        // unknown type are treated as data (assumption: names are not observed through them).
+        if (prop === 'name') {
+          const object = p.node.object;
+          if (t.isIdentifier(object) && object.name === 'arguments' && !p.scope.getBinding('arguments')) {
+            nameReflection = constructorNameReflection = true;
+          } else if (t.isMetaProperty(object)
+              || ((t.isMemberExpression(object) || t.isOptionalMemberExpression(object)) && !object.computed
+                && ['constructor', 'callee'].includes(object.property.name))) {
+            nameReflection = constructorNameReflection = true;
+          }
+        }
         if (prop === 'toString') {
           const object = p.node.object;
           if ((t.isIdentifier(object) && isCallableBinding(p.scope.getBinding(object.name)))
@@ -58,7 +80,25 @@ export function protectedRenameBindings(ast) {
   const callable = (binding) => t.isFunction(binding.path.node) || t.isClass(binding.path.node)
     || (t.isVariableDeclarator(binding.path.node)
       && (t.isFunction(binding.path.node.init) || t.isClass(binding.path.node.init)));
-  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || (nameReflection && (callable(binding) || inferredNameBindings.has(binding)))));
+  const aliasesOf = (binding) => [...bindings].filter((b) => t.isVariableDeclarator(b.path.node) && t.isIdentifier(b.path.node.init)
+    && b.path.scope.getBinding(b.path.node.init.name) === binding);
+  // Which functions reach a `.name` read or a stringification, over the whole file.
+  const flow = observedFunctions(ast);
+  for (const binding of [...flow.name, ...flow.source]) { observedNames.add(binding); nameReflection = true; }
+  // Follow aliases both ways: `var b = a; b.name` observes `a`'s name.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const binding of [...observedNames]) {
+      const source = t.isVariableDeclarator(binding.path.node) && t.isIdentifier(binding.path.node.init)
+        ? binding.path.scope.getBinding(binding.path.node.init.name) : null;
+      for (const next of [...aliasesOf(binding), source].filter(Boolean)) {
+        if (!observedNames.has(next)) { observedNames.add(next); changed = true; }
+      }
+    }
+  }
+  const nameObserved = (binding) => observedNames.has(binding)
+    || (constructorNameReflection && (callable(binding) || inferredNameBindings.has(binding)));
+  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || nameObserved(binding)));
   protectedBindings.sourceSensitive = sourceReflection;
   protectedBindings.nameSensitive = nameReflection;
   return protectedBindings;

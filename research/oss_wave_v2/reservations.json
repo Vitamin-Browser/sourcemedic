@@ -1,0 +1,39 @@
+{
+  "wave": "athelas-oss-source-v2",
+  "selection_rule": "Development families are reserved first, one per framework family where possible, from history-clear canonical non-fork permissively licensed repositories whose upstream production scripts emit browser bundles without secrets or backend services; the choice is made from package metadata and history evidence only, before any build outcome exists. Train families are reserved next from the remaining history-clear candidates. No held-out split exists in this wave.",
+  "dev": [
+    {"repo": "louislam/uptime-kuma", "framework_hint": "vue"},
+    {"repo": "photoview/photoview", "framework_hint": "react"},
+    {"repo": "seriousm4x/UpSnap", "framework_hint": "svelte"},
+    {"repo": "Nerimity/nerimity-web", "framework_hint": "solid"},
+    {"repo": "gramps-project/gramps-web", "framework_hint": "lit"}
+  ],
+  "train": [
+    {"repo": "binwiederhier/ntfy", "framework_hint": "react"},
+    {"repo": "NginxProxyManager/nginx-proxy-manager", "framework_hint": "react"},
+    {"repo": "AdguardTeam/AdGuardHome", "framework_hint": "react"},
+    {"repo": "louislam/dockge", "framework_hint": "vue"},
+    {"repo": "mayswind/ezbookkeeping", "framework_hint": "vue"},
+    {"repo": "sbondCo/Watcharr", "framework_hint": "svelte"},
+    {"repo": "riccardoperra/codeimage", "framework_hint": "solid"},
+    {"repo": "solidjs/solid-playground", "framework_hint": "solid"},
+    {"repo": "gchq/CyberChef", "framework_hint": "vanilla"},
+    {"repo": "ghostfolio/ghostfolio", "framework_hint": "angular"}
+  ],
+  "excluded": [
+    {"repo": "excalidraw/excalidraw", "reason": "prior project use: Vitamin wave_100 history and an existing development family in the earlier source-recovery split"},
+    {"repo": "navidrome/navidrome", "reason": "prior project use: Vitamin wave_100 project catalog"},
+    {"repo": "Kareadita/Kavita", "reason": "prior project use: Vitamin wave_100 project catalog"},
+    {"repo": "hoppscotch/hoppscotch", "reason": "reserved blind family in the earlier source-recovery family split and recovery docs; reservation counts as prior use"},
+    {"repo": "mermaid-js/mermaid-live-editor", "reason": "conservative lineage exclusion: mermaid-js/mermaid appears in a frozen Vitamin split (v12) and live-editor is the same project organization and bundles that library; shared-library overlap is allowed in principle but the identity cannot be cleanly separated, so freshness is not claimed"},
+    {"repo": "kubernetes/dashboard", "reason": "repository archived and moved to kubernetes-retired/dashboard"},
+    {"repo": "filebrowser/filebrowser", "reason": "repository archived"},
+    {"repo": "gotify/server", "reason": "license not machine-classified (NOASSERTION) in this wave's permitted set"},
+    {"repo": "Ismaestro/angular-example-app", "reason": "no license declared"},
+    {"repo": "Koenkk/zigbee2mqtt-frontend", "reason": "repository not found; nurikk/zigbee2mqtt-frontend successor is archived"},
+    {"repo": "jellyfin/jellyfin-web", "reason": "GPL-2.0 is outside this wave's permitted license set"},
+    {"repo": "MetaCubeX/metacubexd", "reason": "metadata review showed a Nuxt static-generation build rather than the Solid app expected; not attempted (history clear)"},
+    {"repo": "mealie-recipes/mealie", "reason": "not attempted: Nuxt frontend with 460 MB repository; history clear"},
+    {"repo": "conversejs/converse.js", "reason": "not attempted: budget; history clear"}
+  ]
+}

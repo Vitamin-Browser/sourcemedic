@@ -7,9 +7,13 @@ import obfuscator from 'javascript-obfuscator';
 import remapping from '@jridgewell/remapping';
 import {parse} from '@babel/parser';
 import {sha} from '../oss_pairs.mjs';
-const require=createRequire(import.meta.url),root=path.resolve(new URL('../..',import.meta.url).pathname),local=path.join(root,'.local/oss-wave-v1');
-const args=process.argv.slice(2),repo=args[args.indexOf('--repo')+1],only=args.includes('--profile')?args[args.indexOf('--profile')+1]:null;
-if(!args.includes('--repo')||!repo.includes('/'))throw Error('Usage: build_oss_stress.mjs --repo OWNER/APP [--profile PROFILE]');
+const require=createRequire(import.meta.url),root=path.resolve(new URL('../..',import.meta.url).pathname),args=process.argv.slice(2);
+const repo=args[args.indexOf('--repo')+1],only=args.includes('--profile')?args[args.indexOf('--profile')+1]:null;
+// Additive: --wave oss-wave-vN (or oss_wave_vN) selects another acquisition wave; the default stays oss-wave-v1.
+const waveName=(args.includes('--wave')?args[args.indexOf('--wave')+1]:'oss-wave-v1').replace(/_/g,'-');
+if(!/^oss-wave-v[0-9]+$/.test(waveName))throw Error('Invalid wave');
+const local=path.join(root,'.local',waveName);
+if(!args.includes('--repo')||!repo.includes('/'))throw Error('Usage: build_oss_stress.mjs --repo OWNER/APP [--profile PROFILE] [--wave oss-wave-vN]');
 const directory=path.join(local,'apps',repo.toLowerCase().replace('/','__')),nativeFile=path.join(directory,'build.json');
 const native=JSON.parse(fs.readFileSync(nativeFile));if(native.stage!=='native_built')throw Error('Native production build required');
 const authoredHashes=new Set(JSON.parse(fs.readFileSync(path.join(directory,'source.json'))).inventory.map(file=>file.sha256));
@@ -20,6 +24,17 @@ const profiles=[
  {id:'obfuscated-control-flow',compiler:'javascript-obfuscator',options:{target:'browser-no-eval',compact:true,seed:20261205,
   controlFlowFlattening:true,controlFlowFlatteningThreshold:.35,deadCodeInjection:false,stringArray:true,stringArrayThreshold:.8,
   stringArrayEncoding:['base64'],stringArrayRotate:true,stringArrayShuffle:true,splitStrings:true,splitStringsChunkLength:8,
+  renameGlobals:false,renameProperties:false,selfDefending:false,debugProtection:false,
+  sourceMap:true,sourceMapMode:'separate',sourceMapSourcesMode:'sources-content'}},
+ {id:'obfuscated-opaque-deadcode',compiler:'javascript-obfuscator',options:{target:'browser-no-eval',compact:true,seed:20261217,
+  controlFlowFlattening:true,controlFlowFlatteningThreshold:.3,deadCodeInjection:true,deadCodeInjectionThreshold:.25,
+  numbersToExpressions:true,simplify:false,stringArray:true,stringArrayThreshold:.75,
+  stringArrayEncoding:['rc4'],stringArrayRotate:true,stringArrayShuffle:true,splitStrings:true,splitStringsChunkLength:6,
+  renameGlobals:false,renameProperties:false,selfDefending:false,debugProtection:false,
+  sourceMap:true,sourceMapMode:'separate',sourceMapSourcesMode:'sources-content'}},
+ {id:'obfuscated-numbers-strings',compiler:'javascript-obfuscator',options:{target:'browser-no-eval',compact:true,seed:20261218,
+  controlFlowFlattening:false,deadCodeInjection:false,numbersToExpressions:true,simplify:false,
+  stringArray:false,splitStrings:true,splitStringsChunkLength:5,
   renameGlobals:false,renameProperties:false,selfDefending:false,debugProtection:false,
   sourceMap:true,sourceMapMode:'separate',sourceMapSourcesMode:'sources-content'}},
 ].filter(p=>!only||p.id===only);

@@ -1,0 +1,586 @@
+{
+  "wave": "athelas-oss-source-v2",
+  "origin": "Generated from fresh canonical OSS app families, not synthetic templates",
+  "apps": [
+    {
+      "repo": "louislam/uptime-kuma",
+      "project_id": 382496361,
+      "family": "louislam/uptime-kuma",
+      "revision": "d8e08ffb17a8ce7bfffaf362e303fb4f60be2048",
+      "revision_commit_date": "2026-12-05T09:06:26Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "louislam/uptime-kuma"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "photoview/photoview",
+      "project_id": 195657294,
+      "family": "photoview/photoview",
+      "revision": "8fc26987b157808be4d6c8612b47bdb84e3d61c9",
+      "revision_commit_date": "2026-12-03T13:39:09Z",
+      "default_branch": "master",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "photoview/photoview"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "seriousm4x/UpSnap",
+      "project_id": 313250436,
+      "family": "seriousm4x/upsnap",
+      "revision": "14b9e031d5a97728820fd978dac2fd78fc457005",
+      "revision_commit_date": "2026-11-06T20:12:18Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "svelte",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "seriousm4x/UpSnap"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Nerimity/nerimity-web",
+      "project_id": 499271200,
+      "family": "nerimity/nerimity-web",
+      "revision": "fe57c48a55e6f6fe5d7122833d049865a70a97fa",
+      "revision_commit_date": "2026-11-24T08:02:11Z",
+      "default_branch": "main",
+      "license": "GPL-3.0",
+      "framework_hint": "solid",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "Nerimity/nerimity-web"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "gramps-project/gramps-web",
+      "project_id": 315729209,
+      "family": "gramps-project/gramps-web",
+      "revision": "3b5a9410bb337807b2201cf956fdca3cc2c2a40c",
+      "revision_commit_date": "2026-12-04T13:30:01Z",
+      "default_branch": "main",
+      "license": "AGPL-3.0",
+      "framework_hint": "lit",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "gramps-project/gramps-web",
+        "gramps-project/gramps-web-api"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "binwiederhier/ntfy",
+      "project_id": 420503947,
+      "family": "binwiederhier/ntfy",
+      "revision": "cacadbb89d7e9914b3df2a5ec835e3f746f4a7a3",
+      "revision_commit_date": "2026-12-02T21:04:13Z",
+      "default_branch": "main",
+      "license": "Apache-2.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "binwiederhier/ntfy",
+        "binwiederhier/ntfy-android",
+        "binwiederhier/ntfy.sh"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "NginxProxyManager/nginx-proxy-manager",
+      "project_id": 114938943,
+      "family": "nginxproxymanager/nginx-proxy-manager",
+      "revision": "ed29cccd26422e5cc7118251f87d707737ba856f",
+      "revision_commit_date": "2026-11-25T21:32:11Z",
+      "default_branch": "develop",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "NginxProxyManager/nginx-proxy-manager",
+        "jc21/nginx-proxy-manager"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "AdguardTeam/AdGuardHome",
+      "project_id": 62712899,
+      "family": "adguardteam/adguardhome",
+      "revision": "9b0e2cc755c3bcb9aa88a4ee2ee228bdb2407d49",
+      "revision_commit_date": "2026-12-03T13:40:03Z",
+      "default_branch": "master",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "AdguardTeam/AdGuardHome",
+        "AdguardTeam/AdguardHome"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "louislam/dockge",
+      "project_id": 708775091,
+      "family": "louislam/dockge",
+      "revision": "0329dabb5003f206d4fd9f7403a6af26d7138497",
+      "revision_commit_date": "2026-10-23T06:35:34Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "louislam/dockge"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "mayswind/ezbookkeeping",
+      "project_id": 304836585,
+      "family": "mayswind/ezbookkeeping",
+      "revision": "7e4003b5527e1672cfa9e9299ea57a209856f556",
+      "revision_commit_date": "2026-12-01T12:02:21Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "vue",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "mayswind/ezbookkeeping"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "sbondCo/Watcharr",
+      "project_id": 609852323,
+      "family": "sbondco/watcharr",
+      "revision": "bd337000af7e7e429952f7d457e4e5956cd28dab",
+      "revision_commit_date": "2026-12-04T17:38:22Z",
+      "default_branch": "dev",
+      "license": "GPL-3.0",
+      "framework_hint": "svelte",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "sbondCo/Watcharr"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "riccardoperra/codeimage",
+      "project_id": 454158645,
+      "family": "riccardoperra/codeimage",
+      "revision": "bba0b866e29479800e0d03014d24d2608a3a4dee",
+      "revision_commit_date": "2026-11-30T08:32:20Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "solid",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "riccardoperra/codeimage"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "solidjs/solid-playground",
+      "project_id": 292114957,
+      "family": "solidjs/solid-playground",
+      "revision": "5a106baf9cc03cb2adc0aeb3879bb66c46f840b9",
+      "revision_commit_date": "2026-11-27T00:04:37Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "solid",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "solidjs/solid-playground"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "gchq/CyberChef",
+      "project_id": 74962515,
+      "family": "gchq/cyberchef",
+      "revision": "d5bf6b50fe9677b04f490c30232d16a15990b6a8",
+      "revision_commit_date": "2026-12-05T12:00:34Z",
+      "default_branch": "master",
+      "license": "Apache-2.0",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "gchq/CyberChef",
+        "gchq/cyberchef"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "ghostfolio/ghostfolio",
+      "project_id": 357671824,
+      "family": "ghostfolio/ghostfolio",
+      "revision": "c6d8f0a454faee6fac8015810488c0e857542073",
+      "revision_commit_date": "2026-12-05T13:34:49Z",
+      "default_branch": "main",
+      "license": "AGPL-3.0",
+      "framework_hint": "angular",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "aliases_checked": [
+        "ghostfolio/ghostfolio"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    }
+  ],
+  "rejected_candidates": [
+    {
+      "repo": "excalidraw/excalidraw",
+      "reason": "prior project use: Vitamin wave_100 history and an existing development family in the earlier source-recovery split"
+    },
+    {
+      "repo": "navidrome/navidrome",
+      "reason": "prior project use: Vitamin wave_100 project catalog"
+    },
+    {
+      "repo": "Kareadita/Kavita",
+      "reason": "prior project use: Vitamin wave_100 project catalog"
+    },
+    {
+      "repo": "hoppscotch/hoppscotch",
+      "reason": "reserved blind family in the earlier source-recovery family split and recovery docs; reservation counts as prior use"
+    },
+    {
+      "repo": "mermaid-js/mermaid-live-editor",
+      "reason": "conservative lineage exclusion: mermaid-js/mermaid appears in a frozen Vitamin split (v12) and live-editor is the same project organization and bundles that library; shared-library overlap is allowed in principle but the identity cannot be cleanly separated, so freshness is not claimed"
+    },
+    {
+      "repo": "kubernetes/dashboard",
+      "reason": "repository archived and moved to kubernetes-retired/dashboard"
+    },
+    {
+      "repo": "filebrowser/filebrowser",
+      "reason": "repository archived"
+    },
+    {
+      "repo": "gotify/server",
+      "reason": "license not machine-classified (NOASSERTION) in this wave's permitted set"
+    },
+    {
+      "repo": "Ismaestro/angular-example-app",
+      "reason": "no license declared"
+    },
+    {
+      "repo": "Koenkk/zigbee2mqtt-frontend",
+      "reason": "repository not found; nurikk/zigbee2mqtt-frontend successor is archived"
+    },
+    {
+      "repo": "jellyfin/jellyfin-web",
+      "reason": "GPL-2.0 is outside this wave's permitted license set"
+    },
+    {
+      "repo": "MetaCubeX/metacubexd",
+      "reason": "metadata review showed a Nuxt static-generation build rather than the Solid app expected; not attempted (history clear)"
+    },
+    {
+      "repo": "mealie-recipes/mealie",
+      "reason": "not attempted: Nuxt frontend with 460 MB repository; history clear"
+    },
+    {
+      "repo": "conversejs/converse.js",
+      "reason": "not attempted: budget; history clear"
+    }
+  ],
+  "considered_not_reserved": [],
+  "history_audit_sha256": "5c53ebf77bc9d74a18a1256d59575c8d12b37ef85e9fcb1602dbacb8083e28c7",
+  "candidates_sha256": "c5b317518a59080fc03223dd7bcb858ca5091f7bbd01ce6e6dcbd16480938d02",
+  "reservations_sha256": "6b0b324da16f2941a7050ef5ea60c31aa96b79a43eac33069f2cc51f371118c2",
+  "history_sources": 189,
+  "heldout_split": "none in this wave",
+  "prior_waves_checked": [
+    "athelas-oss-source-v1"
+  ],
+  "training_task": "compiled code to authored functions and modules; names are auxiliary targets",
+  "policy": {
+    "no_maps_or_authored_source_in_model_inputs": true,
+    "whole_app_split": true,
+    "no_heldout_split_in_this_wave": true,
+    "no_positive_fragment_runtime_rewards": true,
+    "compiler_variants_not_independent_families": true,
+    "source_pair_validity": "successful complete native production build and exact pinned source-map alignment",
+    "runtime_coverage_reported_separately": true,
+    "no_single_app_dominates_training": true,
+    "dev_reserved_before_train": true
+  }
+}

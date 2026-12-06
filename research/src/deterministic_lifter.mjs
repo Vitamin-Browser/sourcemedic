@@ -1,0 +1,1 @@
+../../service/src/deterministic_lifter.mjs

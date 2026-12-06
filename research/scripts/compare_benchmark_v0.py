@@ -14,6 +14,13 @@ REPO=Path(__file__).resolve().parents[2]
 MODEL='thinkingmachines/Inkling-2-Mini:peft:65536:free'
 CHECKPOINT='tinker://829ae968-2e70-5905-8688-d1b596e3ee2e:train:0/sampler_weights/athelas-26b-v11-sampler'
 
+CONFIGURATIONS={'csp-off':False,'csp-on':True}  # mirrors benchmarks/v0/config.mjs
+DEFAULT_CONFIGURATION='csp-off'
+def configuration():
+    name=os.environ.get('SOURCEMEDIC_BENCHMARK_CONFIG')or DEFAULT_CONFIGURATION
+    if name not in CONFIGURATIONS:raise SystemExit('Unknown SOURCEMEDIC_BENCHMARK_CONFIG: '+name)
+    return name,CONFIGURATIONS[name]
+
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def fingerprint():
     paths=[p for p in (REPO/'service').rglob('*')if p.is_file()and 'node_modules'not in p.parts and '__pycache__'not in p.parts]
@@ -21,7 +28,10 @@ def fingerprint():
     return {str(p.relative_to(REPO)):sha(p)for p in sorted(paths)}
 
 def main():
-    corpus=REPO/'.local/benchmark-corpus-current';out=REPO/'.local/benchmark-comparison-v11-base'
+    config,use_csp=configuration()
+    corpus=REPO/'.local/benchmark-corpus-current'
+    # Only the default keeps the historical directory; CSP experiments never share it.
+    out=REPO/('.local/benchmark-comparison-v11-base'+('' if config==DEFAULT_CONFIGURATION else '-'+config))
     out.mkdir(exist_ok=False)
     commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=REPO,text=True).strip()
     subprocess.run(['git','diff','--exit-code','HEAD','--','service','benchmarks/v0'],cwd=REPO,check=True,stdout=subprocess.DEVNULL)
@@ -31,7 +41,8 @@ def main():
         'CHROMIUM_PATH':str(REPO/'research/spa/benchmarks/build-toolchain/chrome-158.0.8127.107/chrome-linux64/chrome')}
     metadata={'runtime_commit':commit,'runtime_hashes':frozen,'base_model':MODEL,'athelas_checkpoint':CHECKPOINT,
         'manifest_sha256':sha(corpus/'manifest.json'),'qualification_sha256':sha(corpus/'qualification.json'),
-        'settings':{'temperature':0.,'effort':0.,'max_tokens':2048,'use_csp':False,'benchmark_request_timeout_ms':120000},
+        'settings':{'temperature':0.,'effort':0.,'max_tokens':2048,'use_csp':use_csp,'benchmark_request_timeout_ms':120000},
+        'benchmark_configuration':config,
         'sdk':{name:importlib.metadata.version(name)for name in ['tinker','tinker-cookbook']},
         'scope':'24 variants of eight existing synthetic families; model training exposure is not established; not an unseen production-SPA benchmark'}
     (out/'run.json').write_text(json.dumps(metadata,indent=2))
@@ -57,7 +68,10 @@ def main():
                 subprocess.run(['node','benchmarks/v0/run.mjs','evaluate',str(corpus),str(out/label)],cwd=REPO,
                     env={**env,'SOURCEMEDIC_URL':url,'SOURCEMEDIC_MODEL_LABEL':label,'SOURCEMEDIC_RUNTIME_COMMIT':commit},
                     stdout=bench_log,stderr=subprocess.STDOUT,check=True,timeout=5400)
-            return label,json.loads((out/label/'summary.json').read_text())
+            summary=json.loads((out/label/'summary.json').read_text())
+            if summary['request']['use_csp']!=use_csp or summary.get('configuration',{}).get('name')!=config:
+                raise RuntimeError('Runner configuration differs from the recorded one for '+label)
+            return label,summary
         finally:
             server.terminate()
             try:server.wait(timeout=15)

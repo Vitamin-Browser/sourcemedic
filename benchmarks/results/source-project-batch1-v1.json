@@ -1,0 +1,793 @@
+{
+  "schema": "sourcemedic.source-project-batch1.v1",
+  "date": "2026-12-05",
+  "modelCalls": "102 sampling calls (existing base and V2 weights, one attempt, temperature 0, 8192-token cap); regrade 0",
+  "productionChanged": false,
+  "trainingStarted": false,
+  "heldoutOpened": false,
+  "level": "screening; 2-3 development apps; not a population estimate",
+  "callableRegrade": {
+    "schema": "sourcemedic.callable-regrade.v1",
+    "date": "2026-12-05",
+    "modelCalls": 0,
+    "historicalScoresChanged": false,
+    "benchmarkCasesSha256": "5bc0e9e2d243bb0ebc456842de46377aaeb3c4593c5a117be7287442ed9cee20",
+    "node": "v24.15.0",
+    "cases": 40,
+    "models": {
+      "base": {
+        "cases": 40,
+        "frozenGraderBehaviorPassed": 36,
+        "stagedGraderPassedAllStages": 39,
+        "firstFailedStage": {
+          "passed": 39,
+          "framing": 1
+        },
+        "gainedUnderStagedGrader": [
+          "77efdf20",
+          "ed8807bf",
+          "8e404792"
+        ],
+        "lostUnderStagedGrader": [],
+        "stillFailing": [
+          {
+            "id": "72fda48e",
+            "at": "framing",
+            "reason": "token_cap_exhausted",
+            "framing": "token_cap_exhausted"
+          }
+        ],
+        "restoredUnits": 35,
+        "passedButNotRestored": 4,
+        "meanRenameCoverageOfPassing": 0.9086469086469086,
+        "formattingOnlyOutputs": 0,
+        "meanDeclaredSubtokenF1OfPassing": 0.3158783669272709,
+        "byFamily": {
+          "chartdb/chartdb": {
+            "cases": 20,
+            "frozen": 17,
+            "staged": 19,
+            "restored": 17
+          },
+          "lissy93/dashy": {
+            "cases": 20,
+            "frozen": 19,
+            "staged": 20,
+            "restored": 18
+          }
+        }
+      },
+      "source-v2": {
+        "cases": 40,
+        "frozenGraderBehaviorPassed": 36,
+        "stagedGraderPassedAllStages": 31,
+        "firstFailedStage": {
+          "behavior": 3,
+          "passed": 31,
+          "typecheck": 5,
+          "framing": 1
+        },
+        "gainedUnderStagedGrader": [],
+        "lostUnderStagedGrader": [
+          {
+            "id": "77efdf20",
+            "at": "typecheck",
+            "reason": "undeclared_name_or_type"
+          },
+          {
+            "id": "846f3d72",
+            "at": "typecheck",
+            "reason": "undeclared_name_or_type"
+          },
+          {
+            "id": "fab973bb",
+            "at": "typecheck",
+            "reason": "undeclared_name_or_type"
+          },
+          {
+            "id": "b6981dc2",
+            "at": "typecheck",
+            "reason": "undeclared_name_or_type"
+          },
+          {
+            "id": "b7dabcff",
+            "at": "typecheck",
+            "reason": "undeclared_name_or_type"
+          }
+        ],
+        "stillFailing": [
+          {
+            "id": "870a94e7",
+            "at": "behavior",
+            "reason": "value_or_side_effect_mismatch",
+            "framing": "single_json_object"
+          },
+          {
+            "id": "9728bf8f",
+            "at": "behavior",
+            "reason": "value_or_side_effect_mismatch",
+            "framing": "single_json_object"
+          },
+          {
+            "id": "72fda48e",
+            "at": "framing",
+            "reason": "echoed_input",
+            "framing": "echoed_input"
+          },
+          {
+            "id": "0759d338",
+            "at": "behavior",
+            "reason": "value_or_side_effect_mismatch",
+            "framing": "single_json_object"
+          }
+        ],
+        "restoredUnits": 28,
+        "passedButNotRestored": 3,
+        "meanRenameCoverageOfPassing": 0.9093701996927803,
+        "formattingOnlyOutputs": 0,
+        "meanDeclaredSubtokenF1OfPassing": 0.32441209573220514,
+        "byFamily": {
+          "chartdb/chartdb": {
+            "cases": 20,
+            "frozen": 17,
+            "staged": 12,
+            "restored": 10
+          },
+          "lissy93/dashy": {
+            "cases": 20,
+            "frozen": 19,
+            "staged": 19,
+            "restored": 18
+          }
+        }
+      }
+    },
+    "controls": {
+      "identity": {
+        "cases": 40,
+        "behaviorPassed": 40,
+        "restored": 0,
+        "meanRenameCoverage": 0,
+        "errors": 0
+      },
+      "formatterOnly": {
+        "cases": 40,
+        "behaviorPassed": 40,
+        "restored": 0,
+        "flaggedFormattingOnly": 40,
+        "errors": 0
+      },
+      "returnFirstArgumentStub": {
+        "cases": 40,
+        "behaviorPassed": 1,
+        "failedBehavior": 39
+      }
+    }
+  },
+  "linkedCallable": {
+    "protocol": "oss-linked-callable-v1",
+    "level": "screening: paired discordant counts with an exact two-sided sign test; no population claim",
+    "pass_definition": "framing, schema, syntax, linkage, typecheck, build and sealed behavior all pass",
+    "sets": {
+      "native": {
+        "runs": {
+          "base-local": {
+            "cases": 9,
+            "passed_all_stages": 9,
+            "restored": 9,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "passed": 9
+            },
+            "mean_rename_coverage_of_passing": 0.925,
+            "model_calls": 9,
+            "output_tokens": 16579,
+            "mean_prompt_chars": 920,
+            "wall_seconds": 102.8
+          },
+          "base-linked": {
+            "cases": 9,
+            "passed_all_stages": 7,
+            "restored": 6,
+            "passed_but_unrestored": 1,
+            "first_failed_stage": {
+              "framing": 2,
+              "passed": 7
+            },
+            "mean_rename_coverage_of_passing": 0.813,
+            "model_calls": 9,
+            "output_tokens": 28574,
+            "mean_prompt_chars": 1859,
+            "wall_seconds": 174.7
+          },
+          "v2-local": {
+            "cases": 9,
+            "passed_all_stages": 0,
+            "restored": 0,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "linkage": 9
+            },
+            "mean_rename_coverage_of_passing": null,
+            "model_calls": 9,
+            "output_tokens": 3684,
+            "mean_prompt_chars": 920,
+            "wall_seconds": 40.5
+          },
+          "v2-linked": {
+            "cases": 9,
+            "passed_all_stages": 0,
+            "restored": 0,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "linkage": 9
+            },
+            "mean_rename_coverage_of_passing": null,
+            "model_calls": 9,
+            "output_tokens": 3591,
+            "mean_prompt_chars": 1859,
+            "wall_seconds": 31.2
+          }
+        },
+        "comparisons": {
+          "base: linked vs local (H1 vs H0)": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 2,
+            "both": 7,
+            "neither": 0,
+            "sign_test_p": 0.5,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 1,
+                "both": 4,
+                "neither": 0
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 1,
+                "both": 3,
+                "neither": 0
+              }
+            }
+          },
+          "base: linked vs local, restored": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 3,
+            "both": 6,
+            "neither": 0,
+            "sign_test_p": 0.25,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 1,
+                "both": 4,
+                "neither": 0
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 2,
+                "both": 2,
+                "neither": 0
+              }
+            }
+          },
+          "v2: linked vs local (H1 vs H0)": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 0,
+            "both": 0,
+            "neither": 9,
+            "sign_test_p": 1.0,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 0,
+                "both": 0,
+                "neither": 5
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 0,
+                "both": 0,
+                "neither": 4
+              }
+            }
+          },
+          "v2: linked vs local, restored": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 0,
+            "both": 0,
+            "neither": 9,
+            "sign_test_p": 1.0,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 0,
+                "both": 0,
+                "neither": 5
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 0,
+                "both": 0,
+                "neither": 4
+              }
+            }
+          },
+          "local: v2 vs base": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 9,
+            "both": 0,
+            "neither": 0,
+            "sign_test_p": 0.0039,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 5,
+                "both": 0,
+                "neither": 0
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 4,
+                "both": 0,
+                "neither": 0
+              }
+            }
+          },
+          "local: v2 vs base, restored": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 9,
+            "both": 0,
+            "neither": 0,
+            "sign_test_p": 0.0039,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 5,
+                "both": 0,
+                "neither": 0
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 4,
+                "both": 0,
+                "neither": 0
+              }
+            }
+          },
+          "linked: v2 vs base": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 7,
+            "both": 0,
+            "neither": 2,
+            "sign_test_p": 0.0156,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 4,
+                "both": 0,
+                "neither": 1
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 3,
+                "both": 0,
+                "neither": 1
+              }
+            }
+          },
+          "linked: v2 vs base, restored": {
+            "cases": 9,
+            "a_only": 0,
+            "b_only": 6,
+            "both": 0,
+            "neither": 3,
+            "sign_test_p": 0.0312,
+            "by_family": {
+              "lissy93/dashy": {
+                "a_only": 0,
+                "b_only": 4,
+                "both": 0,
+                "neither": 1
+              },
+              "chartdb/chartdb": {
+                "a_only": 0,
+                "b_only": 2,
+                "both": 0,
+                "neither": 2
+              }
+            }
+          }
+        }
+      },
+      "stress": {
+        "runs": {
+          "base-local": {
+            "cases": 11,
+            "passed_all_stages": 7,
+            "restored": 7,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "behavior": 1,
+              "framing": 2,
+              "linkage": 1,
+              "passed": 7
+            },
+            "mean_rename_coverage_of_passing": 0.833,
+            "model_calls": 11,
+            "output_tokens": 43294,
+            "mean_prompt_chars": 995,
+            "wall_seconds": 368.2
+          },
+          "base-linked": {
+            "cases": 11,
+            "passed_all_stages": 1,
+            "restored": 0,
+            "passed_but_unrestored": 1,
+            "first_failed_stage": {
+              "framing": 10,
+              "passed": 1
+            },
+            "mean_rename_coverage_of_passing": 0.25,
+            "model_calls": 11,
+            "output_tokens": 82948,
+            "mean_prompt_chars": 9850,
+            "wall_seconds": 351.4
+          },
+          "base-normalized": {
+            "cases": 11,
+            "passed_all_stages": 7,
+            "restored": 5,
+            "passed_but_unrestored": 2,
+            "first_failed_stage": {
+              "framing": 4,
+              "passed": 7
+            },
+            "mean_rename_coverage_of_passing": 0.67,
+            "model_calls": 11,
+            "output_tokens": 42087,
+            "mean_prompt_chars": 4968,
+            "wall_seconds": 195.7
+          },
+          "v2-local": {
+            "cases": 11,
+            "passed_all_stages": 1,
+            "restored": 1,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "behavior": 5,
+              "linkage": 5,
+              "passed": 1
+            },
+            "mean_rename_coverage_of_passing": 0.889,
+            "model_calls": 11,
+            "output_tokens": 2475,
+            "mean_prompt_chars": 995,
+            "wall_seconds": 37.6
+          },
+          "v2-linked": {
+            "cases": 11,
+            "passed_all_stages": 4,
+            "restored": 4,
+            "passed_but_unrestored": 0,
+            "first_failed_stage": {
+              "behavior": 2,
+              "linkage": 5,
+              "passed": 4
+            },
+            "mean_rename_coverage_of_passing": 0.789,
+            "model_calls": 11,
+            "output_tokens": 2435,
+            "mean_prompt_chars": 9850,
+            "wall_seconds": 60.3
+          },
+          "v2-normalized": {
+            "cases": 11,
+            "passed_all_stages": 5,
+            "restored": 4,
+            "passed_but_unrestored": 1,
+            "first_failed_stage": {
+              "behavior": 1,
+              "linkage": 5,
+              "passed": 5
+            },
+            "mean_rename_coverage_of_passing": 0.722,
+            "model_calls": 11,
+            "output_tokens": 2339,
+            "mean_prompt_chars": 4968,
+            "wall_seconds": 35.5
+          }
+        },
+        "comparisons": {
+          "base: linked vs local (H1 vs H0)": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 6,
+            "both": 1,
+            "neither": 4,
+            "sign_test_p": 0.0312,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 6,
+                "both": 1,
+                "neither": 4
+              }
+            }
+          },
+          "base: linked vs local, restored": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 7,
+            "both": 0,
+            "neither": 4,
+            "sign_test_p": 0.0156,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 7,
+                "both": 0,
+                "neither": 4
+              }
+            }
+          },
+          "base: normalized vs linked (H2)": {
+            "cases": 11,
+            "a_only": 6,
+            "b_only": 0,
+            "both": 1,
+            "neither": 4,
+            "sign_test_p": 0.0312,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 6,
+                "b_only": 0,
+                "both": 1,
+                "neither": 4
+              }
+            }
+          },
+          "v2: linked vs local (H1 vs H0)": {
+            "cases": 11,
+            "a_only": 3,
+            "b_only": 0,
+            "both": 1,
+            "neither": 7,
+            "sign_test_p": 0.25,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 3,
+                "b_only": 0,
+                "both": 1,
+                "neither": 7
+              }
+            }
+          },
+          "v2: linked vs local, restored": {
+            "cases": 11,
+            "a_only": 3,
+            "b_only": 0,
+            "both": 1,
+            "neither": 7,
+            "sign_test_p": 0.25,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 3,
+                "b_only": 0,
+                "both": 1,
+                "neither": 7
+              }
+            }
+          },
+          "v2: normalized vs linked (H2)": {
+            "cases": 11,
+            "a_only": 2,
+            "b_only": 1,
+            "both": 3,
+            "neither": 5,
+            "sign_test_p": 1.0,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 2,
+                "b_only": 1,
+                "both": 3,
+                "neither": 5
+              }
+            }
+          },
+          "local: v2 vs base": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 6,
+            "both": 1,
+            "neither": 4,
+            "sign_test_p": 0.0312,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 6,
+                "both": 1,
+                "neither": 4
+              }
+            }
+          },
+          "local: v2 vs base, restored": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 6,
+            "both": 1,
+            "neither": 4,
+            "sign_test_p": 0.0312,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 6,
+                "both": 1,
+                "neither": 4
+              }
+            }
+          },
+          "linked: v2 vs base": {
+            "cases": 11,
+            "a_only": 4,
+            "b_only": 1,
+            "both": 0,
+            "neither": 6,
+            "sign_test_p": 0.375,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 4,
+                "b_only": 1,
+                "both": 0,
+                "neither": 6
+              }
+            }
+          },
+          "linked: v2 vs base, restored": {
+            "cases": 11,
+            "a_only": 4,
+            "b_only": 0,
+            "both": 0,
+            "neither": 7,
+            "sign_test_p": 0.125,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 4,
+                "b_only": 0,
+                "both": 0,
+                "neither": 7
+              }
+            }
+          },
+          "normalized: v2 vs base": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 2,
+            "both": 5,
+            "neither": 4,
+            "sign_test_p": 0.5,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 2,
+                "both": 5,
+                "neither": 4
+              }
+            }
+          },
+          "normalized: v2 vs base, restored": {
+            "cases": 11,
+            "a_only": 0,
+            "b_only": 1,
+            "both": 4,
+            "neither": 6,
+            "sign_test_p": 1.0,
+            "by_family": {
+              "nolanlawson/pinafore": {
+                "a_only": 0,
+                "b_only": 1,
+                "both": 4,
+                "neither": 6
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "caseSets": {
+    "native": {
+      "protocol": "oss-linked-callable-v1",
+      "cases": 9,
+      "coverage": {
+        "chartdb/chartdb": {
+          "split": "dev",
+          "profile": "native",
+          "functionRows": 1723,
+          "examined": 1689,
+          "admitted": 4
+        },
+        "lissy93/dashy": {
+          "split": "dev",
+          "profile": "native",
+          "functionRows": 414,
+          "examined": 407,
+          "admitted": 5
+        },
+        "nolanlawson/pinafore": {
+          "split": "dev",
+          "profile": "native",
+          "functionRows": 755,
+          "examined": 734,
+          "admitted": 0
+        }
+      },
+      "casesSha256": "7c5e0fea175906cd7775a3d69fffb3b8da9440eac1e0bb85e473103f5c3a9c5f",
+      "budget": {
+        "maxChars": 12000,
+        "maxUnits": 40
+      },
+      "sealedSeed": 4099,
+      "selectionSeeds": [
+        11,
+        97
+      ],
+      "inputMode": "assisted",
+      "limits": [
+        "Program-level closures only; no cross-asset imports, async, generators or receivers",
+        "Finite probes with a mutation-sensitivity requirement are not an equivalence proof",
+        "Development apps only; the app count is small, so results are screening evidence",
+        "Naming quality is unreviewed; rename coverage is a mechanical measure of change"
+      ]
+    },
+    "stress": {
+      "protocol": "oss-linked-callable-v1",
+      "cases": 11,
+      "coverage": {
+        "obfuscated-control-flow": {
+          "nolanlawson/pinafore": {
+            "split": "dev",
+            "profile": "obfuscated-control-flow",
+            "functionRows": 364,
+            "examined": 364,
+            "admitted": 10
+          }
+        },
+        "terser-dense": {
+          "nolanlawson/pinafore": {
+            "split": "dev",
+            "profile": "terser-dense",
+            "functionRows": 610,
+            "examined": 590,
+            "admitted": 1
+          }
+        }
+      },
+      "casesSha256": "8c21f7a762cc6d23219b424b850cdb8283a682b33350ede70e1a5145bfbc721e",
+      "budget": {
+        "maxChars": 12000,
+        "maxUnits": 40
+      },
+      "sealedSeed": 4099,
+      "selectionSeeds": [
+        11,
+        97
+      ],
+      "inputMode": "assisted",
+      "limits": [
+        "Program-level closures only; no cross-asset imports, async, generators or receivers",
+        "Finite probes with a mutation-sensitivity requirement are not an equivalence proof",
+        "Development apps only; the app count is small, so results are screening evidence",
+        "Naming quality is unreviewed; rename coverage is a mechanical measure of change"
+      ]
+    }
+  }
+}

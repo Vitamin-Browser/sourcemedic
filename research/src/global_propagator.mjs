@@ -1,0 +1,1 @@
+../../service/src/global_propagator.mjs

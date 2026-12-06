@@ -1,0 +1,573 @@
+{
+  "wave": "athelas-oss-source-v2",
+  "date": "2026-12-05",
+  "purpose": "Aggregate of the second OSS source-reconstruction acquisition: identity reservation, native builds with private evaluator maps, pair extraction and context audit. No source code, maps or private paths are included.",
+  "history_check": {
+    "sources_scanned": 189,
+    "method": "project-history auditor over the Vitamin catalogs plus lineage verification (canonical id, not-a-fork, not-renamed, not-archived, license) against recorded project ids, names, owners, the earlier OSS wave and the earlier source-recovery family split",
+    "candidates_considered": 23,
+    "rejected_prior_use": [
+      "excalidraw/excalidraw",
+      "navidrome/navidrome",
+      "Kareadita/Kavita"
+    ],
+    "additional_exclusions": [
+      {
+        "repo": "excalidraw/excalidraw",
+        "reason": "prior project use: Vitamin wave_100 history and an existing development family in the earlier source-recovery split"
+      },
+      {
+        "repo": "navidrome/navidrome",
+        "reason": "prior project use: Vitamin wave_100 project catalog"
+      },
+      {
+        "repo": "Kareadita/Kavita",
+        "reason": "prior project use: Vitamin wave_100 project catalog"
+      },
+      {
+        "repo": "hoppscotch/hoppscotch",
+        "reason": "reserved blind family in the earlier source-recovery family split and recovery docs; reservation counts as prior use"
+      },
+      {
+        "repo": "mermaid-js/mermaid-live-editor",
+        "reason": "conservative lineage exclusion: mermaid-js/mermaid appears in a frozen Vitamin split (v12) and live-editor is the same project organization and bundles that library; shared-library overlap is allowed in principle but the identity cannot be cleanly separated, so freshness is not claimed"
+      },
+      {
+        "repo": "kubernetes/dashboard",
+        "reason": "repository archived and moved to kubernetes-retired/dashboard"
+      },
+      {
+        "repo": "filebrowser/filebrowser",
+        "reason": "repository archived"
+      },
+      {
+        "repo": "gotify/server",
+        "reason": "license not machine-classified (NOASSERTION) in this wave's permitted set"
+      },
+      {
+        "repo": "Ismaestro/angular-example-app",
+        "reason": "no license declared"
+      },
+      {
+        "repo": "Koenkk/zigbee2mqtt-frontend",
+        "reason": "repository not found; nurikk/zigbee2mqtt-frontend successor is archived"
+      },
+      {
+        "repo": "jellyfin/jellyfin-web",
+        "reason": "GPL-2.0 is outside this wave's permitted license set"
+      },
+      {
+        "repo": "MetaCubeX/metacubexd",
+        "reason": "metadata review showed a Nuxt static-generation build rather than the Solid app expected; not attempted (history clear)"
+      },
+      {
+        "repo": "mealie-recipes/mealie",
+        "reason": "not attempted: Nuxt frontend with 460 MB repository; history clear"
+      },
+      {
+        "repo": "conversejs/converse.js",
+        "reason": "not attempted: budget; history clear"
+      }
+    ]
+  },
+  "splits": {
+    "dev_reserved_first": true,
+    "heldout": "none in this wave",
+    "reserved": {
+      "dev": 5,
+      "train": 10
+    },
+    "qualified_families": {
+      "dev": 4,
+      "train": 6
+    },
+    "rows": {
+      "train": 2309,
+      "dev": 1700,
+      "heldout": 0
+    }
+  },
+  "families": [
+    {
+      "repo": "louislam/uptime-kuma",
+      "upstream_url": "https://github.com/louislam/uptime-kuma",
+      "revision": "d8e08ffb17a8ce7bfffaf362e303fb4f60be2048",
+      "license": "MIT",
+      "framework": "vue",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 382496361,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 85,
+      "map_files": 84,
+      "js_bytes": 8079184,
+      "raw_pairs": 327,
+      "qualified": true,
+      "selected_rows": 302,
+      "authored_files": 183,
+      "unit_kinds": {
+        "module": 165,
+        "function": 137
+      },
+      "dispositions": {
+        "supported_local": 94,
+        "linkable": 172,
+        "staged_graph": 31,
+        "needs_interface": 5,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "photoview/photoview",
+      "upstream_url": "https://github.com/photoview/photoview",
+      "revision": "8fc26987b157808be4d6c8612b47bdb84e3d61c9",
+      "license": "AGPL-3.0",
+      "framework": "react",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 195657294,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 38,
+      "map_files": 38,
+      "js_bytes": 2168259,
+      "raw_pairs": 409,
+      "qualified": true,
+      "selected_rows": 408,
+      "authored_files": 101,
+      "unit_kinds": {
+        "module": 54,
+        "function": 354
+      },
+      "dispositions": {
+        "supported_local": 68,
+        "linkable": 252,
+        "staged_graph": 83,
+        "needs_interface": 5,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "seriousm4x/UpSnap",
+      "upstream_url": "https://github.com/seriousm4x/UpSnap",
+      "revision": "14b9e031d5a97728820fd978dac2fd78fc457005",
+      "license": "MIT",
+      "framework": "svelte",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 313250436,
+      "history_clear": true,
+      "native_build": "failed",
+      "raw_pairs": 0,
+      "qualified": false,
+      "selected_rows": 0,
+      "note": "Offline production stage failed: the i18n plugin (paraglide) fetches plugin code from a CDN at build time, so message modules were not generated and prerender returned HTTP 500. Not retried with network, to keep the compile stage network-free."
+    },
+    {
+      "repo": "Nerimity/nerimity-web",
+      "upstream_url": "https://github.com/Nerimity/nerimity-web",
+      "revision": "fe57c48a55e6f6fe5d7122833d049865a70a97fa",
+      "license": "GPL-3.0",
+      "framework": "solid",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 499271200,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "pnpm",
+      "js_files": 799,
+      "map_files": 593,
+      "js_bytes": 4717778,
+      "raw_pairs": 1629,
+      "qualified": true,
+      "selected_rows": 547,
+      "authored_files": 238,
+      "unit_kinds": {
+        "module": 127,
+        "function": 420
+      },
+      "dispositions": {
+        "supported_local": 124,
+        "linkable": 379,
+        "staged_graph": 37,
+        "needs_interface": 7,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "gramps-project/gramps-web",
+      "upstream_url": "https://github.com/gramps-project/gramps-web",
+      "revision": "3b5a9410bb337807b2201cf956fdca3cc2c2a40c",
+      "license": "AGPL-3.0",
+      "framework": "lit",
+      "split": "dev",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 315729209,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 9,
+      "map_files": 6,
+      "js_bytes": 13128913,
+      "raw_pairs": 443,
+      "qualified": true,
+      "selected_rows": 443,
+      "authored_files": 262,
+      "unit_kinds": {
+        "module": 202,
+        "function": 241
+      },
+      "dispositions": {
+        "supported_local": 75,
+        "linkable": 165,
+        "staged_graph": 170,
+        "needs_interface": 33,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "binwiederhier/ntfy",
+      "upstream_url": "https://github.com/binwiederhier/ntfy",
+      "revision": "cacadbb89d7e9914b3df2a5ec835e3f746f4a7a3",
+      "license": "Apache-2.0",
+      "framework": "react",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 420503947,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 8,
+      "map_files": 6,
+      "js_bytes": 1651031,
+      "raw_pairs": 270,
+      "qualified": true,
+      "selected_rows": 270,
+      "authored_files": 55,
+      "unit_kinds": {
+        "module": 42,
+        "function": 228
+      },
+      "dispositions": {
+        "supported_local": 38,
+        "linkable": 70,
+        "staged_graph": 145,
+        "needs_interface": 17,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "NginxProxyManager/nginx-proxy-manager",
+      "upstream_url": "https://github.com/NginxProxyManager/nginx-proxy-manager",
+      "revision": "ed29cccd26422e5cc7118251f87d707737ba856f",
+      "license": "MIT",
+      "framework": "react",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 114938943,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "yarn",
+      "js_files": 19,
+      "map_files": 19,
+      "js_bytes": 2727164,
+      "raw_pairs": 556,
+      "qualified": true,
+      "selected_rows": 546,
+      "authored_files": 178,
+      "unit_kinds": {
+        "module": 162,
+        "function": 384
+      },
+      "dispositions": {
+        "supported_local": 24,
+        "linkable": 162,
+        "staged_graph": 335,
+        "needs_interface": 25,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "AdguardTeam/AdGuardHome",
+      "upstream_url": "https://github.com/AdguardTeam/AdGuardHome",
+      "revision": "9b0e2cc755c3bcb9aa88a4ee2ee228bdb2407d49",
+      "license": "GPL-3.0",
+      "framework": "react",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 62712899,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 3,
+      "map_files": 6,
+      "js_bytes": 8984864,
+      "raw_pairs": 0,
+      "qualified": false,
+      "selected_rows": 0,
+      "note": "Native webpack build with hidden source maps succeeded (3 JS files, 6 maps), but the maps carry ts-loader output (type-stripped) as sourcesContent, so no unit aligned to pinned authored files: 0 pairs."
+    },
+    {
+      "repo": "louislam/dockge",
+      "upstream_url": "https://github.com/louislam/dockge",
+      "revision": "0329dabb5003f206d4fd9f7403a6af26d7138497",
+      "license": "MIT",
+      "framework": "vue",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 708775091,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 36,
+      "map_files": 36,
+      "js_bytes": 2345263,
+      "raw_pairs": 36,
+      "qualified": false,
+      "selected_rows": 0,
+      "authored_files": 11,
+      "unit_kinds": {
+        "module": 6,
+        "function": 29
+      },
+      "note": "Native build and extraction succeeded (36 pairs) but only 35 unique prompts / 11 authored files remained: below the family qualification threshold (50 examples, 5 files). Not a qualified family."
+    },
+    {
+      "repo": "mayswind/ezbookkeeping",
+      "upstream_url": "https://github.com/mayswind/ezbookkeeping",
+      "revision": "7e4003b5527e1672cfa9e9299ea57a209856f556",
+      "license": "MIT",
+      "framework": "vue",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 304836585,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 45,
+      "map_files": 42,
+      "js_bytes": 21968027,
+      "raw_pairs": 2847,
+      "qualified": true,
+      "selected_rows": 600,
+      "authored_files": 339,
+      "unit_kinds": {
+        "module": 263,
+        "function": 337
+      },
+      "dispositions": {
+        "supported_local": 49,
+        "linkable": 388,
+        "staged_graph": 162,
+        "needs_interface": 1,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "sbondCo/Watcharr",
+      "upstream_url": "https://github.com/sbondCo/Watcharr",
+      "revision": "bd337000af7e7e429952f7d457e4e5956cd28dab",
+      "license": "GPL-3.0",
+      "framework": "svelte",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 609852323,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "npm",
+      "js_files": 77,
+      "map_files": 70,
+      "js_bytes": 521954,
+      "raw_pairs": 64,
+      "qualified": true,
+      "selected_rows": 64,
+      "authored_files": 30,
+      "unit_kinds": {
+        "module": 20,
+        "function": 44
+      },
+      "dispositions": {
+        "supported_local": 28,
+        "linkable": 36,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "riccardoperra/codeimage",
+      "upstream_url": "https://github.com/riccardoperra/codeimage",
+      "revision": "bba0b866e29479800e0d03014d24d2608a3a4dee",
+      "license": "MIT",
+      "framework": "solid",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 454158645,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "pnpm",
+      "js_files": 136,
+      "map_files": 131,
+      "js_bytes": 9081928,
+      "raw_pairs": 1346,
+      "qualified": true,
+      "selected_rows": 600,
+      "authored_files": 350,
+      "unit_kinds": {
+        "module": 270,
+        "function": 330
+      },
+      "dispositions": {
+        "supported_local": 122,
+        "linkable": 367,
+        "staged_graph": 95,
+        "needs_interface": 16,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "solidjs/solid-playground",
+      "upstream_url": "https://github.com/solidjs/solid-playground",
+      "revision": "5a106baf9cc03cb2adc0aeb3879bb66c46f840b9",
+      "license": "MIT",
+      "framework": "solid",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 292114957,
+      "history_clear": true,
+      "native_build": "native_built",
+      "package_manager": "pnpm",
+      "js_files": 7,
+      "map_files": 6,
+      "js_bytes": 14744881,
+      "raw_pairs": 231,
+      "qualified": true,
+      "selected_rows": 229,
+      "authored_files": 49,
+      "unit_kinds": {
+        "module": 30,
+        "function": 199
+      },
+      "dispositions": {
+        "supported_local": 33,
+        "linkable": 81,
+        "staged_graph": 115,
+        "needs_interface": 0,
+        "uncertain": 0
+      }
+    },
+    {
+      "repo": "gchq/CyberChef",
+      "upstream_url": "https://github.com/gchq/CyberChef",
+      "revision": "d5bf6b50fe9677b04f490c30232d16a15990b6a8",
+      "license": "Apache-2.0",
+      "framework": "vanilla",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 74962515,
+      "history_clear": true,
+      "native_build": "not_attempted",
+      "raw_pairs": 0,
+      "qualified": false,
+      "selected_rows": 0,
+      "note": "Acquired with license; not built. Its production grunt/webpack configuration emits no source maps and the pipeline can only overlay JSON files, so enabling maps would need a patched JS config. Not attempted."
+    },
+    {
+      "repo": "ghostfolio/ghostfolio",
+      "upstream_url": "https://github.com/ghostfolio/ghostfolio",
+      "revision": "c6d8f0a454faee6fac8015810488c0e857542073",
+      "license": "AGPL-3.0",
+      "framework": "angular",
+      "split": "train",
+      "wave": "athelas-oss-source-v2",
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "project_id": 357671824,
+      "history_clear": true,
+      "native_build": "failed",
+      "raw_pairs": 0,
+      "qualified": false,
+      "selected_rows": 0,
+      "note": "Angular client type-check needs a generated Prisma client; prisma generate downloads engine binaries from the network, which the network-free prepare stage does not allow. Install succeeded; build failed."
+    }
+  ],
+  "context_audit": {
+    "rows": 4009,
+    "splits_audited": [
+      "train",
+      "dev"
+    ],
+    "heldout_opened": false,
+    "model_calls": 0,
+    "dispositions_overall": {
+      "supported_local": 655,
+      "linkable": 2072,
+      "staged_graph": 1173,
+      "needs_interface": 109,
+      "uncertain": 0
+    },
+    "dispositions_by_split": {
+      "dev": {
+        "supported_local": 361,
+        "linkable": 968,
+        "staged_graph": 321,
+        "needs_interface": 50,
+        "uncertain": 0
+      },
+      "train": {
+        "supported_local": 294,
+        "linkable": 1104,
+        "staged_graph": 852,
+        "needs_interface": 59,
+        "uncertain": 0
+      }
+    },
+    "app_macro_fraction": {
+      "supported_local": 0.19252178007837625,
+      "linkable": 0.49830218600643794,
+      "staged_graph": 0.28385761294394085,
+      "needs_interface": 0.025318420971245016,
+      "uncertain": 0
+    },
+    "reasons": {
+      "complete_dependency_context_bound": 1173,
+      "unknown_runtime_names": 36,
+      "omitted_local_definitions_resolved_by_closure": 2178,
+      "closure_has_unknown_runtime_names": 106
+    }
+  },
+  "cross_wave_duplicates": {
+    "against": "earlier wave train and dev rows only (sealed held-out contents were not read)",
+    "shared_source_bodies": 0,
+    "shared_prompts": 0
+  },
+  "dataset_filters": {
+    "exact_duplicates_collapsed": 44,
+    "conflicting_prompt_groups_excluded": 63,
+    "cross_split_duplicate_targets_excluded": 1,
+    "low_coverage_family_rows_deferred": 35,
+    "per_authored_unit_variant_cap": 2
+  },
+  "limits": [
+    "Source-aligned supervision only; runtime qualification not performed.",
+    "Watcharr qualifies marginally (64 selected rows, 30 authored files).",
+    "photoview (Vite 2) ships sourceMappingURL comments because its CLI has no hidden-map mode.",
+    "Dependency installs and builds ran in the existing network-restricted sandbox without lifecycle scripts; build receipts record builder hashes that differ across apps because the builder gained optional recipe switches during the run (all additive, defaults unchanged)."
+  ]
+}

@@ -1,0 +1,242 @@
+{
+ "louislam/uptime-kuma": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=8192"
+  }
+ },
+ "photoview/photoview": {
+  "kind": "vite",
+  "workdir": "ui",
+  "output": "ui/dist",
+  "scope": "Native Vite 2 production UI stage (CLI supports only boolean --sourcemap, so shipped chunks keep sourceMappingURL comments); Go API and media services are separate",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--sourcemap"
+  ]
+ },
+ "seriousm4x/UpSnap": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "output": "frontend/build",
+  "scope": "Native SvelteKit static-adapter production stage; PocketBase backend is separate",
+  "package_manager_override": "pnpm@12.21.0"
+ },
+ "Nerimity/nerimity-web": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=8192"
+  },
+  "package_manager_override": "pnpm@12.21.0"
+ },
+ "gramps-project/gramps-web": {
+  "kind": "rollup",
+  "workdir": ".",
+  "output": "dist",
+  "build_args": [
+   "exec",
+   "--",
+   "rollup",
+   "-c",
+   "rollup.config.js",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Rollup production stage with the CLI emitting hidden source maps; API backend is separate"
+ },
+ "binwiederhier/ntfy": {
+  "kind": "vite",
+  "workdir": "web",
+  "output": "web/build",
+  "scope": "Native Vite production web app; Go server is separate"
+ },
+ "NginxProxyManager/nginx-proxy-manager": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "output": "frontend/dist",
+  "scope": "Native Vite production stage (type-check omitted); backend is separate",
+  "prepare_args": [
+   [
+    "run",
+    "locale-compile"
+   ]
+  ]
+ },
+ "AdguardTeam/AdGuardHome": {
+  "kind": "webpack",
+  "workdir": "client",
+  "output": "build/static",
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--config",
+   "webpack.prod.js",
+   "--devtool",
+   "hidden-source-map"
+  ],
+  "environment": {
+   "BUILD_ENV": "prod"
+  },
+  "scope": "Native Webpack production client with hidden source maps; Go server is separate"
+ },
+ "louislam/dockge": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "frontend-dist",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--config",
+   "./frontend/vite.config.ts",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native frontend Vite production stage; backend is separate"
+ },
+ "mayswind/ezbookkeeping": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_ENV": "production"
+  },
+  "scope": "Native Vite production stage; Go backend is separate",
+  "synthetic_git_head": true
+ },
+ "sbondCo/Watcharr": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "build/client",
+  "scope": "Native SvelteKit production client stage (node adapter); Go server is separate"
+ },
+ "solidjs/solid-playground": {
+  "kind": "vite",
+  "workdir": "packages/playground",
+  "install_workdir": ".",
+  "output": "packages/playground/dist",
+  "prepare_args": [
+   [
+    "-w",
+    "exec",
+    "panda",
+    "codegen"
+   ]
+  ]
+ },
+ "riccardoperra/codeimage": {
+  "kind": "vite",
+  "workdir": "apps/codeimage",
+  "install_workdir": ".",
+  "output": "apps/codeimage/dist",
+  "prepare_args": [
+   [
+    "--filter",
+    "@codeimage/atomic-state",
+    "--filter",
+    "@codeimage/dom-export",
+    "--filter",
+    "@codeimage/highlight",
+    "--filter",
+    "@codeimage/locale",
+    "--filter",
+    "@codeimage/secrets",
+    "--filter",
+    "@codeimage/ui",
+    "--filter",
+    "@codeimage/prisma-models",
+    "run",
+    "build"
+   ],
+   [
+    "--filter",
+    "@codeimage/config",
+    "run",
+    "build"
+   ],
+   [
+    "--filter",
+    "@codeimage/render",
+    "run",
+    "build"
+   ]
+  ],
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=8192"
+  },
+  "scope": "Native Vite production client with actual workspace library builds; API/Prisma runtime and SSR deployment are separate"
+ },
+ "ghostfolio/ghostfolio": {
+  "kind": "angular",
+  "workdir": ".",
+  "output": "dist/apps/client",
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "prisma",
+    "generate"
+   ],
+   [
+    "exec",
+    "--",
+    "nx",
+    "run",
+    "client:copy-assets"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "nx",
+   "run",
+   "client:build:production"
+  ],
+  "environment": {
+   "NX_DAEMON": "false",
+   "NX_NO_CLOUD": "true",
+   "NODE_OPTIONS": "--max-old-space-size=8192"
+  },
+  "json_overrides": {
+   "apps/client/project.json": [
+    {
+     "path": [
+      "targets",
+      "build",
+      "configurations",
+      "production",
+      "sourceMap"
+     ],
+     "value": {
+      "scripts": true,
+      "styles": false,
+      "vendor": false,
+      "hidden": true
+     }
+    },
+    {
+     "path": [
+      "targets",
+      "build",
+      "configurations",
+      "production",
+      "localize"
+     ],
+     "value": [
+      "en"
+     ]
+    }
+   ]
+  },
+  "scope": "Native Angular application builder production configuration for the web client with hidden script source maps and the English locale only (the upstream build repeats the same bundle per locale); API, Prisma and storybook stages are separate"
+ }
+}

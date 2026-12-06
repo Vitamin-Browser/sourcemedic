@@ -55,6 +55,7 @@ def build(row,recipe):
     workspace=tree/recipe['workdir'];package=json.loads((workspace/'package.json').read_text())
     top=json.loads((tree/'package.json').read_text())if(tree/'package.json').exists()else package
     selected=top.get('packageManager',package.get('packageManager',''))
+    selected=recipe.get('package_manager_override',selected)  # recipes may select a newer manager when the project declares none (recorded in the recipe)
     if selected.startswith('pnpm@')or(workspace/'pnpm-lock.yaml').exists()or(tree/'pnpm-lock.yaml').exists():
         kind='pnpm';version=selected.split('@',1)[1].split('+')[0]if selected.startswith('pnpm@')else'9.11.0';manager=tool('pnpm',version)
         cli=json.loads((manager/'package.json').read_text())['bin']['pnpm']
@@ -69,12 +70,14 @@ def build(row,recipe):
         install=['install','--frozen-lockfile','--ignore-scripts','--non-interactive']if version.startswith('1.')else['install','--immutable','--mode=skip-build']
         run=['run','vite','build','--sourcemap','hidden']if version.startswith('1.')else['exec','vite','build','--sourcemap','hidden']
     else:
-        kind='npm';version='10.9.8';manager=tool('npm',version);cli='bin/npm-cli.js'
+        kind='npm';version=recipe.get('npm_version','10.9.8');manager=tool('npm',version);cli='bin/npm-cli.js'  # recipes may select the npm major whose lockfile format the project uses
         if not (workspace/'package-lock.json').exists()and recipe.get('allow_generated_lock'):
             install=['install','--ignore-scripts','--no-audit','--no-fund']
         else:install=['ci','--ignore-scripts','--no-audit','--no-fund']
         run=['exec','--','vite','build','--sourcemap','hidden']
     node_version=recipe.get('node_version','24.15.0');node=tool('node-linux-x64',node_version)
+    if recipe.get('synthetic_git_head'):  # archives carry no git metadata; expose only the pinned commit id to build-time revision readers
+        (tree/'.git').mkdir(exist_ok=True);(tree/'.git/HEAD').write_text(row['revision']+'\n');(tree/'.git/objects').mkdir(exist_ok=True);(tree/'.git/refs').mkdir(exist_ok=True)  # minimal skeleton so `git rev-parse HEAD` also reports the pin
     (cache/'bin').mkdir(exist_ok=True)
     launcher=cache/'bin'/kind;launcher.write_text('#!/bin/sh\nexec /node/bin/node /manager/'+cli+' "$@"\n');launcher.chmod(0o755)
     record={**row,'recipe':recipe,'package_manager':kind,'package_manager_version':version,'node':'24.15.0',
@@ -132,9 +135,10 @@ def build(row,recipe):
     except Exception as error:
         record.update(stage='failed',error=str(error));write(status,record);print(json.dumps({'repo':row['repo'],'error':str(error)}),flush=True);return record
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--repo',action='append');parser.add_argument('--workers',type=int,default=2);args=parser.parse_args()
-    rows=json.loads((ROOT/'oss_wave_v1/manifest.json').read_text())['apps'];recipes=json.loads((ROOT/'oss_wave_v1/recipes.json').read_text());TOOLS.mkdir(parents=True,exist_ok=True)
-    rows=[r for r in rows if r['repo']in recipes and(not args.repo or r['repo']in args.repo)]
+    global LOCAL,TOOLS
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--wave',default='oss_wave_v1',help='Wave directory under research/; outputs go to .local/<wave with dashes>');parser.add_argument('--repo',action='append');parser.add_argument('--workers',type=int,default=2);args=parser.parse_args();LOCAL=ROOT.parent/'.local'/args.wave.replace('_','-');TOOLS=LOCAL/'tools'
+    rows=json.loads((ROOT/args.wave/'manifest.json').read_text())['apps'];recipes=json.loads((ROOT/args.wave/'recipes.json').read_text());TOOLS.mkdir(parents=True,exist_ok=True)
+    rows=[r for r in rows if r['repo']in recipes and not recipes[r['repo']].get('blocked')and(not args.repo or r['repo']in args.repo)]  # recipes may record a blocked reason instead of a build
     with ThreadPoolExecutor(max_workers=args.workers)as pool:
         futures={pool.submit(build,row,recipes[row['repo']]):row for row in rows}
         for future in as_completed(futures):

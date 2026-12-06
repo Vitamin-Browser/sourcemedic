@@ -1,0 +1,30 @@
+{
+  "immerjs/immer": {
+    "kind": "tsup",
+    "workdir": ".",
+    "output": "dist",
+    "environment": {
+      "NODE_OPTIONS": "--max-old-space-size=2048"
+    },
+    "build_args": ["run", "build"]
+  },
+  "react-hook-form/react-hook-form": {
+    "kind": "rollup",
+    "workdir": ".",
+    "output": "dist",
+    "package_manager_override": "pnpm@11.3.0",
+    "environment": {
+      "NODE_OPTIONS": "--max-old-space-size=2048"
+    },
+    "build_args": ["run", "build:modern"]
+  },
+  "pmndrs/zustand": {
+    "kind": "rollup",
+    "workdir": ".",
+    "output": "dist",
+    "environment": {
+      "NODE_OPTIONS": "--max-old-space-size=2048"
+    },
+    "build_args": ["exec", "rollup", "-c", "--sourcemap"]
+  }
+}

@@ -1,0 +1,1634 @@
+{
+ "wave": "athelas-oss-source-v3",
+ "date": "2026-12-05",
+ "purpose": "Aggregate of the third OSS source-reconstruction acquisition: identity reservation, native builds with private evaluator maps, pair extraction, context audit and teacher-adapted source-project rows. No source code, maps or private paths are included.",
+ "history_check": {
+  "sources_scanned": 225,
+  "method": "project-history auditor over the Vitamin catalogs named in DIVERSITY.md and the data directories, the three earlier OSS waves (manifests, reservations, candidates, history audits), the source-recovery family split and catalogs, and the 30 listed upstream projects; lineage verification (canonical id, not-a-fork, not-renamed, not-archived, license) against recorded project ids, names, aliases and owners. Sealed held-out files were scanned for project identity strings only; no held-out example content was opened or assembled.",
+  "candidates_considered": 35,
+  "rejected_prior_use": [
+   "KaTeX/KaTeX",
+   "swagger-api/swagger-ui",
+   "gitify-app/gitify",
+   "chartjs/Chart.js"
+  ],
+  "exclusions": [
+   {
+    "repo": "KaTeX/KaTeX",
+    "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+   },
+   {
+    "repo": "swagger-api/swagger-ui",
+    "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+   },
+   {
+    "repo": "gitify-app/gitify",
+    "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+   },
+   {
+    "repo": "chartjs/Chart.js",
+    "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+   },
+   {
+    "repo": "openfrontio/OpenFrontIO",
+    "reason": "not attempted: repository tree carries about 1.2 GB of assets, above the acquisition tree bound; history clear"
+   },
+   {
+    "repo": "katspaugh/wavesurfer.js",
+    "reason": "conservative: the project string appears inside a sealed held-out design benchmark file (name comparison only; contents not read); shared-library use is allowed in principle but freshness is not claimed, so it is not reserved"
+   },
+   {
+    "repo": "jkbrzt/rrule",
+    "reason": "license not machine-classified (NOASSERTION)"
+   },
+   {
+    "repo": "handsontable/hyperformula",
+    "reason": "license not machine-classified (NOASSERTION; dual GPL/commercial)"
+   },
+   {
+    "repo": "sct/overseerr",
+    "reason": "repository archived"
+   },
+   {
+    "repo": "blueedgetechno/win11React",
+    "reason": "repository archived"
+   },
+   {
+    "repo": "chvin/react-tetris",
+    "reason": "no license declared"
+   },
+   {
+    "repo": "javallone/regexper-static",
+    "reason": "repository archived"
+   },
+   {
+    "repo": "FlowiseAI/Flowise",
+    "reason": "license not machine-classified (NOASSERTION) and repository archived"
+   },
+   {
+    "repo": "ChatGPTNextWeb/NextChat",
+    "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+   },
+   {
+    "repo": "AykutSarac/jsoncrack.com",
+    "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+   },
+   {
+    "repo": "umami-software/umami",
+    "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+   },
+   {
+    "repo": "Radarr/Radarr",
+    "reason": "lineage: Sonarr-derived codebase; only Sonarr/Sonarr is reserved so the two share no family split"
+   },
+   {
+    "repo": "element-hq/element-web",
+    "reason": "not attempted: build exceeds the 30 minute budget"
+   },
+   {
+    "repo": "mozilla/pdf.js",
+    "reason": "not attempted: gulp pipeline with its own bundler outside the bundler-spread targets"
+   },
+   {
+    "repo": "colinhacks/zod",
+    "reason": "not attempted: emits per-file transpilation rather than bundles"
+   }
+  ],
+  "replacements": [
+   {
+    "repo": "Mintplex-Labs/anything-llm",
+    "split": "train",
+    "replaces": "morethanwords/tweb",
+    "reason": "tweb build needs two git submodules (a custom Solid fork that must itself be built, and opus-recorder) that GitHub archives do not carry; replaced from the audited replacement pool before any build was attempted"
+   },
+   {
+    "repo": "kaplayjs/kaplay",
+    "split": "train",
+    "replaces": "moghtech/komodo",
+    "reason": "komodo ui imports a workspace client linked with yarn link outside the lockfile; replaced from the audited replacement pool before any build was attempted"
+   },
+   {
+    "repo": "vexflow/vexflow",
+    "split": "train",
+    "replaces": "tradingview/lightweight-charts",
+    "reason": "lightweight-charts built natively but its rollup maps point at intermediate tspc-compiled JS outside the pinned source inventory (0 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+   },
+   {
+    "repo": "OpenListTeam/OpenList-Frontend",
+    "split": "train",
+    "replaces": "decaporg/decap-cms",
+    "reason": "decap-cms built natively but its webpack maps point at babel-compiled package outputs outside the pinned source inventory (2 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+   },
+   {
+    "repo": "jeffvli/feishin",
+    "split": "train",
+    "replaces": "playcanvas/editor",
+    "reason": "playcanvas/editor depends on a git+ssh package that cannot be fetched in the network-restricted install (npm EALLOWGIT); replaced from the audited replacement pool after that install failure"
+   }
+  ]
+ },
+ "splits": {
+  "dev_reserved_first": true,
+  "heldout": "none in this wave",
+  "reserved": {
+   "dev": 5,
+   "train": 22
+  },
+  "qualified_families": {
+   "dev": 5,
+   "train": 16
+  },
+  "rows": {
+   "train": 7267,
+   "dev": 2641,
+   "heldout": 0
+  }
+ },
+ "families": [
+  {
+   "repo": "wealthfolio/wealthfolio",
+   "upstream_url": "https://github.com/wealthfolio/wealthfolio",
+   "revision": "7f54d85c27451630f93981473b2465988411d8ae",
+   "license": "AGPL-3.0",
+   "framework": "react",
+   "split": "dev",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 806618581,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": null,
+   "js_files": 240,
+   "map_files": 238,
+   "js_bytes": 17432959,
+   "raw_pairs": 6685,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 530,
+   "unit_kinds": {
+    "module": 420,
+    "function": 180
+   },
+   "languages": {
+    "tsx": 365,
+    "ts": 235
+   },
+   "dispositions": {
+    "supported_local": 81,
+    "linkable": 368,
+    "staged_graph": 151,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 134,
+    "adapted": 106,
+    "by_contract": {
+     "linked": 79,
+     "local": 27
+    },
+    "deferred": {
+     "adapt_references:jsx_tag_needs_capitalized_binding": 16,
+     "adapt_references:unmapped_free_reference": 9,
+     "adapt_references:emitted_name_collision": 3
+    }
+   }
+  },
+  {
+   "repo": "Ajaxy/telegram-tt",
+   "upstream_url": "https://github.com/Ajaxy/telegram-tt",
+   "revision": "f67802b364a51aa74f2dce30efeaeb648b8a4862",
+   "license": "GPL-3.0",
+   "framework": "react",
+   "split": "dev",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 356231211,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.3",
+   "js_files": 180,
+   "map_files": 170,
+   "js_bytes": 8907235,
+   "raw_pairs": 11979,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 548,
+   "unit_kinds": {
+    "module": 420,
+    "function": 180
+   },
+   "languages": {
+    "tsx": 346,
+    "ts": 254
+   },
+   "dispositions": {
+    "supported_local": 228,
+    "linkable": 338,
+    "staged_graph": 26,
+    "needs_interface": 8,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 158,
+    "adapted": 124,
+    "by_contract": {
+     "linked": 81,
+     "local": 43
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 18,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 12,
+     "conservative_types:undeclared_name_outside_type_position": 3,
+     "adapt_references:emitted_name_collision": 1
+    }
+   }
+  },
+  {
+   "repo": "Redocly/redoc",
+   "upstream_url": "https://github.com/Redocly/redoc",
+   "revision": "0bbf0617684310b268fa6d6f66773e796898a411",
+   "license": "MIT",
+   "framework": "react",
+   "split": "dev",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 45250726,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.4",
+   "js_files": 1,
+   "map_files": 1,
+   "js_bytes": 2872724,
+   "raw_pairs": 1520,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 348,
+   "unit_kinds": {
+    "module": 249,
+    "function": 351
+   },
+   "languages": {
+    "ts": 471,
+    "tsx": 128,
+    "js": 1
+   },
+   "dispositions": {
+    "supported_local": 94,
+    "linkable": 343,
+    "staged_graph": 162,
+    "needs_interface": 1,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 292,
+    "adapted": 256,
+    "by_contract": {
+     "linked": 202,
+     "local": 54
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 25,
+     "conservative_types:undeclared_name_outside_type_position": 4,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 6,
+     "adapt_references:emitted_name_collision": 1
+    }
+   }
+  },
+  {
+   "repo": "LemmyNet/lemmy-ui",
+   "upstream_url": "https://github.com/LemmyNet/lemmy-ui",
+   "revision": "b76f12980d85c5ecde93a0671ea9f393c9c3e46d",
+   "license": "AGPL-3.0",
+   "framework": "inferno",
+   "split": "dev",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 289611721,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "webpack (babel-loader, terser)",
+   "bundler_versions": "webpack 5.112",
+   "js_files": 324,
+   "map_files": 322,
+   "js_bytes": 12064086,
+   "raw_pairs": 1986,
+   "qualified": true,
+   "selected_rows": 421,
+   "authored_files": 102,
+   "unit_kinds": {
+    "module": 1,
+    "function": 420
+   },
+   "languages": {
+    "ts": 71,
+    "tsx": 350
+   },
+   "dispositions": {
+    "supported_local": 76,
+    "linkable": 0,
+    "staged_graph": 343,
+    "needs_interface": 2,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 76,
+    "adapted": 69,
+    "by_contract": {
+     "local": 69
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 7
+    }
+   }
+  },
+  {
+   "repo": "opensheetmusicdisplay/opensheetmusicdisplay",
+   "upstream_url": "https://github.com/opensheetmusicdisplay/opensheetmusicdisplay",
+   "revision": "3bfed9f002360c06ee036272fb412d4e2d2edb83",
+   "license": "BSD-3-Clause",
+   "framework": "vanilla",
+   "split": "dev",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 51307118,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (ts-loader, terser)",
+   "bundler_versions": "webpack 5.113",
+   "js_files": 5,
+   "map_files": 5,
+   "js_bytes": 3873056,
+   "raw_pairs": 655,
+   "qualified": true,
+   "selected_rows": 420,
+   "authored_files": 67,
+   "unit_kinds": {
+    "function": 420
+   },
+   "languages": {
+    "js": 223,
+    "ts": 197
+   },
+   "dispositions": {
+    "supported_local": 54,
+    "linkable": 0,
+    "staged_graph": 366,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 54,
+    "adapted": 52,
+    "by_contract": {
+     "local": 52
+    },
+    "deferred": {
+     "conservative_types:undeclared_name_outside_type_position": 2
+    }
+   }
+  },
+  {
+   "repo": "morethanwords/tweb",
+   "upstream_url": "https://github.com/morethanwords/tweb",
+   "revision": "9d427e76a688569596e495ab43873bf05513c45e",
+   "license": "GPL-3.0",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 238722026,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": null,
+   "package_manager": null,
+   "bundler": null,
+   "bundler_versions": null,
+   "js_files": null,
+   "map_files": null,
+   "js_bytes": null,
+   "raw_pairs": 0,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": null,
+   "unit_kinds": null,
+   "pending_reason": "Native build not attempted: requires git submodules (custom Solid fork needing its own build, opus-recorder) absent from the archive; replaced by Mintplex-Labs/anything-llm"
+  },
+  {
+   "repo": "monkeytypegame/monkeytype",
+   "upstream_url": "https://github.com/monkeytypegame/monkeytype",
+   "revision": "8c0dd42833255c6578dd72ba46446098a7ac55f1",
+   "license": "GPL-3.0",
+   "framework": "solid",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 263983855,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.0",
+   "js_files": 17,
+   "map_files": 12,
+   "js_bytes": 2780625,
+   "raw_pairs": 1139,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 299,
+   "unit_kinds": {
+    "module": 199,
+    "function": 401
+   },
+   "languages": {
+    "tsx": 317,
+    "ts": 283
+   },
+   "dispositions": {
+    "supported_local": 106,
+    "linkable": 260,
+    "staged_graph": 232,
+    "needs_interface": 2,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 255,
+    "adapted": 217,
+    "by_contract": {
+     "linked": 141,
+     "local": 76
+    },
+    "deferred": {
+     "adapt_references:jsx_tag_needs_capitalized_binding": 9,
+     "adapt_references:emitted_name_collision": 7,
+     "adapt_references:unmapped_free_reference": 11,
+     "conservative_types:undeclared_name_outside_type_position": 9,
+     "adapt_references:ambiguous_mapping": 2
+    }
+   }
+  },
+  {
+   "repo": "Sonarr/Sonarr",
+   "upstream_url": "https://github.com/Sonarr/Sonarr",
+   "revision": "03f822c78293981e6e1459fbce59d11476b2107f",
+   "license": "GPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 2465723,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "yarn",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.3",
+   "js_files": 9,
+   "map_files": 7,
+   "js_bytes": 3171999,
+   "raw_pairs": 2461,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 497,
+   "unit_kinds": {
+    "module": 420,
+    "function": 180
+   },
+   "languages": {
+    "tsx": 477,
+    "ts": 120,
+    "js": 3
+   },
+   "dispositions": {
+    "supported_local": 43,
+    "linkable": 109,
+    "staged_graph": 393,
+    "needs_interface": 55,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 73,
+    "adapted": 68,
+    "by_contract": {
+     "linked": 46,
+     "local": 22
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 3,
+     "adapt_references:ambiguous_mapping": 1,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 1
+    }
+   }
+  },
+  {
+   "repo": "morpheus65535/bazarr",
+   "upstream_url": "https://github.com/morpheus65535/bazarr",
+   "revision": "bfe4593b04caa16eb4a09c2a233777b0bd7723b6",
+   "license": "GPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 88102501,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.3",
+   "js_files": 17,
+   "map_files": 15,
+   "js_bytes": 1705845,
+   "raw_pairs": 786,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 209,
+   "unit_kinds": {
+    "module": 200,
+    "function": 400
+   },
+   "languages": {
+    "tsx": 401,
+    "ts": 199
+   },
+   "dispositions": {
+    "supported_local": 77,
+    "linkable": 507,
+    "staged_graph": 16,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 392,
+    "adapted": 267,
+    "by_contract": {
+     "linked": 216,
+     "local": 51
+    },
+    "deferred": {
+     "adapt_references:jsx_tag_needs_capitalized_binding": 72,
+     "adapt_references:unmapped_free_reference": 50,
+     "adapt_references:emitted_name_collision": 3
+    }
+   }
+  },
+  {
+   "repo": "marimo-team/marimo",
+   "upstream_url": "https://github.com/marimo-team/marimo",
+   "revision": "748136961df0b38703f1306b815d152c49d29582",
+   "license": "Apache-2.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 678526156,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "vite (rolldown, oxc minifier)",
+   "bundler_versions": "vite 8.3",
+   "js_files": 411,
+   "map_files": 392,
+   "js_bytes": 20807594,
+   "raw_pairs": 3275,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 524,
+   "unit_kinds": {
+    "module": 420,
+    "function": 180
+   },
+   "languages": {
+    "tsx": 230,
+    "ts": 370
+   },
+   "dispositions": {
+    "supported_local": 182,
+    "linkable": 362,
+    "staged_graph": 43,
+    "needs_interface": 13,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 162,
+    "adapted": 134,
+    "by_contract": {
+     "linked": 95,
+     "local": 39
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 12,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 10,
+     "conservative_types:undeclared_name_outside_type_position": 1,
+     "adapt_references:emitted_name_collision": 1,
+     "adapt_references:ambiguous_mapping": 4
+    }
+   }
+  },
+  {
+   "repo": "bluewave-labs/Checkmate",
+   "upstream_url": "https://github.com/bluewave-labs/Checkmate",
+   "revision": "4237e8a1fc6d455dd371c7174b1a646321aab68b",
+   "license": "AGPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 793866369,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "vite (rollup, esbuild minifier)",
+   "bundler_versions": "vite 6.4",
+   "js_files": 3,
+   "map_files": 2,
+   "js_bytes": 5369289,
+   "raw_pairs": 1287,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 322,
+   "unit_kinds": {
+    "module": 307,
+    "function": 293
+   },
+   "languages": {
+    "tsx": 469,
+    "ts": 131
+   },
+   "dispositions": {
+    "supported_local": 28,
+    "linkable": 88,
+    "staged_graph": 484,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 80,
+    "adapted": 80,
+    "by_contract": {
+     "linked": 65,
+     "local": 15
+    },
+    "deferred": {}
+   }
+  },
+  {
+   "repo": "henrygd/beszel",
+   "upstream_url": "https://github.com/henrygd/beszel",
+   "revision": "4c8b62b42ead4f6440a16eaca4c0d97d13ebf0a2",
+   "license": "MIT",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 825470378,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "vite (SWC React transform, rollup, esbuild minifier)",
+   "bundler_versions": "vite 7.3",
+   "js_files": 96,
+   "map_files": 96,
+   "js_bytes": 3004002,
+   "raw_pairs": 812,
+   "qualified": true,
+   "selected_rows": 468,
+   "authored_files": 110,
+   "unit_kinds": {
+    "module": 48,
+    "function": 420
+   },
+   "languages": {
+    "ts": 87,
+    "tsx": 381
+   },
+   "dispositions": {
+    "supported_local": 113,
+    "linkable": 309,
+    "staged_graph": 46,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 379,
+    "adapted": 239,
+    "by_contract": {
+     "linked": 164,
+     "local": 75
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 86,
+     "conservative_types:undeclared_name_outside_type_position": 11,
+     "adapt_references:emitted_name_collision": 3,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 37,
+     "adapt_references:ambiguous_mapping": 3
+    }
+   }
+  },
+  {
+   "repo": "moghtech/komodo",
+   "upstream_url": "https://github.com/moghtech/komodo",
+   "revision": "780ac68b992094a9fccd5fffb760e0c84fd3c3d1",
+   "license": "GPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 469321930,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": null,
+   "package_manager": null,
+   "bundler": null,
+   "bundler_versions": null,
+   "js_files": null,
+   "map_files": null,
+   "js_bytes": null,
+   "raw_pairs": 0,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": null,
+   "unit_kinds": null,
+   "pending_reason": "Native build not attempted: ui imports komodo_client through a yarn link to a sibling workspace outside the lockfile; replaced by kaplayjs/kaplay"
+  },
+  {
+   "repo": "decaporg/decap-cms",
+   "upstream_url": "https://github.com/decaporg/decap-cms",
+   "revision": "a5a7624e1a49554212ef0918c9f22e2e195053b9",
+   "license": "MIT",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 29514104,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "webpack (babel-loader, terser)",
+   "bundler_versions": null,
+   "js_files": 190,
+   "map_files": 190,
+   "js_bytes": 11444365,
+   "raw_pairs": 2,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": 1,
+   "unit_kinds": {
+    "function": 1
+   },
+   "pending_reason": "Source-body coverage below family threshold: webpack maps point at babel-compiled ESM package outputs (dist/esm) rather than pinned authored sources (2 aligned pairs); replaced by OpenListTeam/OpenList-Frontend"
+  },
+  {
+   "repo": "tinode/webapp",
+   "upstream_url": "https://github.com/tinode/webapp",
+   "revision": "36ac427915dadcd576ef72c1b1414260fa3ae5bd",
+   "license": "Apache-2.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 48864604,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (babel-loader, terser)",
+   "bundler_versions": "webpack 5.113",
+   "js_files": 36,
+   "map_files": 20,
+   "js_bytes": 1070933,
+   "raw_pairs": 247,
+   "qualified": true,
+   "selected_rows": 236,
+   "authored_files": 57,
+   "unit_kinds": {
+    "module": 21,
+    "function": 215
+   },
+   "languages": {
+    "jsx": 179,
+    "js": 57
+   },
+   "dispositions": {
+    "supported_local": 63,
+    "linkable": 148,
+    "staged_graph": 23,
+    "needs_interface": 2,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 190,
+    "adapted": 142,
+    "by_contract": {
+     "local": 53,
+     "linked": 89
+    },
+    "deferred": {
+     "adapt_references:jsx_tag_needs_capitalized_binding": 16,
+     "adapt_references:unmapped_free_reference": 32
+    }
+   }
+  },
+  {
+   "repo": "getfider/fider",
+   "upstream_url": "https://github.com/getfider/fider",
+   "revision": "b1f43c9bff39016422f4cb056e5f920cee744a36",
+   "license": "AGPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 79280946,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (babel-loader, terser)",
+   "bundler_versions": "webpack 5.113",
+   "js_files": 59,
+   "map_files": 80,
+   "js_bytes": 1539754,
+   "raw_pairs": 519,
+   "qualified": true,
+   "selected_rows": 411,
+   "authored_files": 131,
+   "unit_kinds": {
+    "module": 10,
+    "function": 401
+   },
+   "languages": {
+    "tsx": 343,
+    "ts": 68
+   },
+   "dispositions": {
+    "supported_local": 45,
+    "linkable": 350,
+    "staged_graph": 0,
+    "needs_interface": 16,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 385,
+    "adapted": 224,
+    "by_contract": {
+     "linked": 189,
+     "local": 35
+    },
+    "deferred": {
+     "conservative_types:undeclared_name_outside_type_position": 4,
+     "adapt_references:emitted_name_collision": 14,
+     "adapt_references:unmapped_free_reference": 87,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 56
+    }
+   }
+  },
+  {
+   "repo": "Tonejs/Tone.js",
+   "upstream_url": "https://github.com/Tonejs/Tone.js",
+   "revision": "8a5f0c8db4a3c3bda1f6f5a483dbbb450d51c126",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 17618901,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (ts-loader, terser)",
+   "bundler_versions": "webpack 5.105",
+   "js_files": 1,
+   "map_files": 1,
+   "js_bytes": 355708,
+   "raw_pairs": 101,
+   "qualified": true,
+   "selected_rows": 96,
+   "authored_files": 48,
+   "unit_kinds": {
+    "function": 96
+   },
+   "languages": {
+    "ts": 96
+   },
+   "dispositions": {
+    "supported_local": 20,
+    "linkable": 0,
+    "staged_graph": 76,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 20,
+    "adapted": 20,
+    "by_contract": {
+     "local": 20
+    },
+    "deferred": {}
+   }
+  },
+  {
+   "repo": "moment/luxon",
+   "upstream_url": "https://github.com/moment/luxon",
+   "revision": "f427515a38f6a671f8de663e6bcc040ed81f114e",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 47118129,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "rollup (babel, terser)",
+   "bundler_versions": null,
+   "js_files": 9,
+   "map_files": 9,
+   "js_bytes": 2035956,
+   "raw_pairs": 805,
+   "qualified": true,
+   "selected_rows": 284,
+   "authored_files": 15,
+   "unit_kinds": {
+    "module": 2,
+    "function": 282
+   },
+   "languages": {
+    "js": 284
+   },
+   "dispositions": {
+    "supported_local": 63,
+    "linkable": 158,
+    "staged_graph": 63,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 219,
+    "adapted": 219,
+    "by_contract": {
+     "local": 61,
+     "linked": 158
+    },
+    "deferred": {}
+   }
+  },
+  {
+   "repo": "josdejong/mathjs",
+   "upstream_url": "https://github.com/josdejong/mathjs",
+   "revision": "40bab9c5739ced66621e1426e343f204aa74c2d5",
+   "license": "Apache-2.0",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 8224923,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": true,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "gulp + webpack (babel-loader, terser)",
+   "bundler_versions": null,
+   "js_files": 1,
+   "map_files": 1,
+   "js_bytes": 654113,
+   "raw_pairs": 1276,
+   "qualified": true,
+   "selected_rows": 420,
+   "authored_files": 207,
+   "unit_kinds": {
+    "function": 420
+   },
+   "languages": {
+    "js": 420
+   },
+   "dispositions": {
+    "supported_local": 68,
+    "linkable": 0,
+    "staged_graph": 352,
+    "needs_interface": 0,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 68,
+    "adapted": 68,
+    "by_contract": {
+     "local": 68
+    },
+    "deferred": {}
+   }
+  },
+  {
+   "repo": "tradingview/lightweight-charts",
+   "upstream_url": "https://github.com/tradingview/lightweight-charts",
+   "revision": "5d84360515191a2ca12df9f847b386433b2f88c3",
+   "license": "Apache-2.0",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 188438191,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "rollup (terser)",
+   "bundler_versions": null,
+   "js_files": 6,
+   "map_files": 6,
+   "js_bytes": 2966621,
+   "raw_pairs": 0,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": null,
+   "unit_kinds": null,
+   "pending_reason": "Source-body coverage below family threshold: rollup maps point at intermediate tspc-compiled JS (lib/prod) rather than pinned authored sources (0 aligned pairs); replaced by vexflow/vexflow"
+  },
+  {
+   "repo": "bradymholt/cRonstrue",
+   "upstream_url": "https://github.com/bradymholt/cRonstrue",
+   "revision": "3595b0a20f92232e266d3847d9f867f55cae132b",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 61157883,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (ts-loader, terser)",
+   "bundler_versions": "webpack 5.105",
+   "js_files": 4,
+   "map_files": 4,
+   "js_bytes": 582313,
+   "raw_pairs": 94,
+   "qualified": true,
+   "selected_rows": 51,
+   "authored_files": 7,
+   "unit_kinds": {
+    "function": 51
+   },
+   "languages": {
+    "ts": 51
+   },
+   "dispositions": {
+    "supported_local": 15,
+    "linkable": 0,
+    "staged_graph": 25,
+    "needs_interface": 11,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 15,
+    "adapted": 15,
+    "by_contract": {
+     "local": 15
+    },
+    "deferred": {}
+   }
+  },
+  {
+   "repo": "playcanvas/editor",
+   "upstream_url": "https://github.com/playcanvas/editor",
+   "revision": "8f55c6b6cdb6268a2e92aa8d2c5aa55cd3a661f9",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 237227480,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "failed",
+   "package_manager": "npm",
+   "bundler": null,
+   "bundler_versions": null,
+   "js_files": null,
+   "map_files": null,
+   "js_bytes": null,
+   "raw_pairs": 0,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": null,
+   "unit_kinds": null,
+   "pending_reason": "Install fails in the network-restricted sandbox: a dependency is fetched over git+ssh (npm EALLOWGIT); replaced by jeffvli/feishin"
+  },
+  {
+   "repo": "Mintplex-Labs/anything-llm",
+   "upstream_url": "https://github.com/Mintplex-Labs/anything-llm",
+   "revision": "b01447009150507ae0cfd1304e3492fcaf2a92d8",
+   "license": "MIT",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 649170660,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "yarn",
+   "bundler": "vite (rollup, esbuild minifier)",
+   "bundler_versions": "vite 4.5",
+   "js_files": 91,
+   "map_files": 89,
+   "js_bytes": 9036341,
+   "raw_pairs": 3194,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 466,
+   "unit_kinds": {
+    "module": 407,
+    "function": 193
+   },
+   "replacement_for": "morethanwords/tweb",
+   "languages": {
+    "js": 97,
+    "jsx": 503
+   },
+   "dispositions": {
+    "supported_local": 215,
+    "linkable": 235,
+    "staged_graph": 110,
+    "needs_interface": 40,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 140,
+    "adapted": 113,
+    "by_contract": {
+     "linked": 71,
+     "local": 42
+    },
+    "deferred": {
+     "adapt_references:ambiguous_mapping": 9,
+     "adapt_references:emitted_name_collision": 2,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 14,
+     "adapt_references:unmapped_free_reference": 2
+    }
+   }
+  },
+  {
+   "repo": "kaplayjs/kaplay",
+   "upstream_url": "https://github.com/kaplayjs/kaplay",
+   "revision": "d93844595b21ea4b98d349a76b4d9adb9d854469",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 803898449,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "esbuild",
+   "bundler_versions": null,
+   "js_files": 4,
+   "map_files": 3,
+   "js_bytes": 933752,
+   "raw_pairs": 1506,
+   "qualified": true,
+   "selected_rows": 512,
+   "authored_files": 148,
+   "unit_kinds": {
+    "module": 92,
+    "function": 420
+   },
+   "replacement_for": "moghtech/komodo",
+   "languages": {
+    "ts": 512
+   },
+   "dispositions": {
+    "supported_local": 77,
+    "linkable": 308,
+    "staged_graph": 122,
+    "needs_interface": 5,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 315,
+    "adapted": 277,
+    "by_contract": {
+     "linked": 219,
+     "local": 58
+    },
+    "deferred": {
+     "adapt_references:unmapped_free_reference": 21,
+     "adapt_references:emitted_name_collision": 8,
+     "conservative_types:undeclared_name_outside_type_position": 9
+    }
+   }
+  },
+  {
+   "repo": "vexflow/vexflow",
+   "upstream_url": "https://github.com/vexflow/vexflow",
+   "revision": "e37982ed6361c4ba9f4e00300f8a04d8f6ea915e",
+   "license": "MIT",
+   "framework": "vanilla",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 623742861,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "npm",
+   "bundler": "webpack (ts-loader, terser)",
+   "bundler_versions": "webpack 5.109",
+   "js_files": 3,
+   "map_files": 3,
+   "js_bytes": 3066111,
+   "raw_pairs": 0,
+   "qualified": false,
+   "selected_rows": 0,
+   "authored_files": null,
+   "unit_kinds": null,
+   "replacement_for": "tradingview/lightweight-charts",
+   "pending_reason": "Source-body coverage below family threshold: webpack source-map contents differ from the pinned authored bytes (0 aligned pairs, all rejected as not_pinned_first_party_source); not replaced because the qualified family count already met the wave target"
+  },
+  {
+   "repo": "OpenListTeam/OpenList-Frontend",
+   "upstream_url": "https://github.com/OpenListTeam/OpenList-Frontend",
+   "revision": "2ee108fda6fb1bbaafb0a85e23ee28ae016d2970",
+   "license": "MIT",
+   "framework": "solid",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 1000661181,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "vite (rolldown, oxc minifier) with legacy plugin (terser)",
+   "bundler_versions": "vite 8.3",
+   "js_files": 394,
+   "map_files": 250,
+   "js_bytes": 48158850,
+   "raw_pairs": 2433,
+   "qualified": true,
+   "selected_rows": 589,
+   "authored_files": 209,
+   "unit_kinds": {
+    "module": 169,
+    "function": 420
+   },
+   "replacement_for": "decaporg/decap-cms",
+   "languages": {
+    "tsx": 453,
+    "ts": 119,
+    "js": 17
+   },
+   "dispositions": {
+    "supported_local": 90,
+    "linkable": 200,
+    "staged_graph": 110,
+    "needs_interface": 189,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 200,
+    "adapted": 160,
+    "by_contract": {
+     "linked": 112,
+     "local": 48
+    },
+    "deferred": {
+     "adapt_references:jsx_tag_needs_capitalized_binding": 18,
+     "adapt_references:unmapped_free_reference": 7,
+     "adapt_references:emitted_name_collision": 10,
+     "conservative_types:undeclared_name_outside_type_position": 5
+    }
+   }
+  },
+  {
+   "repo": "jeffvli/feishin",
+   "upstream_url": "https://github.com/jeffvli/feishin",
+   "revision": "1ebd61b3f72944feacb3b45892d4c66d874bc87a",
+   "license": "GPL-3.0",
+   "framework": "react",
+   "split": "train",
+   "wave": "athelas-oss-source-v3",
+   "origin": "Vitamin-generated OSS source reconstruction",
+   "project_id": 517572452,
+   "history_clear": true,
+   "owner_has_other_recorded_projects": false,
+   "native_build": "native_built",
+   "package_manager": "pnpm",
+   "bundler": "vite (rollup, esbuild minifier)",
+   "bundler_versions": "vite 7.3",
+   "js_files": 131,
+   "map_files": 138,
+   "js_bytes": 9287888,
+   "raw_pairs": 4321,
+   "qualified": true,
+   "selected_rows": 600,
+   "authored_files": 499,
+   "unit_kinds": {
+    "module": 416,
+    "function": 184
+   },
+   "replacement_for": "playcanvas/editor",
+   "languages": {
+    "tsx": 384,
+    "ts": 216
+   },
+   "dispositions": {
+    "supported_local": 115,
+    "linkable": 181,
+    "staged_graph": 300,
+    "needs_interface": 4,
+    "uncertain": 0
+   },
+   "source_project_rows": {
+    "considered": 91,
+    "adapted": 74,
+    "by_contract": {
+     "linked": 60,
+     "local": 14
+    },
+    "deferred": {
+     "adapt_references:ambiguous_mapping": 1,
+     "adapt_references:jsx_tag_needs_capitalized_binding": 7,
+     "adapt_references:unmapped_free_reference": 6,
+     "conservative_types:undeclared_name_outside_type_position": 3
+    }
+   }
+  }
+ ],
+ "failures": [
+  {
+   "repo": "morethanwords/tweb",
+   "split": "train",
+   "stage": "not attempted",
+   "reason": "Native build not attempted: requires git submodules (custom Solid fork needing its own build, opus-recorder) absent from the archive; replaced by Mintplex-Labs/anything-llm"
+  },
+  {
+   "repo": "moghtech/komodo",
+   "split": "train",
+   "stage": "not attempted",
+   "reason": "Native build not attempted: ui imports komodo_client through a yarn link to a sibling workspace outside the lockfile; replaced by kaplayjs/kaplay"
+  },
+  {
+   "repo": "decaporg/decap-cms",
+   "split": "train",
+   "stage": "native_built",
+   "reason": "Source-body coverage below family threshold: webpack maps point at babel-compiled ESM package outputs (dist/esm) rather than pinned authored sources (2 aligned pairs); replaced by OpenListTeam/OpenList-Frontend"
+  },
+  {
+   "repo": "tradingview/lightweight-charts",
+   "split": "train",
+   "stage": "native_built",
+   "reason": "Source-body coverage below family threshold: rollup maps point at intermediate tspc-compiled JS (lib/prod) rather than pinned authored sources (0 aligned pairs); replaced by vexflow/vexflow"
+  },
+  {
+   "repo": "playcanvas/editor",
+   "split": "train",
+   "stage": "failed",
+   "reason": "Install fails in the network-restricted sandbox: a dependency is fetched over git+ssh (npm EALLOWGIT); replaced by jeffvli/feishin"
+  },
+  {
+   "repo": "vexflow/vexflow",
+   "split": "train",
+   "stage": "native_built",
+   "reason": "Source-body coverage below family threshold: webpack source-map contents differ from the pinned authored bytes (0 aligned pairs, all rejected as not_pinned_first_party_source); not replaced because the qualified family count already met the wave target"
+  }
+ ],
+ "context_audit": {
+  "rows": 9908,
+  "splits_audited": [
+   "train",
+   "dev"
+  ],
+  "heldout_opened": false,
+  "model_calls": 0,
+  "dispositions_overall": {
+   "supported_local": 1853,
+   "linkable": 4264,
+   "staged_graph": 3443,
+   "needs_interface": 348,
+   "uncertain": 0
+  },
+  "dispositions_by_split": {
+   "dev": {
+    "supported_local": 533,
+    "linkable": 1049,
+    "staged_graph": 1048,
+    "needs_interface": 11,
+    "uncertain": 0
+   },
+   "train": {
+    "supported_local": 1320,
+    "linkable": 3215,
+    "staged_graph": 2395,
+    "needs_interface": 337,
+    "uncertain": 0
+   }
+  },
+  "dispositions_by_task": {
+   "function": {
+    "supported_local": 1005,
+    "linkable": 2693,
+    "staged_graph": 2214,
+    "needs_interface": 195,
+    "uncertain": 0
+   },
+   "module": {
+    "supported_local": 848,
+    "linkable": 1571,
+    "staged_graph": 1229,
+    "needs_interface": 153,
+    "uncertain": 0
+   }
+  },
+  "app_macro_fraction": {
+   "supported_local": 0.19355701113154236,
+   "linkable": 0.3946705872156996,
+   "staged_graph": 0.3735110034486374,
+   "needs_interface": 0.038261398204120625,
+   "uncertain": 0
+  },
+  "reasons": {
+   "complete_dependency_context_bound": 3443,
+   "omitted_local_definitions_resolved_by_closure": 4544,
+   "closure_has_unknown_runtime_names": 280,
+   "unknown_runtime_names": 86
+  },
+  "closure": {
+   "linkedRows": 4544,
+   "units": {
+    "n": 4544,
+    "median": 8,
+    "p90": 46,
+    "max": 128
+   },
+   "chars": {
+    "n": 4544,
+    "median": 4488,
+    "p90": 22851,
+    "max": 31899
+   }
+  }
+ },
+ "source_project_rows": {
+  "considered": 3698,
+  "adapted": 2924,
+  "by_contract": {
+   "linked": 1987,
+   "local": 937
+  },
+  "by_profile": {
+   "native-production": 2924
+  },
+  "by_split": {
+   "dev": {
+    "adapted": 607,
+    "considered": 714
+   },
+   "train": {
+    "adapted": 2317,
+    "considered": 2984
+   }
+  },
+  "deferred_by_reason": {
+   "adapt_references:unmapped_free_reference": 376,
+   "adapt_references:jsx_tag_needs_capitalized_binding": 274,
+   "conservative_types:undeclared_name_outside_type_position": 51,
+   "adapt_references:emitted_name_collision": 53,
+   "adapt_references:ambiguous_mapping": 20
+  },
+  "by_family": {
+   "ajaxy__telegram-tt": {
+    "adapted": 124,
+    "deferred": 34
+   },
+   "bluewave-labs__checkmate": {
+    "adapted": 80,
+    "deferred": 0
+   },
+   "bradymholt__cronstrue": {
+    "adapted": 15,
+    "deferred": 0
+   },
+   "getfider__fider": {
+    "adapted": 224,
+    "deferred": 161
+   },
+   "henrygd__beszel": {
+    "adapted": 239,
+    "deferred": 140
+   },
+   "jeffvli__feishin": {
+    "adapted": 74,
+    "deferred": 17
+   },
+   "josdejong__mathjs": {
+    "adapted": 68,
+    "deferred": 0
+   },
+   "kaplayjs__kaplay": {
+    "adapted": 277,
+    "deferred": 38
+   },
+   "lemmynet__lemmy-ui": {
+    "adapted": 69,
+    "deferred": 7
+   },
+   "marimo-team__marimo": {
+    "adapted": 134,
+    "deferred": 28
+   },
+   "mintplex-labs__anything-llm": {
+    "adapted": 113,
+    "deferred": 27
+   },
+   "moment__luxon": {
+    "adapted": 219,
+    "deferred": 0
+   },
+   "monkeytypegame__monkeytype": {
+    "adapted": 217,
+    "deferred": 38
+   },
+   "morpheus65535__bazarr": {
+    "adapted": 267,
+    "deferred": 125
+   },
+   "openlistteam__openlist-frontend": {
+    "adapted": 160,
+    "deferred": 40
+   },
+   "opensheetmusicdisplay__opensheetmusicdisplay": {
+    "adapted": 52,
+    "deferred": 2
+   },
+   "redocly__redoc": {
+    "adapted": 256,
+    "deferred": 36
+   },
+   "sonarr__sonarr": {
+    "adapted": 68,
+    "deferred": 5
+   },
+   "tinode__webapp": {
+    "adapted": 142,
+    "deferred": 48
+   },
+   "tonejs__tone.js": {
+    "adapted": 20,
+    "deferred": 0
+   },
+   "wealthfolio__wealthfolio": {
+    "adapted": 106,
+    "deferred": 28
+   }
+  },
+  "behavior_verified": false,
+  "note": "supported_local and linkable function rows only; staged_graph and needs_interface rows and all module rows are not adapted by this builder"
+ },
+ "dataset_filters": {
+  "exact_duplicates_collapsed": 861,
+  "conflicting_prompt_groups_excluded": 384,
+  "cross_split_duplicate_targets_excluded": 1,
+  "per_authored_unit_variant_cap": 376,
+  "low_coverage_family_rows_deferred": 1,
+  "per_file_cap": 206
+ },
+ "cross_wave_duplicates": {
+  "against": "earlier wave train and dev rows only (sealed held-out contents were not read)",
+  "shared_source_bodies": 0,
+  "shared_prompts": 0,
+  "train_dev_overlap_within_wave": 0
+ },
+ "limits": [
+  "Source-aligned supervision only; runtime qualification not performed.",
+  "Host limits for this wave: at most two concurrent builds and row builders, NODE_OPTIONS=--max-old-space-size=3072 on every build, extraction, audit and row-builder process, one shared 30 GB machine.",
+  "Placeholder build-time constants were injected where upstream configs refuse to build without them (Telegram API id/hash for telegram-tt, reCAPTCHA site key for monkeytype) and monkeytype's gitignored Firebase config was provided from upstream's committed example template; none of these files are in the pinned source inventory.",
+  "telegram-tt: the npm 12 patchedDependencies entry (a unit-constant patch to the temml dependency) was cleared during install because the committed lockfile does not record it; opensheetmusicdisplay ships no lockfile, so dependencies resolved fresh (generated lock recorded in its build receipt).",
+  "Dependency installs ran with lifecycle scripts disabled; builds ran without network in the bubblewrap sandbox; builder receipts record builder hashes that differ across apps because the builder gained optional recipe switches (npm_version, blocked, git skeleton) during the run, all additive with unchanged defaults.",
+  "decap-cms, lightweight-charts and vexflow built natively but yielded (almost) no pinned-source-aligned pairs because their maps point at intermediate compiler outputs or rewritten sources; they are recorded as unqualified rather than weakened.",
+  "No parcel-built project qualified or was attempted: no candidate with a parcel production build and a first-party source tree of sufficient size was found in the history-clear pool.",
+  "mathjs is an owner-sibling of an earlier recorded project (jsoneditor, DIVERSITY list) but a different upstream repository; flagged owner_has_other_recorded_projects."
+ ]
+}

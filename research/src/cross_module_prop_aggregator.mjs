@@ -1,1 +1,0 @@
-../../service/src/cross_module_prop_aggregator.mjs

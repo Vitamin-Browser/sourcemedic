@@ -3,13 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {extractPairs,sha} from '../oss_pairs.mjs';
 import {indexCompiledContext} from '../compiled_context.mjs';
-const research=path.resolve(new URL('..',import.meta.url).pathname),repo=path.dirname(research),local=path.join(repo,'.local/oss-wave-v1');
+const research=path.resolve(new URL('..',import.meta.url).pathname),repo=path.dirname(research);
 const EXTRACTOR_SHA=sha(fs.readFileSync(new URL(import.meta.url))),ALIGNMENT_SHA=sha(fs.readFileSync(new URL('../oss_pairs.mjs',import.meta.url)));
-const args=process.argv.slice(2),only=args.includes('--repo')?args[args.indexOf('--repo')+1]:null;
+const args=process.argv.slice(2),waveName=args.includes('--wave')?args[args.indexOf('--wave')+1]:'oss_wave_v1';
+if(!/^oss_wave_v[0-9]+$/.test(waveName))throw Error('Invalid wave');
+const local=path.join(repo,'.local',waveName.replace(/_/g,'-')),only=args.includes('--repo')?args[args.indexOf('--repo')+1]:null;
 const profile=args.includes('--profile')?args[args.indexOf('--profile')+1]:'native';
 if(!/^[a-z][a-z0-9-]*$/.test(profile))throw Error('Invalid profile');
 const CONTEXT_SHA=sha(fs.readFileSync(new URL('../compiled_context.mjs',import.meta.url)));
-const manifest=JSON.parse(fs.readFileSync(path.join(research,'oss_wave_v1/manifest.json')));
+const manifest=JSON.parse(fs.readFileSync(path.join(research,waveName,'manifest.json')));
 const walk=directory=>fs.readdirSync(directory,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(directory,e.name)):[path.join(directory,e.name)]);
 for(const app of manifest.apps){
  if(only&&only!==app.repo)continue;

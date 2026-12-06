@@ -11,15 +11,28 @@ SYSTEM='''Recover readable source from production JavaScript. Return one JSON ob
 SYSTEM_V2=SYSTEM+''' Implement the ENTIRE primary compiled unit, including its outer wrapper; never substitute an inner callback or comparator for the containing function. Preserve the observed callable interface, return shape, input mutation, returned object identity, ordering, defaults and error behavior. Improving names or control structure must not change those effects. A mutating implementation must not silently become an immutable copy. Use verification counterexamples to repair the actual behavior; do not repeat a proposal that already failed. Original filenames and architecture are not known: choose a suitable path from the visible code rather than claiming exact original provenance.'''
 def sha(value):return hashlib.sha256(value).hexdigest()
 def content(row):
-    user={'unit_kind':row['unitKind'],'requested_language':row['language'],'compiled_units':[
-        {'asset':f'asset-{index+1}.js','kind':unit.get('kind','function_carrier'),'code':unit['code']}for index,unit in enumerate(row['compiled'])],
+    """Build the learner input. Carriers from one emitted asset share one asset ID.
+
+    Asset IDs are assigned per distinct emitted asset in order of first
+    appearance. A module's several noncontiguous carriers therefore keep a
+    single asset identity instead of looking like separate chunks, and equal
+    short names from different chunks are never presented as one scope. Every
+    unit carries its primary/support role and its emission order within the asset
+    so lexical order and ownership survive for all compiler profiles.
+    """
+    assets={name:f'asset-{index+1}.js'for index,name in enumerate(dict.fromkeys(unit.get('asset')for unit in row['compiled']))}
+    order={key:i for i,key in enumerate(sorted({(unit.get('asset'),unit.get('start',0),unit.get('end',0))for unit in row['compiled']},key=lambda k:(str(k[0]),k[1],k[2])))}
+    complete=bool(row.get('compiledContextComplete'))
+    units=[]
+    for unit in row['compiled']:
+        entry={'asset':assets[unit.get('asset')],'kind':unit.get('kind','function_carrier'),'code':unit['code']}
+        # Rows that predate the unit offsets keep the original shape for the same ID.
+        if complete or 'start' in unit:
+            entry.update({'primary':unit.get('primary',True),'declaration_kind':unit.get('declarationKind'),
+                'emission_order':order[(unit.get('asset'),unit.get('start',0),unit.get('end',0))]})
+        units.append(entry)
+    user={'unit_kind':row['unitKind'],'requested_language':row['language'],'compiled_units':units,
         'public_imports':row.get('moduleImports',[]),'context_kind':row['contextKind']}
-    if row.get('compiledContextComplete'):
-        assets={name:f'asset-{index+1}.js'for index,name in enumerate(dict.fromkeys(unit['asset']for unit in row['compiled']))}
-        order={key:i for i,key in enumerate(sorted({(unit['asset'],unit['start'],unit['end'])for unit in row['compiled']}))}
-        user['compiled_units']=[{'asset':assets[unit['asset']],'kind':unit.get('kind','function_carrier'),'code':unit['code'],
-            'primary':unit.get('primary',False),'declaration_kind':unit.get('declarationKind'),
-            'emission_order':order[(unit['asset'],unit['start'],unit['end'])]}for unit in row['compiled']]
     target={'unit_kind':row['unitKind'],'language':row['language'],'path':row['authoredPath'],'suggested_name':row.get('suggestedName'),'source':row['source']}
     if row.get('executionMode'):user['execution_mode']=row['executionMode']
     return user,target
@@ -111,9 +124,9 @@ def assemble(rows,max_per_family=600,max_per_file=40,min_per_family=50,system=SY
         'max_examples_per_authored_file':max_per_file,'source_maps_or_oracle_text_in_inputs':False,'require_function_boundaries':require_boundaries,
         'system_prompt_sha256':sha(system.encode())}
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--max-per-family',type=int,default=600)
-    parser.add_argument('--output',type=Path,default=LOCAL/'dataset');parser.add_argument('--include-stress',action='store_true');parser.add_argument('--contract',action='store_true')
-    parser.add_argument('--replace',action='store_true',help='Explicitly replace an assembled corpus; prefer a new revision directory');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--max-per-family',type=int,default=600);parser.add_argument('--wave',default='oss_wave_v1')
+    parser.add_argument('--output',type=Path,default=None);parser.add_argument('--include-stress',action='store_true');parser.add_argument('--contract',action='store_true')
+    parser.add_argument('--replace',action='store_true',help='Explicitly replace an assembled corpus; prefer a new revision directory');args=parser.parse_args();LOCAL=ROOT.parent/'.local'/args.wave.replace('_','-');args.output=args.output or LOCAL/'dataset';wave_id=json.loads((ROOT/args.wave/'manifest.json').read_text())['wave']
     if(args.output/'manifest.json').exists()and not args.replace:raise ValueError('Assembled corpus already exists; choose a new output directory or --replace')
     rows=[];receipts=[]
     for directory in sorted((LOCAL/'apps').iterdir()):
@@ -132,7 +145,7 @@ def main():
             rows.extend(json.loads(line)for line in file.read_text().splitlines()if line);receipts.append({'path':str(summary),'sha256':sha(summary.read_bytes())})
     outputs,manifest=assemble(rows,args.max_per_family,system=SYSTEM_V2 if args.contract else SYSTEM,require_boundaries=args.contract)
     destination=args.output;destination.mkdir(parents=True,exist_ok=True)
-    manifest.update(wave='athelas-oss-source-v1',input_pairs=len(rows),input_receipts=receipts,builder_sha256=sha(Path(__file__).read_bytes()),splits={})
+    manifest.update(wave=wave_id,input_pairs=len(rows),input_receipts=receipts,builder_sha256=sha(Path(__file__).read_bytes()),splits={})
     for split in ['train','dev','heldout']:
         file=destination/(split+'.jsonl');file.write_text(''.join(json.dumps(row,separators=(',',':'))+'\n'for row in outputs[split]))
         manifest['splits'][split]={'examples':len(outputs[split]),'families':len({r['family']for r in outputs[split]}),'sha256':sha(file.read_bytes())}

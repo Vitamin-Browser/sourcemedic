@@ -5,8 +5,8 @@ import remapping from '@jridgewell/remapping';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import { transformSync } from 'esbuild';
 import { alignTokens, buildReadableMap, buildShippedMap, checkNativeMap, lexJs, validateShippedMap } from '../src/source_map_tools.mjs';
-import { deobfuscateJs } from '../src/deobfuscator_unbundler.mjs';
-import { normalizeJs } from '../src/ast_rename_engine.mjs';
+import { deobfuscateJs } from '../src/deobfuscator.mjs';
+import { normalizeJs } from '../src/js_normalizer.mjs';
 
 const shipped = 'function a(b,c){return b.price*c+b.tax}var d=a({price:2,tax:1},3);console.log(d);';
 const recovered = 'function total(item, quantity) {\n  return item.price * quantity + item.tax;\n}\nvar result = total({\n  price: 2,\n  tax: 1\n}, 3);\nconsole.log(result);\n';

@@ -1,0 +1,1074 @@
+{
+  "wave": "athelas-oss-source-v3",
+  "origin": "Generated from fresh canonical OSS app families, not synthetic templates",
+  "apps": [
+    {
+      "repo": "wealthfolio/wealthfolio",
+      "project_id": 806618581,
+      "family": "wealthfolio/wealthfolio",
+      "upstream_url": "https://github.com/wealthfolio/wealthfolio",
+      "revision": "7f54d85c27451630f93981473b2465988411d8ae",
+      "revision_commit_date": "2026-12-04T21:28:24Z",
+      "default_branch": "main",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "afadil/wealthfolio",
+        "wealthfolio/wealthfolio"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Ajaxy/telegram-tt",
+      "project_id": 356231211,
+      "family": "ajaxy/telegram-tt",
+      "upstream_url": "https://github.com/Ajaxy/telegram-tt",
+      "revision": "f67802b364a51aa74f2dce30efeaeb648b8a4862",
+      "revision_commit_date": "2026-12-01T01:50:18Z",
+      "default_branch": "master",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "Ajaxy/telegram-t",
+        "Ajaxy/telegram-tt"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Redocly/redoc",
+      "project_id": 45250726,
+      "family": "redocly/redoc",
+      "upstream_url": "https://github.com/Redocly/redoc",
+      "revision": "0bbf0617684310b268fa6d6f66773e796898a411",
+      "revision_commit_date": "2026-12-02T15:20:26Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "Rebilly/ReDoc",
+        "Redocly/redoc"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "LemmyNet/lemmy-ui",
+      "project_id": 289611721,
+      "family": "lemmynet/lemmy-ui",
+      "upstream_url": "https://github.com/LemmyNet/lemmy-ui",
+      "revision": "b76f12980d85c5ecde93a0671ea9f393c9c3e46d",
+      "revision_commit_date": "2026-12-04T15:41:00Z",
+      "default_branch": "main",
+      "license": "AGPL-3.0",
+      "framework_hint": "inferno",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "LemmyNet/lemmy-ui",
+        "dessalines/lemmy-ui"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "opensheetmusicdisplay/opensheetmusicdisplay",
+      "project_id": 51307118,
+      "family": "opensheetmusicdisplay/opensheetmusicdisplay",
+      "upstream_url": "https://github.com/opensheetmusicdisplay/opensheetmusicdisplay",
+      "revision": "3bfed9f002360c06ee036272fb412d4e2d2edb83",
+      "revision_commit_date": "2026-12-02T13:26:50Z",
+      "default_branch": "develop",
+      "license": "BSD-3-Clause",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "opensheetmusicdisplay/opensheetmusicdisplay"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "morethanwords/tweb",
+      "project_id": 238722026,
+      "family": "morethanwords/tweb",
+      "upstream_url": "https://github.com/morethanwords/tweb",
+      "revision": "9d427e76a688569596e495ab43873bf05513c45e",
+      "revision_commit_date": "2026-12-04T18:16:40Z",
+      "default_branch": "master",
+      "license": "GPL-3.0",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "morethanwords/tweb",
+        "zhukov/webogram"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "monkeytypegame/monkeytype",
+      "project_id": 263983855,
+      "family": "monkeytypegame/monkeytype",
+      "upstream_url": "https://github.com/monkeytypegame/monkeytype",
+      "revision": "8c0dd42833255c6578dd72ba46446098a7ac55f1",
+      "revision_commit_date": "2026-12-04T14:39:58Z",
+      "default_branch": "master",
+      "license": "GPL-3.0",
+      "framework_hint": "solid",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "Miodec/monkey-type",
+        "Miodec/monkeytype",
+        "monkeytypegame/monkeytype"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Sonarr/Sonarr",
+      "project_id": 2465723,
+      "family": "sonarr/sonarr",
+      "upstream_url": "https://github.com/Sonarr/Sonarr",
+      "revision": "03f822c78293981e6e1459fbce59d11476b2107f",
+      "revision_commit_date": "2026-11-22T15:59:22Z",
+      "default_branch": "develop",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "NzbDrone/NzbDrone",
+        "Sonarr/Sonarr"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "morpheus65535/bazarr",
+      "project_id": 88102501,
+      "family": "morpheus65535/bazarr",
+      "upstream_url": "https://github.com/morpheus65535/bazarr",
+      "revision": "bfe4593b04caa16eb4a09c2a233777b0bd7723b6",
+      "revision_commit_date": "2026-10-11T20:12:30Z",
+      "default_branch": "master",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "morpheus65535/bazarr"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "marimo-team/marimo",
+      "project_id": 678526156,
+      "family": "marimo-team/marimo",
+      "upstream_url": "https://github.com/marimo-team/marimo",
+      "revision": "748136961df0b38703f1306b815d152c49d29582",
+      "revision_commit_date": "2026-12-05T00:06:04Z",
+      "default_branch": "main",
+      "license": "Apache-2.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "marimo-team/marimo"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "bluewave-labs/Checkmate",
+      "project_id": 793866369,
+      "family": "bluewave-labs/checkmate",
+      "upstream_url": "https://github.com/bluewave-labs/Checkmate",
+      "revision": "4237e8a1fc6d455dd371c7174b1a646321aab68b",
+      "revision_commit_date": "2026-12-05T07:35:22Z",
+      "default_branch": "develop",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "bluewave-labs/Checkmate",
+        "bluewave-labs/bluewave-uptime"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "henrygd/beszel",
+      "project_id": 825470378,
+      "family": "henrygd/beszel",
+      "upstream_url": "https://github.com/henrygd/beszel",
+      "revision": "4c8b62b42ead4f6440a16eaca4c0d97d13ebf0a2",
+      "revision_commit_date": "2026-12-01T20:37:31Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "henrygd/beszel"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "moghtech/komodo",
+      "project_id": 469321930,
+      "family": "moghtech/komodo",
+      "upstream_url": "https://github.com/moghtech/komodo",
+      "revision": "780ac68b992094a9fccd5fffb760e0c84fd3c3d1",
+      "revision_commit_date": "2026-09-01T21:34:49Z",
+      "default_branch": "main",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "mbecker20/komodo",
+        "mbecker20/monitor",
+        "moghtech/komodo"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "decaporg/decap-cms",
+      "project_id": 29514104,
+      "family": "decaporg/decap-cms",
+      "upstream_url": "https://github.com/decaporg/decap-cms",
+      "revision": "a5a7624e1a49554212ef0918c9f22e2e195053b9",
+      "revision_commit_date": "2026-12-03T10:50:03Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "decaporg/decap-cms",
+        "decaporg/netlify-cms",
+        "netlify/decap-cms",
+        "netlify/netlify-cms"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "tinode/webapp",
+      "project_id": 48864604,
+      "family": "tinode/webapp",
+      "upstream_url": "https://github.com/tinode/webapp",
+      "revision": "36ac427915dadcd576ef72c1b1414260fa3ae5bd",
+      "revision_commit_date": "2026-11-28T06:42:13Z",
+      "default_branch": "master",
+      "license": "Apache-2.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "tinode/tinode-webapp",
+        "tinode/webapp"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "getfider/fider",
+      "project_id": 79280946,
+      "family": "getfider/fider",
+      "upstream_url": "https://github.com/getfider/fider",
+      "revision": "b1f43c9bff39016422f4cb056e5f920cee744a36",
+      "revision_commit_date": "2026-12-04T09:52:56Z",
+      "default_branch": "main",
+      "license": "AGPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "getfider/fider"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Tonejs/Tone.js",
+      "project_id": 17618901,
+      "family": "tonejs/tone.js",
+      "upstream_url": "https://github.com/Tonejs/Tone.js",
+      "revision": "8a5f0c8db4a3c3bda1f6f5a483dbbb450d51c126",
+      "revision_commit_date": "2026-12-05T15:47:56Z",
+      "default_branch": "dev",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "Tonejs/Tone.js"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "moment/luxon",
+      "project_id": 47118129,
+      "family": "moment/luxon",
+      "upstream_url": "https://github.com/moment/luxon",
+      "revision": "f427515a38f6a671f8de663e6bcc040ed81f114e",
+      "revision_commit_date": "2026-08-09T12:44:44Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "moment/luxon"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "josdejong/mathjs",
+      "project_id": 8224923,
+      "family": "josdejong/mathjs",
+      "upstream_url": "https://github.com/josdejong/mathjs",
+      "revision": "40bab9c5739ced66621e1426e343f204aa74c2d5",
+      "revision_commit_date": "2026-12-04T22:01:11Z",
+      "default_branch": "develop",
+      "license": "Apache-2.0",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "josdejong/mathjs"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": true,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "tradingview/lightweight-charts",
+      "project_id": 188438191,
+      "family": "tradingview/lightweight-charts",
+      "upstream_url": "https://github.com/tradingview/lightweight-charts",
+      "revision": "5d84360515191a2ca12df9f847b386433b2f88c3",
+      "revision_commit_date": "2026-12-04T12:25:41Z",
+      "default_branch": "master",
+      "license": "Apache-2.0",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "tradingview/lightweight-charts"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "bradymholt/cRonstrue",
+      "project_id": 61157883,
+      "family": "bradymholt/cronstrue",
+      "upstream_url": "https://github.com/bradymholt/cRonstrue",
+      "revision": "3595b0a20f92232e266d3847d9f867f55cae132b",
+      "revision_commit_date": "2026-12-05T15:09:32Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "bradymholt/cRonstrue",
+        "bradymholt/cronstrue"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "playcanvas/editor",
+      "project_id": 237227480,
+      "family": "playcanvas/editor",
+      "upstream_url": "https://github.com/playcanvas/editor",
+      "revision": "8f55c6b6cdb6268a2e92aa8d2c5aa55cd3a661f9",
+      "revision_commit_date": "2026-12-04T15:13:30Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "playcanvas/editor"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "Mintplex-Labs/anything-llm",
+      "project_id": 649170660,
+      "family": "mintplex-labs/anything-llm",
+      "upstream_url": "https://github.com/Mintplex-Labs/anything-llm",
+      "revision": "b01447009150507ae0cfd1304e3492fcaf2a92d8",
+      "revision_commit_date": "2026-11-24T17:58:19Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "Mintplex-Labs/anything-llm"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "replacement_for": "morethanwords/tweb",
+      "replacement_reason": "tweb build needs two git submodules (a custom Solid fork that must itself be built, and opus-recorder) that GitHub archives do not carry; replaced from the audited replacement pool before any build was attempted"
+    },
+    {
+      "repo": "kaplayjs/kaplay",
+      "project_id": 803898449,
+      "family": "kaplayjs/kaplay",
+      "upstream_url": "https://github.com/kaplayjs/kaplay",
+      "revision": "d93844595b21ea4b98d349a76b4d9adb9d854469",
+      "revision_commit_date": "2026-12-05T15:05:02Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "kaplayjs/kaboom",
+        "kaplayjs/kaplay",
+        "replit/kaboom"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "replacement_for": "moghtech/komodo",
+      "replacement_reason": "komodo ui imports a workspace client linked with yarn link outside the lockfile; replaced from the audited replacement pool before any build was attempted"
+    },
+    {
+      "repo": "vexflow/vexflow",
+      "project_id": 623742861,
+      "family": "vexflow/vexflow",
+      "upstream_url": "https://github.com/vexflow/vexflow",
+      "revision": "e37982ed6361c4ba9f4e00300f8a04d8f6ea915e",
+      "revision_commit_date": "2026-12-03T20:00:52Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "0xfe/vexflow",
+        "vexflow/vexflow"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "replacement_for": "tradingview/lightweight-charts",
+      "replacement_reason": "lightweight-charts built natively but its rollup maps point at intermediate tspc-compiled JS outside the pinned source inventory (0 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+    },
+    {
+      "repo": "OpenListTeam/OpenList-Frontend",
+      "project_id": 1000661181,
+      "family": "openlistteam/openlist-frontend",
+      "upstream_url": "https://github.com/OpenListTeam/OpenList-Frontend",
+      "revision": "2ee108fda6fb1bbaafb0a85e23ee28ae016d2970",
+      "revision_commit_date": "2026-11-28T04:34:33Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "solid",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "AlistGo/alist-web",
+        "OpenListTeam/OpenList-Frontend",
+        "alist-org/alist-web"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "replacement_for": "decaporg/decap-cms",
+      "replacement_reason": "decap-cms built natively but its webpack maps point at babel-compiled package outputs outside the pinned source inventory (2 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+    },
+    {
+      "repo": "jeffvli/feishin",
+      "project_id": 517572452,
+      "family": "jeffvli/feishin",
+      "upstream_url": "https://github.com/jeffvli/feishin",
+      "revision": "1ebd61b3f72944feacb3b45892d4c66d874bc87a",
+      "revision_commit_date": "2026-11-30T17:51:38Z",
+      "default_branch": "development",
+      "license": "GPL-3.0",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v3",
+      "aliases_checked": [
+        "jeffvli/feishin"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true,
+      "replacement_for": "playcanvas/editor",
+      "replacement_reason": "playcanvas/editor depends on a git+ssh package that cannot be fetched in the network-restricted install (npm EALLOWGIT); replaced from the audited replacement pool after that install failure"
+    }
+  ],
+  "rejected_candidates": [
+    {
+      "repo": "KaTeX/KaTeX",
+      "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+    },
+    {
+      "repo": "swagger-api/swagger-ui",
+      "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+    },
+    {
+      "repo": "gitify-app/gitify",
+      "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+    },
+    {
+      "repo": "chartjs/Chart.js",
+      "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+    },
+    {
+      "repo": "openfrontio/OpenFrontIO",
+      "reason": "not attempted: repository tree carries about 1.2 GB of assets, above the acquisition tree bound; history clear"
+    },
+    {
+      "repo": "katspaugh/wavesurfer.js",
+      "reason": "conservative: the project string appears inside a sealed held-out design benchmark file (name comparison only; contents not read); shared-library use is allowed in principle but freshness is not claimed, so it is not reserved"
+    },
+    {
+      "repo": "jkbrzt/rrule",
+      "reason": "license not machine-classified (NOASSERTION)"
+    },
+    {
+      "repo": "handsontable/hyperformula",
+      "reason": "license not machine-classified (NOASSERTION; dual GPL/commercial)"
+    },
+    {
+      "repo": "sct/overseerr",
+      "reason": "repository archived"
+    },
+    {
+      "repo": "blueedgetechno/win11React",
+      "reason": "repository archived"
+    },
+    {
+      "repo": "chvin/react-tetris",
+      "reason": "no license declared"
+    },
+    {
+      "repo": "javallone/regexper-static",
+      "reason": "repository archived"
+    },
+    {
+      "repo": "FlowiseAI/Flowise",
+      "reason": "license not machine-classified (NOASSERTION) and repository archived"
+    },
+    {
+      "repo": "ChatGPTNextWeb/NextChat",
+      "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+    },
+    {
+      "repo": "AykutSarac/jsoncrack.com",
+      "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+    },
+    {
+      "repo": "umami-software/umami",
+      "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+    },
+    {
+      "repo": "Radarr/Radarr",
+      "reason": "lineage: Sonarr-derived codebase; only Sonarr/Sonarr is reserved so the two share no family split"
+    },
+    {
+      "repo": "element-hq/element-web",
+      "reason": "not attempted: build exceeds the 30 minute budget"
+    },
+    {
+      "repo": "mozilla/pdf.js",
+      "reason": "not attempted: gulp pipeline with its own bundler outside the bundler-spread targets"
+    },
+    {
+      "repo": "colinhacks/zod",
+      "reason": "not attempted: emits per-file transpilation rather than bundles"
+    }
+  ],
+  "replacement_pool": [
+    {
+      "repo": "fabricjs/fabric.js",
+      "framework_hint": "vanilla"
+    },
+    {
+      "repo": "nukeop/nuclear",
+      "framework_hint": "react"
+    }
+  ],
+  "considered_not_reserved": [
+    "fabricjs/fabric.js",
+    "nukeop/nuclear",
+    "zardoy/minecraft-web-client"
+  ],
+  "history_audit_sha256": "ef7d020daf81acd39e5db71ea77f91df1e84dbe8fe643fd5ae352a66997a79b2",
+  "candidates_sha256": "4f00093186808ae47efdc84671e63bf48486216c0ed33759761e229a01fd37ca",
+  "reservations_sha256": "8d119ec47a13f72f96ccb8d6ef0fb15df09276ac5f275b0c757af1f8a915b8f2",
+  "history_sources": 225,
+  "heldout_split": "none in this wave",
+  "prior_waves_checked": [
+    "athelas-oss-source-v1",
+    "athelas-oss-source-v2"
+  ],
+  "training_task": "compiled code to authored functions and modules; names are auxiliary targets",
+  "policy": {
+    "no_maps_or_authored_source_in_model_inputs": true,
+    "whole_app_split": true,
+    "no_heldout_split_in_this_wave": true,
+    "no_positive_fragment_runtime_rewards": true,
+    "compiler_variants_not_independent_families": true,
+    "source_pair_validity": "successful complete native production build and exact pinned source-map alignment",
+    "runtime_coverage_reported_separately": true,
+    "no_single_app_dominates_training": true,
+    "dev_reserved_before_train": true,
+    "sealed_heldout_contents_not_opened": true
+  }
+}

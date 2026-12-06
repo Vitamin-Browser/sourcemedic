@@ -135,7 +135,7 @@ function isAuthorizedCssStringRewrite(origVal, renVal, allowedCssMap) {
  * Assign deterministic De Bruijn coordinates `(scopeIdx, declIdx)` to every lexical binding
  * and collect an ordered list of ALL identifier binding edges `(kind, binderCoord | free:name, name, line)`.
  */
-function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
+function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProgramBindings = false, hazards = true } = {}) {
   const scopeToIdx = new Map();
   let nextScope = 0;
   const bindingToCoord = new Map(); // BabelBinding -> "s{i}:d{j}"
@@ -143,6 +143,9 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
   const bindingEntries = []; // { coord, name, scope, line }
   const unsafeScopes = new Set();
   const withTaintedNodes = new Set();
+  // Sloppy-mode block functions (Annex B) are also var-bound in the enclosing function: Babel scopes
+  // them to the block, so a rename would look consistent while breaking uses outside the block.
+  const annexBFunctions = new Set();
 
   traverse(ast, {
     enter(p) {
@@ -161,6 +164,11 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
             line: binding.identifier?.loc?.start?.line || 0,
           });
         }
+      }
+      if (t.isFunctionDeclaration(p.node) && p.node.id && !p.isInStrictMode()
+          && (t.isSwitchCase(p.parent) || (t.isBlockStatement(p.parent) && !t.isFunction(p.parentPath.parent)))) {
+        const binding = p.parentPath.scope.getOwnBinding(p.node.id.name);
+        if (binding) annexBFunctions.add(binding);
       }
       // Direct `eval(...)`: taints its own scope AND ALL enclosing ancestor scopes!
       if (t.isCallExpression(p.node) && t.isIdentifier(p.node.callee, { name: 'eval' })) {
@@ -189,14 +197,27 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
     },
   });
 
-  const protectedBindings = protectedRenameBindings(ast);
-  const unsafeDecls = bindingEntries.filter((b) => unsafeScopes.has(b.scope) || protectedBindings.has(b.scope.getOwnBinding(b.name)))
-    .map((b) => ({ ...b, hazard_kind: unsafeScopes.has(b.scope) ? 'unsafe_eval_or_with_rename' : 'unsafe_reflection_rename' }));
+  // Only the original's hazards are consulted; the candidate side skips the analysis.
+  const protectedBindings = hazards ? protectedRenameBindings(ast) : new Set();
+  // In a classic script, program-level bindings are also properties of the global object.
+  const observable = (b) => observableProgramBindings && b.scope.path.isProgram() && ast.program.sourceType !== 'module';
+  const hazardOf = (b) => {
+    if (unsafeScopes.has(b.scope)) return 'unsafe_eval_or_with_rename';
+    const binding = b.scope.getOwnBinding(b.name);
+    if (protectedBindings.has(binding)) return 'unsafe_reflection_rename';
+    if (annexBFunctions.has(binding)) return 'sloppy_block_function_rename';
+    if (observable(b)) return 'global_object_binding_rename';
+    return null;
+  };
+  const unsafeDecls = bindingEntries.map((b) => ({ ...b, hazard_kind: hazardOf(b) })).filter((b) => b.hazard_kind);
 
   const edges = []; // { role, edge, name, scopeIdx, inUnsafeScope, line }
   const exportedNames = [];
   const importSurface = []; // { source, imported }
   const skeletonTokens = [];
+  const skeletonLocs = [];
+  // Alignment keys for locating divergences: like the skeleton, plus which binding each name uses.
+  const diffKeys = [];
   const stringLiterals = []; // { kind: 'string'|'template', value, context, line }
 
   const getEdge = (scope, name) => {
@@ -246,7 +267,9 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
         } else if (t.isRegExpLiteral(n)) {
           tok += `=/${n.pattern}/${n.flags || ''}`;
         } else if (t.isTemplateElement(n)) {
-          const raw = String(n.value?.raw ?? '');
+          // Untagged templates produce the cooked value; only tags (String.raw) can see the raw text.
+          const tagged = t.isTaggedTemplateExpression(p.parentPath?.parent);
+          const raw = String((tagged ? n.value?.raw : n.value?.cooked ?? n.value?.raw) ?? '');
           const litIdx = stringLiterals.length;
           stringLiterals.push({
             kind: 'template',
@@ -271,6 +294,19 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
           }
         }
         skeletonTokens.push(tok);
+        skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
+      } else if (t.isIdentifier(n) || (t.isJSXIdentifier(n) && p.isReferencedIdentifier())) {
+        // Names may change; where a name sits in the tree may not.
+        // The binding a name refers to is part of the structure (by position, not by name).
+        const ref = p.isReferencedIdentifier() || p.isBindingIdentifier();
+        const edge = ref ? getEdge(p.scope, n.name) : '';
+        skeletonTokens.push(ref ? 'Id' : 'Id:key');
+        diffKeys[skeletonTokens.length - 1] = ref && !edge.startsWith('free:') ? `Id:${edge}` : undefined;
+        skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
+      } else if (t.isJSXIdentifier(n) && !p.isReferencedIdentifier()) {
+        // Tag names, attribute names and member properties in JSX are behaviour, not bindings.
+        skeletonTokens.push(`JSXName=${n.name}`);
+        skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
       }
       // Track imported ESM surface (source module + imported binding names MUST remain invariant!)
       if (t.isImportDeclaration(n)) {
@@ -359,6 +395,9 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false } = {}) {
     exportedNames: exportedNames.sort(),
     importSurface,
     skeletonHash: skeletonTokens.join('|'),
+    skeletonTokens,
+    skeletonLocs,
+    diffKeys: skeletonTokens.map((tok, i) => diffKeys[i] ?? tok),
     stringLiterals,
     coordToName,
     unsafeDecls,
@@ -686,7 +725,107 @@ function checkPropertyConformance(origAst, renAst, origCode, renCode, propRename
 /**
  * Theorem 1 + 2 + 3: Full Formal Static Equivalence Verification for a JS module!
  */
-export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, allowedGlobalBijection = null, allowedCssMap = null, ignoreImportSources = false } = {}) {
+function lineOf(code, line) {
+  if (!line) return '';
+  const text = String(code).split('\n')[line - 1] ?? '';
+  return text.trim().slice(0, 160);
+}
+
+function quote(code, locs, from, to) {
+  const spans = locs.slice(from, to).filter(Boolean);
+  if (!spans.length) return { line: 0, text: '' };
+  const lines = String(code).split('\n');
+  const [sl, sc] = spans[0];
+  let [el, ec] = spans[0].slice(2);
+  for (const sp of spans) if (sp[2] > el || (sp[2] === el && sp[3] > ec)) [el, ec] = [sp[2], sp[3]];
+  let text;
+  if (sl === el) text = (lines[sl - 1] || '').slice(sc, ec);
+  else text = [(lines[sl - 1] || '').slice(sc), ...lines.slice(sl, el - 1), (lines[el - 1] || '').slice(0, ec)].join('\n');
+  text = text.replace(/\s+/g, ' ').trim();
+  return { line: sl, text: text.length > 160 ? text.slice(0, 157) + '...' : text };
+}
+
+/** Edit script between two token arrays (Myers), as `[aStart, aEnd, bStart, bEnd]` hunks. */
+function diffHunks(a, b, maxD = 4000) {
+  let lo = 0;
+  while (lo < a.length && lo < b.length && a[lo] === b[lo]) lo++;
+  let ea = a.length;
+  let eb = b.length;
+  while (ea > lo && eb > lo && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const A = a.slice(lo, ea);
+  const B = b.slice(lo, eb);
+  const n = A.length;
+  const m = B.length;
+  if (!n && !m) return [];
+  const max = n + m;
+  const v = new Map([[1, 0]]);
+  const trace = [];
+  let found = false;
+  for (let d = 0; d <= Math.min(max, maxD) && !found; d++) {
+    trace.push(new Map(v));
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && (v.get(k - 1) ?? -1) < (v.get(k + 1) ?? -1))) ? (v.get(k + 1) ?? 0) : (v.get(k - 1) ?? 0) + 1;
+      let y = x - k;
+      while (x < n && y < m && A[x] === B[y]) { x++; y++; }
+      v.set(k, x);
+      if (x >= n && y >= m) { found = true; break; }
+    }
+  }
+  if (!found) return [[lo, ea, lo, eb]];
+  // Backtrack to the list of matched pairs, then group the gaps into hunks.
+  const matches = [];
+  let x = n;
+  let y = m;
+  for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
+    const vd = trace[d];
+    const k = x - y;
+    const prevK = (k === -d || (k !== d && (vd.get(k - 1) ?? -1) < (vd.get(k + 1) ?? -1))) ? k + 1 : k - 1;
+    const prevX = vd.get(prevK) ?? 0;
+    const prevY = prevX - prevK;
+    while (x > prevX && y > prevY) { matches.push([x - 1, y - 1]); x--; y--; }
+    if (d > 0) { x = prevX; y = prevY; }
+  }
+  while (x > 0 && y > 0) { matches.push([x - 1, y - 1]); x--; y--; }
+  matches.reverse();
+  const hunks = [];
+  let pa = 0;
+  let pb = 0;
+  for (const [i, j] of [...matches, [n, m]]) {
+    if (i > pa || j > pb) hunks.push([lo + pa, lo + i, lo + pb, lo + j]);
+    pa = i + 1;
+    pb = j + 1;
+  }
+  return hunks;
+}
+
+/** Where two structures diverge, quoted from both sources (at most 6 places). */
+function locateDivergences(gOrig, gRen, origCode, renCode) {
+  const hunks = diffHunks(gOrig.diffKeys, gRen.diffKeys);
+  return hunks.slice(0, 6).map(([a0, a1, b0, b1]) => {
+    // A pure insertion or deletion is quoted with its neighbouring token for context.
+    // An insertion point is reported after the preceding token (a leaf, so its line is exact).
+    const point = (locs, i) => {
+      const prev = locs[i - 1];
+      return { line: prev ? prev[2] : (locs[i] || [0])[0], text: '(nothing here)' };
+    };
+    const o = a0 < a1 ? quote(origCode, gOrig.skeletonLocs, a0, a1) : point(gOrig.skeletonLocs, a0);
+    const r = b0 < b1 ? quote(renCode, gRen.skeletonLocs, b0, b1) : point(gRen.skeletonLocs, b0);
+    return {
+      change: a0 === a1 ? 'added' : b0 === b1 ? 'removed' : 'changed',
+      orig_line: o.line, orig: o.text, ren_line: r.line, ren: r.text,
+      orig_context: lineOf(origCode, o.line), ren_context: lineOf(renCode, r.line),
+    };
+  }).concat(hunks.length > 6 ? [{ change: 'more', count: hunks.length - 6 }] : []);
+}
+
+function attachSnippets(unsat, origCode, renCode) {
+  for (const u of unsat) {
+    if (u.line && u.orig_snippet === undefined) u.orig_snippet = lineOf(origCode, u.line);
+    if (u.ren_line && u.ren_snippet === undefined) u.ren_snippet = lineOf(renCode, u.ren_line);
+  }
+}
+
+export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, allowedGlobalBijection = null, allowedCssMap = null, ignoreImportSources = false, observableProgramBindings = false, bindingsOnly = false } = {}) {
   let origAst;
   let renAst;
   try {
@@ -722,8 +861,8 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     }
   }
 
-  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources });
-  const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources });
+  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources, observableProgramBindings });
+  const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources, hazards: false });
   const unsat = [];
   if (sourceTextChanged) unsat.push({ kind: "observed_source_text_changed" });
 
@@ -740,6 +879,7 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
       ren_edges: gRen.edges.length,
       orig_scopes: gOrig.scopeCount,
       ren_scopes: gRen.scopeCount,
+      divergences: locateDivergences(gOrig, gRen, origCode, renCode),
     });
   } else {
     for (let i = 0; i < gOrig.stringLiterals.length; i++) {
@@ -834,6 +974,7 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
           ren_name: re.name,
           expected_edge: oe.edge,
           actual_edge: re.edge,
+          ren_line: re.line,
         });
       }
     }
@@ -844,7 +985,9 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
   const alphaConformance = totalEdges === 0 ? 1.0 : preservedEdges / totalEdges;
 
   // Theorem 3: Property Bijection & Escape Analysis
-  const propRes = checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames);
+  // `bindingsOnly`: the caller only renamed bindings (property keys untouched by construction).
+  const propRes = bindingsOnly ? { unsat_clauses: [], escape_warnings: [], prop_conformance: 1 }
+    : checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames);
   for (const u of propRes.unsat_clauses) {
     if (unsat.length < 50) unsat.push(u);
   }
@@ -856,6 +999,7 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     u.kind === 'import_target_changed'
   ));
   const formallyEquiv = astIsomorphic && unsat.length === 0;
+  attachSnippets(unsat, origCode, renCode);
   const rawScore = (hasStructOrExportErr ? 0.5 : 1.0) * (0.65 * alphaConformance + 0.35 * propRes.prop_conformance);
   const formalScore = formallyEquiv ? rawScore : Math.min(rawScore, 0.95);
 

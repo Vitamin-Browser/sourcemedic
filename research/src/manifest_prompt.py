@@ -1,1 +1,0 @@
-../../service/src/manifest_prompt.py

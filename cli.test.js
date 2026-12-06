@@ -35,56 +35,47 @@ function run(args, { url, stdin } = {}) {
   });
 }
 
-test('heals stdin, prints only code, and writes output files', async () => {
-  const { url, requests } = await serve(() => [200, verified]);
-  const piped = await run(['heal', '-', '--code'], { url, stdin: 'const a=42;' });
-  assert.equal(piped.code, 0);
-  assert.equal(piped.stdout, 'const answer = 42;\n');
-  assert.deepEqual(requests[0], { code: 'const a=42;' });
-  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-cli-'));
-  await writeFile(path.join(dir, 'page.html'), '<p>x</p>');
-  await writeFile(path.join(dir, 'probes.json'), '[{"target":"f","args":[1]}]');
-  const out = path.join(dir, 'out.json');
-  const filed = await run(['heal', path.join(dir, 'page.html'), '-o', out], { url });
-  assert.equal(filed.code, 0);
-  assert.equal(JSON.parse(await readFile(out, 'utf8')).status, 'verified');
-  assert.equal(requests[1].html, '<p>x</p>');
-  const parity = await run(['heal', '-', '--verify-parity', '--probes', path.join(dir, 'probes.json')], { url, stdin: 'f' });
-  assert.equal(parity.code, 0);
-  assert.deepEqual(requests[2].function_probes, [{ target: 'f', args: [1] }]);
-  assert.equal(requests[2].verify_parity, true);
-});
-
-test('uses distinct exit codes for usage, rejection and service errors', async () => {
-  const rejected = await serve(() => [422, { ok: false, error: 'verification_failed' }]);
-  const result = await run(['heal', '-'], { url: rejected.url, stdin: 'x' });
-  assert.equal(result.code, 2);
-  assert.match(result.stderr, /verification_failed \(request r-1\)/);
-  const broken = await serve(() => [500, { ok: false, error: 'boom' }]);
-  assert.equal((await run(['heal', '-'], { url: broken.url, stdin: 'x' })).code, 3);
-  assert.equal((await run(['heal', '-'], { url: 'http://127.0.0.1:9', stdin: 'x' })).code, 3);
-  assert.equal((await run(['heal'], {})).code, 1);
-  assert.equal((await run(['heal', '-', '--bogus'], {})).code, 1);
-  assert.equal((await run(['heal', '/nonexistent/file.js'], {})).code, 1);
-  assert.equal((await run(['heal', '-', '--probes', 'p.json'], { stdin: 'x' })).code, 1);
-  assert.equal((await run(['--help'], {})).code, 0);
-});
+const map = { version: 3, sources: ['../../src/app.js'], sourcesContent: ['const answer = 1;\n'], names: [], mappings: 'AAAA' };
+const mapped = (body) => [200, { ok: true, schema_version: 'sourcemedic.map.v1', filename: body.filename,
+  origin: 'native', source_map: map, report: { coverage: 1 }, attempts: [] }];
 
 test('maps a build directory and writes maps, sources and a report', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-map-'));
   await writeFile(path.join(dir, 'app.js'), 'var a=1;\n//# sourceMappingURL=app.js.map\n');
   await writeFile(path.join(dir, 'app.js.map'), '{"version":3}');
-  const map = { version: 3, sources: ['../../src/app.js'], sourcesContent: ['const answer = 1;\n'], names: [], mappings: 'AAAA' };
-  const { url, requests } = await serve(body => [200, { ok: true, schema_version: 'sourcemedic.map.v1', filename: body.filename,
-    origin: 'native', source_map: map, report: { coverage: 1 }, attempts: [] }]);
+  await writeFile(path.join(dir, 'index.html'), '<button id="go">Go</button>');
+  const { url, requests } = await serve(mapped);
   const out = path.join(dir, 'out');
-  const result = await run(['map', dir, '-o', out, '--no-csp', '-q'], { url });
+  const result = await run(['map', dir, '-o', out, '-q'], { url });
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { native: 1 });
-  assert.deepEqual(requests[0], { code: 'var a=1;\n//# sourceMappingURL=app.js.map\n', filename: 'app.js', sourcemap: '{"version":3}', use_csp: false });
+  assert.deepEqual(requests[0], { code: 'var a=1;\n//# sourceMappingURL=app.js.map\n', filename: 'app.js', sourcemap: '{"version":3}',
+    page: { html: '<button id="go">Go</button>' } });
   assert.equal(JSON.parse(await readFile(path.join(out, 'app.js.map'), 'utf8')).file, 'app.js');
   // Source paths cannot leave the output directory.
   assert.equal(await readFile(path.join(out, 'sources/app.js/src/app.js'), 'utf8'), 'const answer = 1;\n');
   assert.equal(JSON.parse(await readFile(path.join(out, 'sourcemedic-report.json'), 'utf8')).assets[0].origin, 'native');
-  assert.equal((await run(['map', dir], { url })).code, 1);
+});
+
+test('sends parity options and uses distinct exit codes', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-cli-'));
+  const file = path.join(dir, 'lib.js');
+  await writeFile(file, 'function f(a){return a}');
+  await writeFile(path.join(dir, 'probes.json'), '[{"target":"f","args":[1]}]');
+  const { url, requests } = await serve(mapped);
+  const parity = await run(['map', file, '-o', path.join(dir, 'o1'), '--verify-parity', '--probes', path.join(dir, 'probes.json'), '--mode', 'recovered', '-q'], { url });
+  assert.equal(parity.code, 0, parity.stderr);
+  assert.deepEqual(requests[0].function_probes, [{ target: 'f', args: [1] }]);
+  assert.equal(requests[0].verify_parity, true);
+  assert.equal(requests[0].mode, 'recovered');
+
+  const rejected = await serve(() => [422, { ok: false, error: 'recovery_failed' }]);
+  assert.equal((await run(['map', file, '-o', path.join(dir, 'o2'), '-q'], { url: rejected.url })).code, 2);
+  assert.equal((await run(['health'], { url: 'http://127.0.0.1:9' })).code, 3);
+  assert.equal((await run(['map', file], {})).code, 1);
+  assert.equal((await run(['map', file, '-o', dir, '--bogus'], {})).code, 1);
+  assert.equal((await run(['map', '/nonexistent/file.js', '-o', dir], {})).code, 1);
+  assert.equal((await run(['map', file, '-o', dir, '--probes', 'p.json'], {})).code, 1);
+  assert.equal((await run(['map', file, '-o', dir, '--mode', 'bogus'], {})).code, 1);
+  assert.equal((await run(['--help'], {})).code, 0);
 });

@@ -20,6 +20,6 @@
     "webcrack": "2.16.0"
   },
   "scripts": {
-    "test": "node tests/test_source_maps.mjs && node tests/test_reflection_rewriter.mjs && node tests/test_compiled_state_pairs.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_rebundle_confinement.mjs"
+    "test": "node tests/test_source_maps.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_js_canonicalizer.mjs && node tests/test_formal_checker_feedback.mjs && node tests/test_structural_rename.mjs && node tests/test_unit_differential.mjs && node tests/test_dom_event_scope.mjs && node tests/test_bundle_explorer.mjs && node tests/test_dom_cluster_topdown.mjs && node tests/test_global_recovery.mjs && node tests/test_three_layer_pipeline.mjs"
   }
 }

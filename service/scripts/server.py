@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """SourceMedic HTTP service (default `127.0.0.1:47822`).
 
-Routes: `GET /v1/health`, `GET /metrics`, `POST /v1/heal` and `POST /v1/map`. Inference uses
-Tinker, vLLM / SGLang / OpenAI-compatible servers, llama.cpp or Ollama, or the
-deterministic zero-network `--mock-mode` for connectivity checks and CI.
+Routes: `GET /v1/health`, `GET /metrics`, and `POST /v1/map` (whole-bundle structural restoration
+and validated Source Map v3 generation). Inference uses Tinker, vLLM / SGLang / OpenAI-compatible
+servers, llama.cpp or Ollama, or zero-network `--mock-mode` (native + Layer-1 lifted maps).
 """
 
 from __future__ import annotations
@@ -26,14 +26,13 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from heal_service import (  # noqa: E402
+from map_service import (  # noqa: E402
     MODEL_ALIAS,
     BadRequestError,
-    HealService,
+    MapService,
     PayloadTooLargeError,
     check_runtime_isolation,
 )
-from map_service import map_asset  # noqa: E402
 from model_release import resolve_athelas_checkpoint  # noqa: E402
 
 SERVICE_NAME = "sourcemedic"
@@ -117,10 +116,9 @@ class ModelServerRuntime:
         self.responses: dict[tuple[str, int], int] = {}
         self.in_flight = 0
         self.draining = False
-        self.heal_service = HealService(
+        self.map_service = MapService(
             get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens,
-            provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model},
-            csp_overrides=json.loads(args.csp_overrides) if args.csp_overrides else None)
+            provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model})
 
         if not self.mock_mode:
             # Initialize the inference client eagerly so authentication or configuration errors fail at startup.
@@ -144,9 +142,9 @@ class ModelServerRuntime:
             return None
         with self._client_lock:
             if self._client is None:
-                from guided_inference import UnifiedManifestClient
+                from guided_inference import UnifiedModelClient
 
-                self._client = UnifiedManifestClient(
+                self._client = UnifiedModelClient(
                     backend=self.client_backend,
                     model=self.base_model,
                     checkpoint=self.checkpoint,
@@ -217,7 +215,6 @@ class ModelServerRuntime:
             "distinct_checkpoints": 1 if ckpt else 0,
             "loaded_clients": int(loaded),
             "inference_budget": {"effort": self.effort, "max_tokens": self.max_tokens},
-            "csp_overrides": self.heal_service.csp_overrides or None,
             "capabilities": {
                 "runtime_isolation": self.isolation.get("available"),
                 "runtime_isolation_error": None if self.isolation.get("available") else self.isolation.get("error"),
@@ -267,17 +264,14 @@ class ModelServerRuntime:
         return "\n".join(lines) + "\n"
     @property
     def isolation(self) -> dict[str, Any]:
-        return self.heal_service.isolation
+        return self.map_service.isolation
 
     @isolation.setter
     def isolation(self, value: dict[str, Any]) -> None:
-        self.heal_service.isolation = value
-
-    def handle_heal(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self.heal_service.heal(body)
+        self.map_service.isolation = value
 
     def handle_map(self, body: dict[str, Any]) -> dict[str, Any]:
-        return map_asset(self.heal_service, body)
+        return self.map_service.map_asset(body)
 
 
 def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandler]:
@@ -351,9 +345,10 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 self.send_header("Connection", "close")
             self._write_cors_headers()
             self.end_headers()
-            self.wfile.write(raw)
+            # Count before writing: a client that reads /metrics right after this response sees it.
             if count:
                 runtime.record_metric((time.monotonic() - self.t0) * 1000.0, is_error=status >= 400, route=route, status=status)
+            self.wfile.write(raw)
             self._log(status, route)
 
         def _send_json(self, status: int, payload: dict[str, Any], route: str, close_conn: bool = False,
@@ -412,7 +407,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if not authed:
                 self._send_json(401, {"ok": False, "error": auth_err}, "other", close_conn=True)
                 return
-            if path not in ("/v1/heal", "/v1/map"):
+            if path != "/v1/map":
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other", close_conn=True)
                 return
             route = path
@@ -440,7 +435,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 return
             runtime.begin_request()
             try:
-                out = runtime.handle_heal(body) if route == "/v1/heal" else runtime.handle_map(body)
+                out = runtime.handle_map(body)
                 succeeded = out.get("ok") is not False
                 if not runtime.mock_mode:
                     runtime.record_inference(succeeded)
@@ -504,10 +499,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Bearer key required on POST routes (default: $SOURCEMEDIC_API_KEY; open only on loopback when unset)",
     )
     ap.add_argument("--effort", type=float, default=0.0, help="Reasoning effort (default: 0.0)")
-    ap.add_argument("--max-tokens", type=int, default=2048, help="Max generation tokens (default: 2048)")
-    ap.add_argument("--csp-overrides", default=os.environ.get("SOURCEMEDIC_CSP_OVERRIDES", ""),
-                    help="JSON object of CSP settings (use_csp, solver, z3_topk, csp_rounds, refine, auto_escalate) "
-                         "that override every request (default: $SOURCEMEDIC_CSP_OVERRIDES)")
+    ap.add_argument("--max-tokens", type=int, default=4096, help="Max generation tokens per cluster (default: 4096)")
     ap.add_argument("--release-manifest", default="", help="Optional path to config/release_manifest.json for provenance exposure")
     ap.add_argument("--require-isolation", action="store_true",
                     help="Exit at startup unless the Bubblewrap runtime-isolation self-check passes")

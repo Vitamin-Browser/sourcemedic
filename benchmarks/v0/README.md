@@ -100,3 +100,86 @@ negative in **1 of 7 pairs**. A known-good SourceMedic rename increased mean
 chunk cosine from 0.941 to 0.977 across two aligned bindings. These small probes
 show why delta is useful for inspection and why cosine should stay out of the
 headline score. The sample is too small to estimate agreement with human review.
+
+## Identifier comparison
+
+The offline identifier comparison ranks an acceptable name against a plausible
+wrong answer for the same binding. It compares exact subtoken overlap, a small
+reviewed code lexicon, and static term embeddings with and without that lexicon.
+The lexicon expands common aliases and handles explicit role conflicts and
+direction reversals. The embedding variants align unmatched terms one to one,
+so a single term cannot explain several missing terms.
+
+The authored suite has 12 development and 24 holdout triplets. The development
+examples select each embedding method's cosine cutoff from a fixed grid. The
+holdout reports wins, ties, losses and ranking margins. It deliberately contains
+wrong answers that share terms with the reference, so these results describe
+a stress test. Keep them separate from real benchmark naming scores.
+
+| Method | Wins | Ties | Losses |
+| --- | ---: | ---: | ---: |
+| Subtoken F1 | 0 | 9 | 15 |
+| Reviewed lexicon | 11 | 7 | 6 |
+| fastText terms | 0 | 9 | 15 |
+| Lexicon plus fastText | 11 | 7 | 6 |
+| Model2Vec terms | 0 | 9 | 15 |
+| Lexicon plus Model2Vec | 14 | 4 | 6 |
+
+The hybrid broke three lexicon ties in the expected direction. It still lost the
+same six cases, including `currentTab` versus `selectedPanel` or `tabCount`.
+The fastText cutoff selected on development was 0.90 and produced the same
+holdout rankings as lexical matching. These results support testing the hybrid
+with blinded reviewers before adding it to a model scorecard.
+
+```sh
+python3 benchmarks/v0/identifier_terms.py --output /tmp/identifier-lexical.json
+
+# In an environment with model2vec and scipy installed:
+python3 benchmarks/v0/identifier_terms.py --download-potion \
+  --fasttext-vectors /path/to/wiki.simple.vec \
+  --output /tmp/identifier-comparison.json
+```
+
+The optional fastText baseline uses [Simple English Wikipedia vectors](https://fasttext.cc/docs/en/pretrained-vectors.html)
+in text format. Terms missing from the file receive no embedding match. The
+compact Model2Vec baseline uses a pinned [Potion 8M snapshot](https://huggingface.co/minishlab/potion-base-8M/tree/bf8b056651a2c21b8d2565580b8569da283cab23).
+Embedding artifacts stay outside the repository. The report records hashes and
+vector coverage.
+
+To prepare a real-output review, point the sampler at two completed, matched
+runs. It samples different landed names for the same binding from pages that
+passed browser replay in both runs. It limits repeats across build variants,
+balances by family where possible, and randomizes A/B ordering.
+
+```sh
+python3 benchmarks/v0/identifier_review.py /path/to/run-a /path/to/run-b /tmp/identifier-review
+```
+
+Give reviewers `review.json` and keep `private-key.json` separate. The review
+context masks the original name. Reviewers choose A, B, tie, neither, or unclear.
+Use the key to evaluate ranking agreement after collecting judgments. Review
+coverage and the primary benchmark metrics separately, since this sample only
+contains mutually verified, observable name disagreements.
+
+## Evaluation configuration
+
+`evaluate` accepts `--config csp-off|csp-on` (or `SOURCEMEDIC_BENCHMARK_CONFIG`).
+`csp-off` sends `use_csp: false`. `csp-on` sends `use_csp: true` for the
+naming-track CSP experiment, and adds `csp_rounds` only when the adapter sets
+`benchmark.settings.cspRounds`. Both configurations grade the same naming track.
+Neither is a source-project result, and the run records say so. `build` and
+`qualify` take no `--config`.
+
+The default is `csp-off`, which reproduces the earlier request bytes and
+timeouts, so existing comparisons stay comparable. Use a new report directory for
+each configuration, and do not mix configurations in one comparison.
+
+The adapter may export `benchmark = { wave, split }`. Those labels are recorded
+in the manifest and are otherwise null. `build` writes a schema 2 manifest whose
+`run` block records the adapter's benchmark metadata (wave, split, protocol,
+compiler profiles, settings), the adapter name and hash, the runner hash and
+the Node version. `graderHashes.runner` covers `run.mjs`, `naming.mjs` and
+`config.mjs`, so a runner change requires a rebuild and requalification.
+`evaluate` writes `run-manifest.json` beside the results, and `summary.json`
+repeats the effective run (`configuration`, `track`, `experiment`,
+`sourceProjectResult`, `label` and `run`) next to the original `request` block.

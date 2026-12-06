@@ -1,0 +1,225 @@
+{
+ "wave": "athelas-oss-source-v3",
+ "selection_rule": "Wave 3 targets the weak points of the current model: utility, parser, formatter, date/number and state-reducer dense code, at least four TypeScript-heavy projects, a spread of bundlers/minifiers (vite/rolldown, vite with esbuild/rollup, SWC transform, webpack with terser, rollup with terser), linkable helper closures and module-level constants, and a spread of domains (messaging, finance, docs, music, games, media, dashboards, editors, dev tools). Development families are reserved first (five), then training families; no held-out split exists in this wave. Choices are made from repository metadata, package manifests and history evidence only, before any build outcome exists. Every project is checked against the project-history sources named in DIVERSITY.md and the catalogs it points to, the three earlier OSS waves' manifests, reservations and candidates, the source-recovery family split and catalogs, and the 30 listed upstream projects; sealed held-out files are scanned for project identity strings only, never opened as examples. Single-file-component frameworks (.vue/.svelte), Next.js builds that cannot emit browser source maps without editing application config, Angular, archived, forked, no-license and GPL-2.0 projects are skipped. Libraries are admitted only when they ship a sizeable first-party TypeScript/JavaScript source tree with a production bundler build.",
+ "dev": [
+  {
+   "repo": "wealthfolio/wealthfolio",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "Ajaxy/telegram-tt",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "Redocly/redoc",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "LemmyNet/lemmy-ui",
+   "framework_hint": "inferno"
+  },
+  {
+   "repo": "opensheetmusicdisplay/opensheetmusicdisplay",
+   "framework_hint": "vanilla"
+  }
+ ],
+ "train": [
+  {
+   "repo": "morethanwords/tweb",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "monkeytypegame/monkeytype",
+   "framework_hint": "solid"
+  },
+  {
+   "repo": "Sonarr/Sonarr",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "morpheus65535/bazarr",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "marimo-team/marimo",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "bluewave-labs/Checkmate",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "henrygd/beszel",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "moghtech/komodo",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "decaporg/decap-cms",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "tinode/webapp",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "getfider/fider",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "Tonejs/Tone.js",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "moment/luxon",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "josdejong/mathjs",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "tradingview/lightweight-charts",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "bradymholt/cRonstrue",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "playcanvas/editor",
+   "framework_hint": "vanilla"
+  }
+ ],
+ "replacement_pool": [
+  {
+   "repo": "fabricjs/fabric.js",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "nukeop/nuclear",
+   "framework_hint": "react"
+  }
+ ],
+ "excluded": [
+  {
+   "repo": "KaTeX/KaTeX",
+   "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+  },
+  {
+   "repo": "swagger-api/swagger-ui",
+   "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+  },
+  {
+   "repo": "gitify-app/gitify",
+   "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+  },
+  {
+   "repo": "chartjs/Chart.js",
+   "reason": "prior project use: recorded in the Vitamin wave_100 project catalog (audit control)"
+  },
+  {
+   "repo": "openfrontio/OpenFrontIO",
+   "reason": "not attempted: repository tree carries about 1.2 GB of assets, above the acquisition tree bound; history clear"
+  },
+  {
+   "repo": "katspaugh/wavesurfer.js",
+   "reason": "conservative: the project string appears inside a sealed held-out design benchmark file (name comparison only; contents not read); shared-library use is allowed in principle but freshness is not claimed, so it is not reserved"
+  },
+  {
+   "repo": "jkbrzt/rrule",
+   "reason": "license not machine-classified (NOASSERTION)"
+  },
+  {
+   "repo": "handsontable/hyperformula",
+   "reason": "license not machine-classified (NOASSERTION; dual GPL/commercial)"
+  },
+  {
+   "repo": "sct/overseerr",
+   "reason": "repository archived"
+  },
+  {
+   "repo": "blueedgetechno/win11React",
+   "reason": "repository archived"
+  },
+  {
+   "repo": "chvin/react-tetris",
+   "reason": "no license declared"
+  },
+  {
+   "repo": "javallone/regexper-static",
+   "reason": "repository archived"
+  },
+  {
+   "repo": "FlowiseAI/Flowise",
+   "reason": "license not machine-classified (NOASSERTION) and repository archived"
+  },
+  {
+   "repo": "ChatGPTNextWeb/NextChat",
+   "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+  },
+  {
+   "repo": "AykutSarac/jsoncrack.com",
+   "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+  },
+  {
+   "repo": "umami-software/umami",
+   "reason": "Next.js build cannot emit browser source maps without editing application configuration; not attempted"
+  },
+  {
+   "repo": "Radarr/Radarr",
+   "reason": "lineage: Sonarr-derived codebase; only Sonarr/Sonarr is reserved so the two share no family split"
+  },
+  {
+   "repo": "element-hq/element-web",
+   "reason": "not attempted: build exceeds the 30 minute budget"
+  },
+  {
+   "repo": "mozilla/pdf.js",
+   "reason": "not attempted: gulp pipeline with its own bundler outside the bundler-spread targets"
+  },
+  {
+   "repo": "colinhacks/zod",
+   "reason": "not attempted: emits per-file transpilation rather than bundles"
+  }
+ ],
+ "replacements": [
+  {
+   "repo": "Mintplex-Labs/anything-llm",
+   "framework_hint": "react",
+   "split": "train",
+   "replaces": "morethanwords/tweb",
+   "reason": "tweb build needs two git submodules (a custom Solid fork that must itself be built, and opus-recorder) that GitHub archives do not carry; replaced from the audited replacement pool before any build was attempted"
+  },
+  {
+   "repo": "kaplayjs/kaplay",
+   "framework_hint": "vanilla",
+   "split": "train",
+   "replaces": "moghtech/komodo",
+   "reason": "komodo ui imports a workspace client linked with yarn link outside the lockfile; replaced from the audited replacement pool before any build was attempted"
+  },
+  {
+   "repo": "vexflow/vexflow",
+   "framework_hint": "vanilla",
+   "split": "train",
+   "replaces": "tradingview/lightweight-charts",
+   "reason": "lightweight-charts built natively but its rollup maps point at intermediate tspc-compiled JS outside the pinned source inventory (0 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+  },
+  {
+   "repo": "OpenListTeam/OpenList-Frontend",
+   "framework_hint": "solid",
+   "split": "train",
+   "replaces": "decaporg/decap-cms",
+   "reason": "decap-cms built natively but its webpack maps point at babel-compiled package outputs outside the pinned source inventory (2 source-aligned pairs); replaced from the audited replacement pool after that build outcome"
+  },
+  {
+   "repo": "jeffvli/feishin",
+   "framework_hint": "react",
+   "split": "train",
+   "replaces": "playcanvas/editor",
+   "reason": "playcanvas/editor depends on a git+ssh package that cannot be fetched in the network-restricted install (npm EALLOWGIT); replaced from the audited replacement pool after that install failure"
+  }
+ ]
+}

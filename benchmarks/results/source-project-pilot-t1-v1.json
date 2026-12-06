@@ -1,0 +1,911 @@
+{
+  "schema": "sourcemedic.source-project-pilot.v1",
+  "date": "2026-12-05",
+  "track": "source-project, linked-callable protocol oss-linked-callable-v1",
+  "productionChanged": false,
+  "promoted": false,
+  "heldoutOpened": false,
+  "level": "screening; 3 primary and 4 confirmation development apps; paired discordant counts with exact two-sided sign tests; no population estimate",
+  "scope": "Development candidates sampled once per case at temperature 0 (effort 0, 8,192-token cap, one attempt, no repair). Nothing here promotes a model or changes production weights.",
+  "protocol": {
+    "name": "pilot-decision-rules-v1 (implementation plan section 11)",
+    "decision_script": "research/benchmarks/source_project/report_pilot.py",
+    "decision_script_sha256": "04cfd82af2488997dc6adb39c5f0e689bdd014d9377ba7a9d45e31ce2fed3b3a",
+    "pooled_condition_by_set": {
+      "closed": "local",
+      "native": "linked",
+      "stress": "linked",
+      "closed-v2": "local",
+      "native-v2": "linked"
+    },
+    "rules": [
+      "rule 1: candidate-only restored minus base-only restored >= +3 and no application loses more than 2 net restored units",
+      "rule 2: candidate passes >= base passes - 2, candidate linkage failures <= 1, candidate framing failures <= base framing failures, and every candidate-only loss is inspected by code review",
+      "rule 3: candidate output tokens <= 1.5 x base"
+    ],
+    "pass_definition": "framing, schema, syntax, linkage, typecheck, build and sealed behavior all pass",
+    "restored_definition": "pass, not formatting-only, rename coverage >= 0.5 against the compiled input",
+    "system_prompt_sha256": "f93aabadda99280cd292ff8755ee0ccecf3c9112cdba088655947ec436935e5a",
+    "sealed_probe_seed": 4099,
+    "selection_probe_seeds": [
+      11,
+      97
+    ],
+    "max_tokens": 8192,
+    "temperature": 0,
+    "effort": 0,
+    "attempts_per_case": 1,
+    "input_mode": "assisted",
+    "grader_dependencies_sha256": {
+      "research/benchmarks/source_project/grade_linked.mjs": "f9a72eb15b2fe730c8f7ea18b54af554fefb0bc777235ceb1f755280b68cd38f",
+      "research/benchmarks/source_project/unit_grade.mjs": "15fb99391a280a590a2183fad8f4a9d106f2e1378ead22f26986efc3630f32fe",
+      "research/benchmarks/source_project/restoration.mjs": "44d99de4f5afa2b21a6884811f31f20a3ddc2100ddf8271b6e180e7c9296c901",
+      "research/benchmarks/source_project/schema.mjs": "0d1f69c26b11155804eb185ee597f64ce8a128f40b8870e6de86eefe381977b7",
+      "research/context_graph.mjs": "85100a97821012c1008af7eae26b04684fab6c2ab1c95b3c16353a01b6efbd9f",
+      "research/benchmarks/oss_source/contextual_check.mjs": "bc7e5679b15c572f7d9b41e8dd1921363af6d581a672a8a8df74c9cfde295fab",
+      "research/benchmarks/oss_source/effectful_check.mjs": "6be0ffc509a96072a85c53b467852cf3352460ee4e6a1da1eaeca48916ec13a1",
+      "research/benchmarks/oss_source/compiled_check.mjs": "a608854eeeb2eb360fe59fc48a26687941322245d264f16d4848a530845204cd",
+      "research/benchmarks/oss_source/callable.mjs": "4402ca34c4b2d87f10c5db59c937b75ee60c6492fb007fda651c12cc7be2f65a",
+      "service/src/runtime_parity_verifier.mjs": "2c9e6369f83b4f6382354cb434e0a10cdc917ba904b3b976877773f90d116e7a",
+      "service/src/isolated_execution.mjs": "be9caaea55750fb0999300ec38e81d92879d8e2c63b9df437bcdc4fca2826b7a",
+      "service/src/isolated_execution_worker.mjs": "89bf9f30d5e5e795238a69f317c878dd7d87e287e0e867641f6af49e0a8f9191",
+      "research/package-lock.json": "e1fdfa8d38914567c5a43ce8a1192b0f6ef7d647c6027114b0d00aa9c9df47da"
+    },
+    "grader_revision_note": "Batch-1 base and V2 arms on the native and stress sets were graded before a later revision of grade_linked.mjs, unit_grade.mjs and context_graph.mjs; every other arm used the revision listed above. An offline regrade of those 80 stored responses (native and stress, base and V2, local and linked) with the later revision reproduced every pass, failed-stage and restored outcome (0 differences)."
+  },
+  "datasets": {
+    "v6": {
+      "label": "dataset v6 (9 families)",
+      "wave": "athelas-oss-source-v3",
+      "revision": "source-project-v1",
+      "contract": "local+linked function tasks; external_bindings; adapted teachers",
+      "manifest_sha256": "e8b6c0c7eeb605e73ddc28fd9553b57ea29a2ca073ca517468d5aff8508e6923",
+      "builder_sha256": "2eeceb6e741c19abdffc4cc78d4b9df1bb48fb8d0a0f59a3ffb17ab573811535",
+      "train_examples": 944,
+      "train_families": 9,
+      "train_sha256": "6ccef8c875f868d0c1bc87f8ee422228b29d5a7731b774ae6e79f6e5ad2df6e1",
+      "dev_examples": 0,
+      "heldout": "sealed; not assembled or read in this revision",
+      "row_builder_ledger_count": 9,
+      "filters": {
+        "target_below_minimum_size": 34
+      },
+      "behavior_verified_targets": "0%",
+      "loss_mass_local_linked": "56% / 44%",
+      "prompt_audit": "9 of 944 prompts share a 48-character authored shingle where the production chunk is unminified; no authored path in any prompt or target"
+    },
+    "v7": {
+      "label": "dataset v7 (15 families: v6 plus six fresh wave-v2 families)",
+      "wave": "athelas-oss-source-v3",
+      "revision": "source-project-v1",
+      "contract": "local+linked function tasks; external_bindings; adapted teachers",
+      "manifest_sha256": "b9f06a47927924bee7d0810c79b915233409b0d6102dfac471eb46caddcd20d6",
+      "builder_sha256": "1dd0ff831c2aeb7c47b08af67f0b51adbd2a83e4d44791bab151a4f997ab484e",
+      "train_examples": 1639,
+      "train_families": 15,
+      "train_sha256": "37d1dc91699de8e0c429c8c8cbde9dea978108b87afab8f85a44bea0628a91f7",
+      "dev_examples": 0,
+      "heldout": "sealed; not assembled or read in this revision",
+      "row_builder_ledger_count": 15,
+      "filters": {
+        "target_below_minimum_size": 97,
+        "oversize_complete_conversation": 3
+      },
+      "behavior_verified_targets": "0%",
+      "loss_mass_local_linked": "53% / 47%",
+      "prompt_audit": "15 of 1,639 prompts share a 48-character authored shingle; no authored path in any prompt or target"
+    }
+  },
+  "checkpoints": {
+    "athelas-oss-source-v3-t1": {
+      "dataset": "v6",
+      "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+      "lora_rank": 32,
+      "epochs": 1,
+      "batch_size": 16,
+      "learning_rate": 0.0001,
+      "updates": 60,
+      "train_examples": 944,
+      "train_sha256": "6ccef8c875f868d0c1bc87f8ee422228b29d5a7731b774ae6e79f6e5ad2df6e1",
+      "seed": 20261204,
+      "final_checkpoint_only": true
+    },
+    "athelas-oss-source-v3-t1s2": {
+      "dataset": "v6",
+      "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+      "lora_rank": 32,
+      "epochs": 1,
+      "batch_size": 16,
+      "learning_rate": 0.0001,
+      "updates": 60,
+      "train_examples": 944,
+      "train_sha256": "6ccef8c875f868d0c1bc87f8ee422228b29d5a7731b774ae6e79f6e5ad2df6e1",
+      "seed": 20261205,
+      "final_checkpoint_only": true
+    },
+    "athelas-oss-source-v3-t1b": {
+      "dataset": "v7",
+      "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+      "lora_rank": 32,
+      "epochs": 1,
+      "batch_size": 16,
+      "learning_rate": 0.0001,
+      "updates": 103,
+      "train_examples": 1639,
+      "train_sha256": "37d1dc91699de8e0c429c8c8cbde9dea978108b87afab8f85a44bea0628a91f7",
+      "final_checkpoint_only": true,
+      "note": "combined data change (more families and more updates), not a clean ablation"
+    },
+    "athelas-oss-source-v2": {
+      "note": "historical comparator from the earlier source-reconstruction pilot; not retrained here"
+    }
+  },
+  "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+  "pools": {
+    "primary": {
+      "base_cases": 57,
+      "sets": {
+        "closed": {
+          "condition": "local",
+          "cases": 37,
+          "cases_sha256": "15538e3fe2d0acd4cf1900cc55c13ba21841c8cb45190f20f5ee8c9a99b66b3e"
+        },
+        "native": {
+          "condition": "linked",
+          "cases": 9,
+          "cases_sha256": "7c5e0fea175906cd7775a3d69fffb3b8da9440eac1e0bb85e473103f5c3a9c5f"
+        },
+        "stress": {
+          "condition": "linked",
+          "cases": 11,
+          "cases_sha256": "8c21f7a762cc6d23219b424b850cdb8283a682b33350ede70e1a5145bfbc721e"
+        }
+      },
+      "arms": {
+        "base": {
+          "cases": 57,
+          "passed_all_stages": 42,
+          "restored": 37,
+          "first_failed_stage": {
+            "framing": 14,
+            "behavior": 1
+          },
+          "output_tokens": 182165
+        },
+        "athelas-oss-source-v2": {
+          "cases": 57,
+          "passed_all_stages": 32,
+          "restored": 30,
+          "first_failed_stage": {
+            "linkage": 14,
+            "typecheck": 6,
+            "behavior": 5
+          },
+          "output_tokens": 15036
+        },
+        "athelas-oss-source-v3-t1": {
+          "cases": 57,
+          "passed_all_stages": 51,
+          "restored": 46,
+          "first_failed_stage": {
+            "behavior": 6
+          },
+          "output_tokens": 15146
+        },
+        "athelas-oss-source-v3-t1s2": {
+          "cases": 57,
+          "passed_all_stages": 51,
+          "restored": 47,
+          "first_failed_stage": {
+            "framing": 1,
+            "behavior": 5
+          },
+          "output_tokens": 23350
+        },
+        "athelas-oss-source-v3-t1b": {
+          "cases": 57,
+          "passed_all_stages": 51,
+          "restored": 47,
+          "first_failed_stage": {
+            "behavior": 6
+          },
+          "output_tokens": 15283
+        }
+      },
+      "paired_against_base": {
+        "athelas-oss-source-v3-t1": {
+          "restored": {
+            "cases": 57,
+            "candidate_only": 14,
+            "base_only": 5,
+            "both": 32,
+            "sign_test_p": 0.0636
+          },
+          "passed": {
+            "cases": 57,
+            "candidate_only": 11,
+            "base_only": 2,
+            "both": 40,
+            "sign_test_p": 0.0225
+          },
+          "per_family_net_restored": {
+            "chartdb/chartdb": 2,
+            "lissy93/dashy": 0,
+            "nolanlawson/pinafore": 7
+          },
+          "candidate_failures": {
+            "behavior": 6
+          },
+          "base_failures": {
+            "framing": 14,
+            "behavior": 1
+          },
+          "output_tokens": {
+            "candidate": 15146,
+            "base": 182165,
+            "ratio": 0.083
+          },
+          "decision": {
+            "rule1_restored": true,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": true
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed",
+              "failed_at": "behavior",
+              "count": 2
+            }
+          ]
+        },
+        "athelas-oss-source-v3-t1s2": {
+          "restored": {
+            "cases": 57,
+            "candidate_only": 13,
+            "base_only": 3,
+            "both": 34,
+            "sign_test_p": 0.0213
+          },
+          "passed": {
+            "cases": 57,
+            "candidate_only": 10,
+            "base_only": 1,
+            "both": 41,
+            "sign_test_p": 0.0117
+          },
+          "per_family_net_restored": {
+            "chartdb/chartdb": 4,
+            "lissy93/dashy": 0,
+            "nolanlawson/pinafore": 6
+          },
+          "candidate_failures": {
+            "framing": 1,
+            "behavior": 5
+          },
+          "base_failures": {
+            "framing": 14,
+            "behavior": 1
+          },
+          "output_tokens": {
+            "candidate": 23350,
+            "base": 182165,
+            "ratio": 0.128
+          },
+          "decision": {
+            "rule1_restored": true,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": true
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed",
+              "failed_at": "behavior",
+              "count": 1
+            }
+          ]
+        },
+        "athelas-oss-source-v3-t1b": {
+          "restored": {
+            "cases": 57,
+            "candidate_only": 14,
+            "base_only": 4,
+            "both": 33,
+            "sign_test_p": 0.0309
+          },
+          "passed": {
+            "cases": 57,
+            "candidate_only": 12,
+            "base_only": 3,
+            "both": 39,
+            "sign_test_p": 0.0352
+          },
+          "per_family_net_restored": {
+            "chartdb/chartdb": 2,
+            "lissy93/dashy": 1,
+            "nolanlawson/pinafore": 7
+          },
+          "candidate_failures": {
+            "behavior": 6
+          },
+          "base_failures": {
+            "framing": 14,
+            "behavior": 1
+          },
+          "output_tokens": {
+            "candidate": 15283,
+            "base": 182165,
+            "ratio": 0.084
+          },
+          "decision": {
+            "rule1_restored": true,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": true
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed",
+              "failed_at": "behavior",
+              "count": 3
+            }
+          ]
+        },
+        "athelas-oss-source-v2": {
+          "restored": {
+            "cases": 57,
+            "candidate_only": 7,
+            "base_only": 14,
+            "both": 23,
+            "sign_test_p": 0.1892
+          },
+          "passed": {
+            "cases": 57,
+            "candidate_only": 6,
+            "base_only": 16,
+            "both": 26,
+            "sign_test_p": 0.0525
+          },
+          "per_family_net_restored": {
+            "chartdb/chartdb": -8,
+            "lissy93/dashy": -3,
+            "nolanlawson/pinafore": 4
+          },
+          "candidate_failures": {
+            "linkage": 14,
+            "typecheck": 6,
+            "behavior": 5
+          },
+          "base_failures": {
+            "framing": 14,
+            "behavior": 1
+          },
+          "output_tokens": {
+            "candidate": 15036,
+            "base": 182165,
+            "ratio": 0.083
+          },
+          "decision": {
+            "rule1_restored": false,
+            "rule2_safety": false,
+            "rule3_cost": true,
+            "advance": false
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed",
+              "failed_at": "behavior",
+              "count": 3
+            },
+            {
+              "set": "closed",
+              "failed_at": "typecheck",
+              "count": 5
+            },
+            {
+              "set": "native",
+              "failed_at": "linkage",
+              "count": 7
+            },
+            {
+              "set": "stress",
+              "failed_at": "linkage",
+              "count": 1
+            }
+          ]
+        }
+      },
+      "base_framing_failures_by_set": {
+        "closed": 2,
+        "native": 2,
+        "stress": 10
+      },
+      "base_parseable_subset": {
+        "cases": 43,
+        "definition": "cases where the base arm did not fail at framing",
+        "comparisons": {
+          "athelas-oss-source-v3-t1": {
+            "passed": {
+              "candidate_only": 1,
+              "base_only": 2,
+              "sign_test_p": 1.0
+            },
+            "restored": {
+              "candidate_only": 4,
+              "base_only": 5,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v3-t1s2": {
+            "passed": {
+              "candidate_only": 1,
+              "base_only": 1,
+              "sign_test_p": 1.0
+            },
+            "restored": {
+              "candidate_only": 4,
+              "base_only": 3,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v3-t1b": {
+            "passed": {
+              "candidate_only": 1,
+              "base_only": 3,
+              "sign_test_p": 0.625
+            },
+            "restored": {
+              "candidate_only": 4,
+              "base_only": 4,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v2": {
+            "passed": {
+              "candidate_only": 1,
+              "base_only": 16,
+              "sign_test_p": 0.0003
+            },
+            "restored": {
+              "candidate_only": 2,
+              "base_only": 14,
+              "sign_test_p": 0.0042
+            }
+          }
+        }
+      }
+    },
+    "confirm": {
+      "base_cases": 35,
+      "sets": {
+        "closed-v2": {
+          "condition": "local",
+          "cases": 30,
+          "cases_sha256": "4dfc8c99bba8148ca283308db79a427d8c5909d462d3ef844df031ffdda8dfd0"
+        },
+        "native-v2": {
+          "condition": "linked",
+          "cases": 5,
+          "cases_sha256": "6711b03fb93c1497c00c6d7a687f55df4924e692e29ea61beae0eab1536f2f66"
+        }
+      },
+      "arms": {
+        "base": {
+          "cases": 35,
+          "passed_all_stages": 31,
+          "restored": 26,
+          "first_failed_stage": {
+            "framing": 4
+          },
+          "output_tokens": 69475
+        },
+        "athelas-oss-source-v2": {
+          "cases": 35,
+          "passed_all_stages": 31,
+          "restored": 28,
+          "first_failed_stage": {
+            "linkage": 2,
+            "typecheck": 1,
+            "behavior": 1
+          },
+          "output_tokens": 6342
+        },
+        "athelas-oss-source-v3-t1": {
+          "cases": 35,
+          "passed_all_stages": 35,
+          "restored": 31,
+          "first_failed_stage": {},
+          "output_tokens": 6187
+        },
+        "athelas-oss-source-v3-t1s2": {
+          "cases": 35,
+          "passed_all_stages": 34,
+          "restored": 31,
+          "first_failed_stage": {
+            "behavior": 1
+          },
+          "output_tokens": 6234
+        },
+        "athelas-oss-source-v3-t1b": {
+          "cases": 35,
+          "passed_all_stages": 31,
+          "restored": 28,
+          "first_failed_stage": {
+            "behavior": 4
+          },
+          "output_tokens": 6080
+        }
+      },
+      "paired_against_base": {
+        "athelas-oss-source-v3-t1": {
+          "restored": {
+            "cases": 35,
+            "candidate_only": 5,
+            "base_only": 0,
+            "both": 26,
+            "sign_test_p": 0.0625
+          },
+          "passed": {
+            "cases": 35,
+            "candidate_only": 4,
+            "base_only": 0,
+            "both": 31,
+            "sign_test_p": 0.125
+          },
+          "per_family_net_restored": {
+            "gramps-project/gramps-web": 4,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 1,
+            "photoview/photoview": 0
+          },
+          "candidate_failures": {},
+          "base_failures": {
+            "framing": 4
+          },
+          "output_tokens": {
+            "candidate": 6187,
+            "base": 69475,
+            "ratio": 0.089
+          },
+          "decision": {
+            "rule1_restored": true,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": true
+          },
+          "candidate_only_losses_by_set_and_stage": []
+        },
+        "athelas-oss-source-v3-t1s2": {
+          "restored": {
+            "cases": 35,
+            "candidate_only": 5,
+            "base_only": 0,
+            "both": 26,
+            "sign_test_p": 0.0625
+          },
+          "passed": {
+            "cases": 35,
+            "candidate_only": 4,
+            "base_only": 1,
+            "both": 30,
+            "sign_test_p": 0.375
+          },
+          "per_family_net_restored": {
+            "gramps-project/gramps-web": 4,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 1,
+            "photoview/photoview": 0
+          },
+          "candidate_failures": {
+            "behavior": 1
+          },
+          "base_failures": {
+            "framing": 4
+          },
+          "output_tokens": {
+            "candidate": 6234,
+            "base": 69475,
+            "ratio": 0.09
+          },
+          "decision": {
+            "rule1_restored": true,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": true
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed-v2",
+              "failed_at": "behavior",
+              "count": 1
+            }
+          ]
+        },
+        "athelas-oss-source-v3-t1b": {
+          "restored": {
+            "cases": 35,
+            "candidate_only": 4,
+            "base_only": 2,
+            "both": 24,
+            "sign_test_p": 0.6875
+          },
+          "passed": {
+            "cases": 35,
+            "candidate_only": 3,
+            "base_only": 3,
+            "both": 28,
+            "sign_test_p": 1.0
+          },
+          "per_family_net_restored": {
+            "gramps-project/gramps-web": 1,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 1,
+            "photoview/photoview": 0
+          },
+          "candidate_failures": {
+            "behavior": 4
+          },
+          "base_failures": {
+            "framing": 4
+          },
+          "output_tokens": {
+            "candidate": 6080,
+            "base": 69475,
+            "ratio": 0.088
+          },
+          "decision": {
+            "rule1_restored": false,
+            "rule2_safety": true,
+            "rule3_cost": true,
+            "advance": false
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed-v2",
+              "failed_at": "behavior",
+              "count": 3
+            }
+          ]
+        },
+        "athelas-oss-source-v2": {
+          "restored": {
+            "cases": 35,
+            "candidate_only": 5,
+            "base_only": 3,
+            "both": 23,
+            "sign_test_p": 0.7266
+          },
+          "passed": {
+            "cases": 35,
+            "candidate_only": 3,
+            "base_only": 3,
+            "both": 28,
+            "sign_test_p": 1.0
+          },
+          "per_family_net_restored": {
+            "gramps-project/gramps-web": 2,
+            "louislam/uptime-kuma": -1,
+            "nerimity/nerimity-web": 1,
+            "photoview/photoview": 0
+          },
+          "candidate_failures": {
+            "linkage": 2,
+            "typecheck": 1,
+            "behavior": 1
+          },
+          "base_failures": {
+            "framing": 4
+          },
+          "output_tokens": {
+            "candidate": 6342,
+            "base": 69475,
+            "ratio": 0.091
+          },
+          "decision": {
+            "rule1_restored": false,
+            "rule2_safety": false,
+            "rule3_cost": true,
+            "advance": false
+          },
+          "candidate_only_losses_by_set_and_stage": [
+            {
+              "set": "closed-v2",
+              "failed_at": "typecheck",
+              "count": 1
+            },
+            {
+              "set": "native-v2",
+              "failed_at": "behavior",
+              "count": 1
+            },
+            {
+              "set": "native-v2",
+              "failed_at": "linkage",
+              "count": 1
+            }
+          ]
+        }
+      },
+      "base_framing_failures_by_set": {
+        "closed-v2": 2,
+        "native-v2": 2
+      },
+      "base_parseable_subset": {
+        "cases": 31,
+        "definition": "cases where the base arm did not fail at framing",
+        "comparisons": {
+          "athelas-oss-source-v3-t1": {
+            "passed": {
+              "candidate_only": 0,
+              "base_only": 0,
+              "sign_test_p": 1.0
+            },
+            "restored": {
+              "candidate_only": 1,
+              "base_only": 0,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v3-t1s2": {
+            "passed": {
+              "candidate_only": 0,
+              "base_only": 1,
+              "sign_test_p": 1.0
+            },
+            "restored": {
+              "candidate_only": 1,
+              "base_only": 0,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v3-t1b": {
+            "passed": {
+              "candidate_only": 0,
+              "base_only": 3,
+              "sign_test_p": 0.25
+            },
+            "restored": {
+              "candidate_only": 1,
+              "base_only": 2,
+              "sign_test_p": 1.0
+            }
+          },
+          "athelas-oss-source-v2": {
+            "passed": {
+              "candidate_only": 0,
+              "base_only": 3,
+              "sign_test_p": 0.25
+            },
+            "restored": {
+              "candidate_only": 2,
+              "base_only": 3,
+              "sign_test_p": 1.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "verifiedRepair": {
+    "checkpoint": "athelas-oss-source-v3-t1",
+    "mode": "single-turn feedback, at most 3 attempts, first attempt is the stored one-shot response",
+    "feedback_pools": [
+      11,
+      97
+    ],
+    "sealed_pool_used_for_feedback": false,
+    "sealed_pool": 4099,
+    "pools": {
+      "closed": {
+        "cases": 37,
+        "one_shot_passed": 35,
+        "repaired_passed": 36,
+        "checker_accepted": 36,
+        "ineligible_reference": 0,
+        "extra_requests": 3,
+        "output_tokens_including_first_attempt": 9637
+      },
+      "native": {
+        "cases": 9,
+        "one_shot_passed": 9,
+        "repaired_passed": 9,
+        "checker_accepted": 9,
+        "ineligible_reference": 0,
+        "extra_requests": 0,
+        "output_tokens_including_first_attempt": 3442
+      },
+      "stress": {
+        "cases": 11,
+        "one_shot_passed": 7,
+        "repaired_passed": 7,
+        "checker_accepted": 7,
+        "ineligible_reference": 0,
+        "extra_requests": 8,
+        "output_tokens_including_first_attempt": 4702
+      },
+      "closed-v2": {
+        "cases": 30,
+        "one_shot_passed": 30,
+        "repaired_passed": 30,
+        "checker_accepted": 30,
+        "ineligible_reference": 0,
+        "extra_requests": 0,
+        "output_tokens_including_first_attempt": 5056
+      },
+      "native-v2": {
+        "cases": 5,
+        "one_shot_passed": 5,
+        "repaired_passed": 5,
+        "checker_accepted": 5,
+        "ineligible_reference": 0,
+        "extra_requests": 0,
+        "output_tokens_including_first_attempt": 1131
+      }
+    },
+    "total": {
+      "cases": 92,
+      "one_shot_passed": 86,
+      "repaired_passed": 87,
+      "checker_accepted": 87,
+      "ineligible_reference": 0,
+      "extra_requests": 11,
+      "output_tokens_including_first_attempt": 23968
+    },
+    "specification": {
+      "max_attempts": 3,
+      "max_tokens_per_attempt": 8192,
+      "temperature": 0,
+      "repair_mode": "single_turn",
+      "system_prompt_sha256": "f93aabadda99280cd292ff8755ee0ccecf3c9112cdba088655947ec436935e5a",
+      "feedback_sha256": "f53ec132a3c6649e9b6ee662186d9a1f57d1074fadd4f112e1225de58c581bd4",
+      "grader_sha256": "f9a72eb15b2fe730c8f7ea18b54af554fefb0bc777235ceb1f755280b68cd38f",
+      "controller_sha256": "14ccb5caf522bf24320c8c912e4d79fd24847c55e420c507d640c6bf4ba4ee88",
+      "runner_sha256": "4758de24394b4b1594352c957b062f6de02fada307565f19c1e909744b2ef6f4"
+    },
+    "finding": "Repair recovered one case (one extra attempt); five behavior failures were not repaired (three attempts each). The checker accepted 87 answers and all 87 passed the sealed grade; it refused the other 5."
+  },
+  "baseFramingSensitivity": {
+    "arm": "base, linked condition",
+    "selection": "the 18 cases (14 primary, 4 confirmation) on which the base failed framing at 8,192 tokens, chosen from base outcomes only",
+    "token_cap": 24576,
+    "cases": 18,
+    "passed_all_stages": 3,
+    "first_failed_stage": {
+      "framing": 15
+    },
+    "output_tokens": 405309,
+    "passed_by_project": {
+      "chartdb/chartdb": 3,
+      "gramps-project/gramps-web": 0,
+      "lissy93/dashy": 0,
+      "nolanlawson/pinafore": 0
+    },
+    "cases_by_project": {
+      "chartdb/chartdb": 3,
+      "gramps-project/gramps-web": 4,
+      "lissy93/dashy": 1,
+      "nolanlawson/pinafore": 10
+    },
+    "t1_passed_same_cases_at_8192_cap": 14,
+    "cases_sha256_note": "cases drawn from the frozen primary and confirmation sets listed above"
+  },
+  "summary": {
+    "primary_t1": "restored +14 / -5 (p 0.064), passed +11 / -2 (p 0.023); rules 1-3 hold; seed 2 restored +13 / -3 (p 0.021), passed +10 / -1",
+    "confirmation_t1": "restored +5 / -0 (p 0.063), passed +4 / -0; rules 1-3 hold; seed 2 restored +5 / -0, passed +4 / -1",
+    "t1b": "primary rules 1-3 hold; confirmation rule 1 fails (restored +4 / -2, net +2 < +3), four behavior failures on one application; does not advance",
+    "v2": "fails rules 1 and 2 on both pools; 14 of 57 primary cases fail at linkage (invented names for outside bindings); the failure class is absent in every T1 arm on the pools above",
+    "t1_linkage_failures": "0 of 92 cases"
+  },
+  "caveats": [
+    "Screening evidence: 3 primary and 4 confirmation development applications; 57 and 35 cases. Sign-test p-values are exact and two-sided and are not corrected for the several arms and pools examined. Rule 1 is a threshold, not a significance claim.",
+    "Most of the primary-pool gain comes from the base arm failing at framing (runaway output that never closes the JSON object): 14 of 57 primary cases (10 in the stress set) and 4 of 35 confirmation cases. On the 43 primary cases where the base answered, T1-only versus base-only is +1 / -2 on passes and +4 / -5 on restored units; on the 31 confirmation cases it is +0 / -0 and +1 / -0. T1 matches the base on format reliability at about 8-9% of its output tokens but does not yet beat it on source quality when both answer.",
+    "The base framing failures are not a token-cap artifact: with a 24,576-token cap the base still failed framing on 15 of 18 re-run cases and passed 3, while T1 at 8,192 tokens passed 14 of the same 18.",
+    "Behavior verification of the training targets is 0%; every T1 behavior failure is a model-semantics error the data could not have penalized.",
+    "Two primary closed-set losses (a base pass that T1 fails) were inspected and are real semantic regressions, not grader artifacts. The four stress behavior failures are control-flow-obfuscated units where the model produced plausible but different logic.",
+    "Bounded repair compares a one-shot arm with a three-attempt system, so the extra inference cost is explicit and the comparison is not a pure weight comparison. Probe feedback from compiled evidence did not repair obfuscated control flow.",
+    "T1 versus T1b is a handful of discordant units on 35 confirmation cases and is not a reliable ranking. T1b is a combined data change (15 families and 103 updates versus 9 families and 60 updates).",
+    "Naming quality and readability are unreviewed; rename coverage is a mechanical measure of change. Whole-project recovery, held-out evaluation and production behavior are untested.",
+    "Closed-callable and linked cases come from development applications only; the held-out split stayed sealed. Case identifiers, authored names, source and model responses are private and are not published."
+  ]
+}

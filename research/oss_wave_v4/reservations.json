@@ -1,0 +1,17 @@
+{
+  "wave": "athelas-oss-source-v4",
+  "dev": [
+    {"repo": "immerjs/immer", "framework_hint": "vanilla"}
+  ],
+  "train": [
+    {"repo": "pmndrs/zustand", "framework_hint": "react"},
+    {"repo": "react-hook-form/react-hook-form", "framework_hint": "react"}
+  ],
+  "excluded": [
+    {"repo": "markedjs/marked", "reason": "historical_match"},
+    {"repo": "iamkun/dayjs", "reason": "historical_match"},
+    {"repo": "colinhacks/zod", "reason": "historical_match"},
+    {"repo": "fabricjs/fabric.js", "reason": "historical_match"},
+    {"repo": "date-fns/date-fns", "reason": "github_api_spdx_missing"}
+  ]
+}

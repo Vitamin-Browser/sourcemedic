@@ -1,0 +1,154 @@
+{
+  "wave": "athelas-oss-source-v4",
+  "origin": "Generated from fresh canonical OSS app families, not synthetic templates",
+  "apps": [
+    {
+      "repo": "immerjs/immer",
+      "project_id": 115720575,
+      "family": "immerjs/immer",
+      "upstream_url": "https://github.com/immerjs/immer",
+      "revision": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9",
+      "revision_commit_date": "2026-11-29T21:23:43Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "vanilla",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "dev",
+      "wave": "athelas-oss-source-v4",
+      "aliases_checked": [
+        "immerjs/immer"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "pmndrs/zustand",
+      "project_id": 180328715,
+      "family": "pmndrs/zustand",
+      "upstream_url": "https://github.com/pmndrs/zustand",
+      "revision": "e76346b36c1e29e4de747996748fda3b22cda6d9",
+      "revision_commit_date": "2026-12-02T23:29:30Z",
+      "default_branch": "main",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v4",
+      "aliases_checked": [
+        "pmndrs/zustand"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    },
+    {
+      "repo": "react-hook-form/react-hook-form",
+      "project_id": 174038031,
+      "family": "react-hook-form/react-hook-form",
+      "upstream_url": "https://github.com/react-hook-form/react-hook-form",
+      "revision": "b27cca16383a73aa0e435a61924d038301cdf807",
+      "revision_commit_date": "2026-12-06T10:36:58Z",
+      "default_branch": "master",
+      "license": "MIT",
+      "framework_hint": "react",
+      "archived": false,
+      "origin": "Vitamin-generated OSS source reconstruction",
+      "split": "train",
+      "wave": "athelas-oss-source-v4",
+      "aliases_checked": [
+        "react-hook-form/react-hook-form"
+      ],
+      "canonical_fork": false,
+      "history_clear": true,
+      "lineage_checks": {
+        "history_match_free": true,
+        "not_fork": true,
+        "not_renamed": true,
+        "not_archived": true,
+        "license_permitted": true,
+        "project_id_unseen": true,
+        "canonical_name_unseen": true,
+        "alias_names_unseen": true
+      },
+      "owner_has_other_recorded_projects": false,
+      "stage": "reserved_pending_native_build",
+      "source_maps_are_evaluator_only": true,
+      "app_variants_share_split": true
+    }
+  ],
+  "rejected_candidates": [
+    {
+      "repo": "markedjs/marked",
+      "reason": "historical_match"
+    },
+    {
+      "repo": "iamkun/dayjs",
+      "reason": "historical_match"
+    },
+    {
+      "repo": "colinhacks/zod",
+      "reason": "historical_match"
+    },
+    {
+      "repo": "fabricjs/fabric.js",
+      "reason": "historical_match"
+    },
+    {
+      "repo": "date-fns/date-fns",
+      "reason": "github_api_spdx_missing"
+    }
+  ],
+  "replacement_pool": [],
+  "considered_not_reserved": [],
+  "history_audit_sha256": "54a2bed1c826358b34b1c4c85f7fc0f0419526f08ada3e2e5212b5d8c038bb79",
+  "candidates_sha256": "0985864f08167b59f674f80dae5627aa3388f8c76be47dfc9e9cd691c2be9495",
+  "reservations_sha256": "be97b2f83494fc29526f82789f26d7b64ceafd35e9ef08481e31873d0ad9137c",
+  "history_sources": 203,
+  "heldout_split": "none in this wave",
+  "prior_waves_checked": [
+    "athelas-oss-source-v1",
+    "athelas-oss-source-v2"
+  ],
+  "training_task": "compiled code to authored functions and modules; names are auxiliary targets",
+  "policy": {
+    "no_maps_or_authored_source_in_model_inputs": true,
+    "whole_app_split": true,
+    "no_heldout_split_in_this_wave": true,
+    "no_positive_fragment_runtime_rewards": true,
+    "compiler_variants_not_independent_families": true,
+    "source_pair_validity": "successful complete native production build and exact pinned source-map alignment",
+    "runtime_coverage_reported_separately": true,
+    "no_single_app_dominates_training": true,
+    "dev_reserved_before_train": true,
+    "sealed_heldout_contents_not_opened": true
+  }
+}

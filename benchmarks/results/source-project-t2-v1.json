@@ -1,0 +1,1599 @@
+{
+  "schema": "sourcemedic.source-project-t2.v1",
+  "date": "2026-12-05",
+  "track": "source-project, complete-unit restoration, round T2 on top of T1",
+  "productionChanged": false,
+  "promoted": false,
+  "heldoutOpened": false,
+  "level": "screening: 216 valid paired cases from 12 development apps (37 compiler-stress cases); paired discordant counts with exact two-sided sign tests; two training seeds for ctl and rep only",
+  "scope": "Development candidates continued from the T1 training state, one epoch of 960 examples, batch 16, lr 5e-5. One sample per case at temperature 0, 8,192-token cap. Bounded repair: three attempts, verifier on selection pools 11 and 97, sealed pool 4099 for grading.",
+  "decision_script": "research/benchmarks/source_project/report_t2.py",
+  "decision_script_sha256": "9b5e57e0dce405371080a96462381b1d852e1d5cae1cde8ff3a41d76cde30630",
+  "harness": {
+    "row_oracle": "behavior oracle rebuilt from a training row alone: recording stubs for free outside names, probe pack v2, mutation-sensitivity qualification",
+    "teacher_verification": {
+      "rows": 9642,
+      "qualifiable": 3105,
+      "accepted": 3050,
+      "rejected_at_behavior": 55,
+      "not_qualifiable_by_reason": {
+        "reference_needs_imports": 822,
+        "jsx_runtime_unmodeled": 289,
+        "reference_not_exercised": 2855,
+        "async_or_generator": 705,
+        "probes_not_mutation_sensitive": 1099,
+        "reference_execution_excluded": 487,
+        "stubbed_obfuscator_decoder": 268,
+        "named_primary_carrier_required": 2,
+        "arity_above_6": 10
+      }
+    },
+    "gold_control": {
+      "cases": 146,
+      "invalid_because_authored_source_fails_grader": 22,
+      "by_reason": {
+        "jsx_react_runtime": 18,
+        "linkage:unparseable_after_transpile": 1,
+        "behavior:value_or_side_effect_mismatch": 3
+      },
+      "note": "the control was added after T1 outputs on the fresh pools were seen; it is model-independent and applies to every arm"
+    }
+  },
+  "fresh_pools": {
+    "oss-stub-dev-v1": {
+      "cases": 76,
+      "by_contract": {
+        "local": 37,
+        "linked": 39
+      },
+      "by_profile": {
+        "native-production": 42,
+        "terser-dense": 21,
+        "obfuscated-control-flow": 13
+      },
+      "apps": 7,
+      "casesSha256": "c801851e5409410de2b63f0300231db783d65ef6a65c729a87cf9ec6399b702a"
+    },
+    "oss-stub-dev-v3": {
+      "cases": 70,
+      "by_contract": {
+        "local": 40,
+        "linked": 30
+      },
+      "by_profile": {
+        "native-production": 70
+      },
+      "apps": 5,
+      "casesSha256": "9d7a3048b0e32f9af0cd95402fc431c61cf084ce2abeb2202faa548a8b4dc1a8"
+    }
+  },
+  "mining": {
+    "source": "T1 sampled on behavior-qualifiable training rows (rows T1 was trained on)",
+    "rows": 588,
+    "greedy": {
+      "accepted": 521,
+      "rejected": 63
+    },
+    "samples_k4_t0.8": {
+      "rejected": 555,
+      "accepted": 1790
+    }
+  },
+  "datasets": {
+    "ctl": {
+      "examples": 960,
+      "shares": {
+        "native": 1.0
+      },
+      "by_contract": {
+        "linked": 524,
+        "local": 436
+      },
+      "by_profile": {
+        "native-production": 960
+      },
+      "behavior_verified_share": 0.732,
+      "pool_taken": {
+        "native_taken": 960
+      },
+      "train_sha256": "4539d02c3ba4ffe9590eebddc6c89baa596aab13895ed14e52bf0f82e1bea4e4",
+      "manifest_sha256": "1e3eacf01d208969474ecd3fb431079c9a7c11ae54745eadccebe5eac95e6a17"
+    },
+    "rep": {
+      "examples": 960,
+      "shares": {
+        "native": 0.7,
+        "repair": 0.3
+      },
+      "by_contract": {
+        "linked": 483,
+        "local": 477
+      },
+      "by_profile": {
+        "native-production": 925,
+        "terser-dense": 34,
+        "obfuscated-control-flow": 1
+      },
+      "behavior_verified_share": 0.874,
+      "pool_taken": {
+        "native_taken": 672,
+        "repair_taken": 288
+      },
+      "train_sha256": "e3206955ec7517774137bec61106eb5f75bbacf168dacce381d12d3584ee126a",
+      "manifest_sha256": "71cf973f660bdc546072ef9ae3848f66abce7919c7d6666ca749ffce605809b7"
+    },
+    "hard": {
+      "examples": 960,
+      "shares": {
+        "native": 0.7,
+        "stress": 0.3
+      },
+      "by_contract": {
+        "local": 436,
+        "linked": 524
+      },
+      "by_profile": {
+        "native-production": 672,
+        "obfuscated-control-flow": 144,
+        "terser-dense": 144
+      },
+      "behavior_verified_share": 0.775,
+      "pool_taken": {
+        "native_taken": 672,
+        "stress_taken": 288
+      },
+      "train_sha256": "9c436a694f0c33e636128f41751a1396f936185744daf1ac8de942e6887b7afe",
+      "manifest_sha256": "cdf13858f3a3036e137d1e4f877d4fbeedd274bca2051a9d106de4896ede91f9"
+    },
+    "comb": {
+      "examples": 960,
+      "shares": {
+        "native": 0.4,
+        "stress": 0.2,
+        "repair": 0.25,
+        "replay": 0.15
+      },
+      "by_contract": {
+        "linked": 540,
+        "local": 420
+      },
+      "by_profile": {
+        "native-production": 702,
+        "obfuscated-control-flow": 111,
+        "terser-dense": 147
+      },
+      "behavior_verified_share": 0.895,
+      "pool_taken": {
+        "native_taken": 384,
+        "stress_taken": 220,
+        "repair_taken": 268,
+        "replay_taken": 88
+      },
+      "train_sha256": "6b871baff7f1bc5367bc8cb0d260197a8fb75a5f9e4db501585899e6f43f1ee1",
+      "manifest_sha256": "48d500973c374cb494c992e456dd328a8714ab48964107503ebc610a8d14cd60"
+    }
+  },
+  "pool": {
+    "valid_cases": 216,
+    "sets": [
+      "closed",
+      "native",
+      "stress",
+      "closed-v2",
+      "native-v2",
+      "stub-local",
+      "stub-linked",
+      "v3-local",
+      "v3-linked"
+    ],
+    "by_profile": {
+      "native-production": {
+        "cases": 179,
+        "passed": {
+          "base": 163,
+          "t1": 168,
+          "t2ctl": 169,
+          "t2rep": 168,
+          "t2hard": 169,
+          "t2comb": 168,
+          "t2ctls2": 170,
+          "t2reps2": 169
+        },
+        "restored": {
+          "base": 136,
+          "t1": 150,
+          "t2ctl": 155,
+          "t2rep": 155,
+          "t2hard": 150,
+          "t2comb": 153,
+          "t2ctls2": 154,
+          "t2reps2": 155
+        }
+      },
+      "obfuscated-control-flow": {
+        "cases": 23,
+        "passed": {
+          "base": 3,
+          "t1": 14,
+          "t2ctl": 14,
+          "t2rep": 16,
+          "t2hard": 12,
+          "t2comb": 12,
+          "t2ctls2": 14,
+          "t2reps2": 14
+        },
+        "restored": {
+          "base": 3,
+          "t1": 14,
+          "t2ctl": 14,
+          "t2rep": 14,
+          "t2hard": 10,
+          "t2comb": 11,
+          "t2ctls2": 13,
+          "t2reps2": 11
+        }
+      },
+      "terser-dense": {
+        "cases": 14,
+        "passed": {
+          "base": 13,
+          "t1": 11,
+          "t2ctl": 12,
+          "t2rep": 11,
+          "t2hard": 11,
+          "t2comb": 12,
+          "t2ctls2": 11,
+          "t2reps2": 11
+        },
+        "restored": {
+          "base": 9,
+          "t1": 8,
+          "t2ctl": 10,
+          "t2rep": 9,
+          "t2hard": 9,
+          "t2comb": 10,
+          "t2ctls2": 9,
+          "t2reps2": 9
+        }
+      }
+    },
+    "by_contract": {
+      "local": {
+        "cases": 136,
+        "passed": {
+          "base": 128,
+          "t1": 128,
+          "t2ctl": 128,
+          "t2rep": 128,
+          "t2hard": 126,
+          "t2comb": 127,
+          "t2ctls2": 127,
+          "t2reps2": 128
+        }
+      },
+      "linked": {
+        "cases": 80,
+        "passed": {
+          "base": 51,
+          "t1": 65,
+          "t2ctl": 67,
+          "t2rep": 67,
+          "t2hard": 66,
+          "t2comb": 65,
+          "t2ctls2": 68,
+          "t2reps2": 66
+        }
+      }
+    },
+    "output_tokens": {
+      "base": 558726,
+      "t1": 43368,
+      "t2ctl": 51954,
+      "t2rep": 43164,
+      "t2hard": 51114,
+      "t2comb": 42660,
+      "t2ctls2": 51950,
+      "t2reps2": 43927
+    }
+  },
+  "rules_seed1": {
+    "protocol": "pilot rules T2 (plan 13.7)",
+    "sets": [
+      "closed",
+      "native",
+      "stress",
+      "closed-v2",
+      "native-v2",
+      "stub-local",
+      "stub-linked",
+      "v3-local",
+      "v3-linked"
+    ],
+    "gold_control_excluded": 22,
+    "base": "t1",
+    "base_cases": 216,
+    "arms": {
+      "t2ctl": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 13,
+            "other_only": 6,
+            "net": 7,
+            "sign_test_p": 0.1671
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 11,
+            "other_only": 9,
+            "net": 2,
+            "sign_test_p": 0.8238
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 1,
+            "net": 1,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 1,
+            "net": 2,
+            "sign_test_p": 0.625
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 10,
+            "other_only": 6,
+            "net": 4,
+            "sign_test_p": 0.4545
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 11,
+            "other_only": 4,
+            "net": 7,
+            "sign_test_p": 0.1185
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 2,
+            "chartdb/chartdb": 0,
+            "gramps-project/gramps-web": -2,
+            "lemmynet/lemmy-ui": 1,
+            "lissy93/dashy": 0,
+            "louislam/uptime-kuma": -1,
+            "nerimity/nerimity-web": 1,
+            "nolanlawson/pinafore": 1,
+            "opensheetmusicdisplay/opensheetmusicdisplay": 0,
+            "photoview/photoview": 2,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": 2
+          },
+          "failures": {
+            "candidate": {
+              "framing": 1,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 16
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 51954,
+            "other": 43368,
+            "ratio": 1.198
+          },
+          "candidate_only_losses": {
+            "count": 9,
+            "by_stage": {
+              "behavior": 6,
+              "linkage": 2,
+              "framing": 1
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": true,
+          "rule2_weak_point_stress": false,
+          "rule3_safety_pending_loss_inspection": false,
+          "rule4_cost": true,
+          "rule5_repair": true,
+          "advance_by_numbers": false
+        }
+      },
+      "t2rep": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 14,
+            "other_only": 8,
+            "net": 6,
+            "sign_test_p": 0.2863
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 9,
+            "other_only": 7,
+            "net": 2,
+            "sign_test_p": 0.8036
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 1,
+            "net": 2,
+            "sign_test_p": 0.625
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 4,
+            "other_only": 3,
+            "net": 1,
+            "sign_test_p": 1.0
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 7,
+            "other_only": 5,
+            "net": 2,
+            "sign_test_p": 0.7744
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 9,
+            "other_only": 5,
+            "net": 4,
+            "sign_test_p": 0.424
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 0,
+            "chartdb/chartdb": 2,
+            "gramps-project/gramps-web": -2,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 2,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 2,
+            "nolanlawson/pinafore": -1,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": 1,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": 2
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 0,
+              "behavior": 17
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 43164,
+            "other": 43368,
+            "ratio": 0.995
+          },
+          "candidate_only_losses": {
+            "count": 7,
+            "by_stage": {
+              "linkage": 2,
+              "behavior": 5
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 208,
+            "accepted": 208,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 32
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": true,
+          "rule2_weak_point_stress": true,
+          "rule3_safety_pending_loss_inspection": true,
+          "rule4_cost": true,
+          "rule5_repair": true,
+          "advance_by_numbers": true
+        },
+        "vs_control": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 10,
+            "other_only": 11,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 9,
+            "other_only": 9,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 1,
+            "net": 1,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 3,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 8,
+            "net": -2,
+            "sign_test_p": 0.7905
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 9,
+            "net": -3,
+            "sign_test_p": 0.6072
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": -2,
+            "chartdb/chartdb": 2,
+            "gramps-project/gramps-web": 0,
+            "lemmynet/lemmy-ui": -1,
+            "lissy93/dashy": 2,
+            "louislam/uptime-kuma": 1,
+            "nerimity/nerimity-web": 1,
+            "nolanlawson/pinafore": -2,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": -1,
+            "redocly/redoc": 0,
+            "wealthfolio/wealthfolio": 0
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 0,
+              "behavior": 17
+            },
+            "other": {
+              "framing": 1,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 43164,
+            "other": 51954,
+            "ratio": 0.831
+          },
+          "candidate_only_losses": {
+            "count": 9,
+            "by_stage": {
+              "behavior": 7,
+              "linkage": 2
+            }
+          }
+        },
+        "repair_vs_control": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 208,
+            "accepted": 208,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 32
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          }
+        }
+      },
+      "t2hard": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 10,
+            "other_only": 13,
+            "net": -3,
+            "sign_test_p": 0.6776
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 8,
+            "other_only": 9,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 4,
+            "net": -2,
+            "sign_test_p": 0.6875
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 5,
+            "net": -3,
+            "sign_test_p": 0.4531
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 6,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 7,
+            "other_only": 10,
+            "net": -3,
+            "sign_test_p": 0.6291
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 2,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": -3,
+            "lemmynet/lemmy-ui": 1,
+            "lissy93/dashy": 1,
+            "louislam/uptime-kuma": -3,
+            "nerimity/nerimity-web": -1,
+            "nolanlawson/pinafore": -3,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": 1,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": 1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 1,
+              "syntax": 0,
+              "linkage": 1,
+              "typecheck": 0,
+              "behavior": 22
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 51114,
+            "other": 43368,
+            "ratio": 1.179
+          },
+          "candidate_only_losses": {
+            "count": 9,
+            "by_stage": {
+              "behavior": 8,
+              "framing": 1
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 197,
+            "accepted": 197,
+            "false_accepts": 0,
+            "one_shot_passes": 192,
+            "extra_requests": 44
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": false,
+          "rule2_weak_point_stress": false,
+          "rule3_safety_pending_loss_inspection": false,
+          "rule4_cost": true,
+          "rule5_repair": false,
+          "advance_by_numbers": false
+        },
+        "vs_control": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 4,
+            "other_only": 14,
+            "net": -10,
+            "sign_test_p": 0.0309
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 7,
+            "other_only": 10,
+            "net": -3,
+            "sign_test_p": 0.6291
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 1,
+            "other_only": 4,
+            "net": -3,
+            "sign_test_p": 0.375
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 0,
+            "other_only": 5,
+            "net": -5,
+            "sign_test_p": 0.0625
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 4,
+            "other_only": 8,
+            "net": -4,
+            "sign_test_p": 0.3877
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 2,
+            "other_only": 12,
+            "net": -10,
+            "sign_test_p": 0.0129
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 0,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": -1,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 1,
+            "louislam/uptime-kuma": -2,
+            "nerimity/nerimity-web": -2,
+            "nolanlawson/pinafore": -4,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": -1,
+            "redocly/redoc": 0,
+            "wealthfolio/wealthfolio": -1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 1,
+              "syntax": 0,
+              "linkage": 1,
+              "typecheck": 0,
+              "behavior": 22
+            },
+            "other": {
+              "framing": 1,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 51114,
+            "other": 51954,
+            "ratio": 0.984
+          },
+          "candidate_only_losses": {
+            "count": 10,
+            "by_stage": {
+              "behavior": 9,
+              "linkage": 1
+            }
+          }
+        },
+        "repair_vs_control": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 197,
+            "accepted": 197,
+            "false_accepts": 0,
+            "one_shot_passes": 192,
+            "extra_requests": 44
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          }
+        }
+      },
+      "t2comb": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 12,
+            "other_only": 10,
+            "net": 2,
+            "sign_test_p": 0.8318
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 8,
+            "other_only": 9,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 4,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 4,
+            "other_only": 5,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 7,
+            "other_only": 5,
+            "net": 2,
+            "sign_test_p": 0.7744
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 9,
+            "other_only": 6,
+            "net": 3,
+            "sign_test_p": 0.6072
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 2,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": -2,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 0,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 0,
+            "nolanlawson/pinafore": -1,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": 1,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": 1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 21
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 42660,
+            "other": 43368,
+            "ratio": 0.984
+          },
+          "candidate_only_losses": {
+            "count": 9,
+            "by_stage": {
+              "behavior": 7,
+              "linkage": 2
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 192,
+            "extra_requests": 39
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": false,
+          "rule2_weak_point_stress": false,
+          "rule3_safety_pending_loss_inspection": true,
+          "rule4_cost": true,
+          "rule5_repair": true,
+          "advance_by_numbers": false
+        },
+        "vs_control": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 9,
+            "other_only": 14,
+            "net": -5,
+            "sign_test_p": 0.4049
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 9,
+            "other_only": 12,
+            "net": -3,
+            "sign_test_p": 0.6636
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 4,
+            "net": -2,
+            "sign_test_p": 0.6875
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 5,
+            "net": -3,
+            "sign_test_p": 0.4531
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 8,
+            "net": -2,
+            "sign_test_p": 0.7905
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 10,
+            "net": -4,
+            "sign_test_p": 0.4545
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 0,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": 0,
+            "lemmynet/lemmy-ui": -1,
+            "lissy93/dashy": 0,
+            "louislam/uptime-kuma": 1,
+            "nerimity/nerimity-web": -1,
+            "nolanlawson/pinafore": -2,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": -1,
+            "redocly/redoc": 0,
+            "wealthfolio/wealthfolio": -1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 21
+            },
+            "other": {
+              "framing": 1,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 42660,
+            "other": 51954,
+            "ratio": 0.821
+          },
+          "candidate_only_losses": {
+            "count": 12,
+            "by_stage": {
+              "behavior": 10,
+              "linkage": 2
+            }
+          }
+        },
+        "repair_vs_control": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 192,
+            "extra_requests": 39
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          }
+        }
+      }
+    }
+  },
+  "rules_seed2": {
+    "protocol": "pilot rules T2 (plan 13.7)",
+    "sets": [
+      "closed",
+      "native",
+      "stress",
+      "closed-v2",
+      "native-v2",
+      "stub-local",
+      "stub-linked",
+      "v3-local",
+      "v3-linked"
+    ],
+    "gold_control_excluded": 22,
+    "base": "t1",
+    "base_cases": 216,
+    "arms": {
+      "t2ctls2": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 12,
+            "other_only": 8,
+            "net": 4,
+            "sign_test_p": 0.5034
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 9,
+            "other_only": 7,
+            "net": 2,
+            "sign_test_p": 0.8036
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 2,
+            "other_only": 2,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 3,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 7,
+            "other_only": 4,
+            "net": 3,
+            "sign_test_p": 0.5488
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 8,
+            "other_only": 6,
+            "net": 2,
+            "sign_test_p": 0.7905
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 2,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": 0,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 1,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 1,
+            "nolanlawson/pinafore": 0,
+            "opensheetmusicdisplay/opensheetmusicdisplay": -1,
+            "photoview/photoview": 0,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": -1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 2,
+              "syntax": 0,
+              "linkage": 2,
+              "typecheck": 0,
+              "behavior": 17
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 51950,
+            "other": 43368,
+            "ratio": 1.198
+          },
+          "candidate_only_losses": {
+            "count": 7,
+            "by_stage": {
+              "behavior": 6,
+              "framing": 1
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": true,
+          "rule2_weak_point_stress": false,
+          "rule3_safety_pending_loss_inspection": false,
+          "rule4_cost": true,
+          "rule5_repair": true,
+          "advance_by_numbers": false
+        }
+      },
+      "t2reps2": {
+        "vs_base": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 13,
+            "other_only": 10,
+            "net": 3,
+            "sign_test_p": 0.6776
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 10,
+            "other_only": 9,
+            "net": 1,
+            "sign_test_p": 1.0
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 4,
+            "other_only": 4,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 4,
+            "other_only": 6,
+            "net": -2,
+            "sign_test_p": 0.7539
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 7,
+            "other_only": 5,
+            "net": 2,
+            "sign_test_p": 0.7744
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 9,
+            "other_only": 6,
+            "net": 3,
+            "sign_test_p": 0.6072
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": 1,
+            "chartdb/chartdb": 1,
+            "gramps-project/gramps-web": 0,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 1,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 1,
+            "nolanlawson/pinafore": -3,
+            "opensheetmusicdisplay/opensheetmusicdisplay": 0,
+            "photoview/photoview": 1,
+            "redocly/redoc": 1,
+            "wealthfolio/wealthfolio": 0
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 17
+            },
+            "other": {
+              "framing": 0,
+              "syntax": 0,
+              "linkage": 4,
+              "typecheck": 3,
+              "behavior": 16
+            }
+          },
+          "tokens": {
+            "candidate": 43927,
+            "other": 43368,
+            "ratio": 1.013
+          },
+          "candidate_only_losses": {
+            "count": 9,
+            "by_stage": {
+              "syntax": 1,
+              "behavior": 6,
+              "linkage": 1,
+              "schema": 1
+            }
+          }
+        },
+        "repair_vs_base": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 207,
+            "accepted": 207,
+            "false_accepts": 0,
+            "one_shot_passes": 194,
+            "extra_requests": 32
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 200,
+            "accepted": 200,
+            "false_accepts": 0,
+            "one_shot_passes": 193,
+            "extra_requests": 40
+          }
+        },
+        "verdict_vs_base": {
+          "rule1_source_usefulness": true,
+          "rule2_weak_point_stress": false,
+          "rule3_safety_pending_loss_inspection": false,
+          "rule4_cost": true,
+          "rule5_repair": true,
+          "advance_by_numbers": false
+        },
+        "vs_control": {
+          "pooled_restored": {
+            "cases": 216,
+            "candidate_only": 8,
+            "other_only": 9,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "pooled_passed": {
+            "cases": 216,
+            "candidate_only": 7,
+            "other_only": 8,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "stress_passed": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 3,
+            "net": 0,
+            "sign_test_p": 1.0
+          },
+          "stress_restored": {
+            "cases": 37,
+            "candidate_only": 3,
+            "other_only": 5,
+            "net": -2,
+            "sign_test_p": 0.7266
+          },
+          "fresh_passed": {
+            "cases": 124,
+            "candidate_only": 5,
+            "other_only": 6,
+            "net": -1,
+            "sign_test_p": 1.0
+          },
+          "fresh_restored": {
+            "cases": 124,
+            "candidate_only": 6,
+            "other_only": 5,
+            "net": 1,
+            "sign_test_p": 1.0
+          },
+          "per_app_net_restored": {
+            "ajaxy/telegram-tt": -1,
+            "chartdb/chartdb": 0,
+            "gramps-project/gramps-web": 0,
+            "lemmynet/lemmy-ui": 0,
+            "lissy93/dashy": 0,
+            "louislam/uptime-kuma": 0,
+            "nerimity/nerimity-web": 0,
+            "nolanlawson/pinafore": -3,
+            "opensheetmusicdisplay/opensheetmusicdisplay": 1,
+            "photoview/photoview": 1,
+            "redocly/redoc": 0,
+            "wealthfolio/wealthfolio": 1
+          },
+          "failures": {
+            "candidate": {
+              "framing": 0,
+              "syntax": 1,
+              "linkage": 3,
+              "typecheck": 0,
+              "behavior": 17
+            },
+            "other": {
+              "framing": 2,
+              "syntax": 0,
+              "linkage": 2,
+              "typecheck": 0,
+              "behavior": 17
+            }
+          },
+          "tokens": {
+            "candidate": 43927,
+            "other": 51950,
+            "ratio": 0.846
+          },
+          "candidate_only_losses": {
+            "count": 8,
+            "by_stage": {
+              "syntax": 1,
+              "behavior": 5,
+              "linkage": 1,
+              "schema": 1
+            }
+          }
+        },
+        "repair_vs_control": {
+          "candidate": {
+            "cases": 216,
+            "system_passes": 207,
+            "accepted": 207,
+            "false_accepts": 0,
+            "one_shot_passes": 194,
+            "extra_requests": 32
+          },
+          "other": {
+            "cases": 216,
+            "system_passes": 201,
+            "accepted": 201,
+            "false_accepts": 0,
+            "one_shot_passes": 195,
+            "extra_requests": 36
+          }
+        }
+      }
+    }
+  },
+  "h5b": {
+    "fit_rows": 583,
+    "fit_base_rate": 0.8919382504288165,
+    "features": [
+      "source_mean_logprob",
+      "source_min_logprob",
+      "name_mean_logprob",
+      "frac_below_p50",
+      "frac_below_p10",
+      "log_tokens"
+    ],
+    "train_crossfit": {
+      "auroc": 0.7014346764346764,
+      "ece": 0.03924151919529064,
+      "brier": 0.09159220426493563
+    },
+    "policy": {
+      "target_precision": 0.95,
+      "threshold_from_training_only": 0.925,
+      "training_coverage_at_threshold": 0.41680960548885077
+    },
+    "dev": {
+      "cases": 230,
+      "base_rate": 0.8956521739130435,
+      "auroc_calibrated": 0.719457928802589,
+      "auroc_raw_mean_logprob": 0.6387540453074434,
+      "ece": 0.05225177587259667,
+      "brier": 0.08616277129222011,
+      "brier_constant_baseline": 0.09345935727788277,
+      "answer_all": {
+        "coverage": 1.0,
+        "precision": 0.8956521739130435
+      },
+      "selective": {
+        "coverage": 0.3173913043478261,
+        "precision": 0.958904109589041,
+        "abstained": 157,
+        "wrong_answers_avoided": 21,
+        "correct_answers_lost": 136
+      }
+    }
+  },
+  "blinded_review_model_assisted": {
+    "packets": 29,
+    "raters": [
+      "model-assisted-1"
+    ],
+    "rater_kinds": [
+      "model-assisted"
+    ],
+    "by_origin": {
+      "base": {
+        "rated": 23,
+        "mean_overall": 4.078,
+        "mean_semantic_fit": 3.565,
+        "misleading_rate": 0.13,
+        "overall_ci95": [
+          3.791,
+          4.33
+        ]
+      },
+      "control:authored": {
+        "rated": 29,
+        "mean_overall": 4.324,
+        "mean_semantic_fit": 4.034,
+        "misleading_rate": 0.069,
+        "overall_ci95": [
+          4.152,
+          4.497
+        ]
+      },
+      "control:compiled": {
+        "rated": 29,
+        "mean_overall": 1.434,
+        "mean_semantic_fit": 1,
+        "misleading_rate": 0,
+        "overall_ci95": [
+          1.366,
+          1.497
+        ]
+      },
+      "t1": {
+        "rated": 29,
+        "mean_overall": 3.538,
+        "mean_semantic_fit": 2.966,
+        "misleading_rate": 0.345,
+        "overall_ci95": [
+          3.159,
+          3.903
+        ]
+      },
+      "t2ctl": {
+        "rated": 29,
+        "mean_overall": 3.497,
+        "mean_semantic_fit": 2.862,
+        "misleading_rate": 0.517,
+        "overall_ci95": [
+          3.228,
+          3.772
+        ]
+      },
+      "t2rep": {
+        "rated": 29,
+        "mean_overall": 3.655,
+        "mean_semantic_fit": 3.241,
+        "misleading_rate": 0.276,
+        "overall_ci95": [
+          3.366,
+          3.924
+        ]
+      }
+    },
+    "paired_vs_compiled_floor": {
+      "t2ctl": {
+        "cases": 29,
+        "mean_delta": 2.062,
+        "ci95": [
+          1.786,
+          2.324
+        ]
+      },
+      "t2rep": {
+        "cases": 29,
+        "mean_delta": 2.221,
+        "ci95": [
+          1.959,
+          2.476
+        ]
+      },
+      "t1": {
+        "cases": 29,
+        "mean_delta": 2.103,
+        "ci95": [
+          1.71,
+          2.462
+        ]
+      },
+      "base": {
+        "cases": 23,
+        "mean_delta": 2.6,
+        "ci95": [
+          2.296,
+          2.861
+        ]
+      }
+    },
+    "status": "diagnostic only: one model-assisted rater, no human agreement measured"
+  },
+  "caveats": [
+    "Screening evidence: small paired counts; exact sign tests are descriptive, not a population claim.",
+    "Only 33% of training rows have behavior-verified teachers; the rest are syntax/linkage/typecheck-verified.",
+    "The compiler-stress evaluation has 37 cases (23 obfuscated, 14 terser-dense); a stress-data effect smaller than a few cases cannot be seen.",
+    "v1/v2 fresh-pool cases are unit-fresh but come from development apps that earlier sets also used; wave-3 development apps are application-fresh.",
+    "Bounded repair is a system comparison (extra inference); false accepts are verifier acceptances that fail the sealed grade.",
+    "JSX units cannot be verified (the grader JSX runtime differs from the projects factory); they were dropped from evaluation by the gold control and from behavior verification of teachers.",
+    "Whole-application recovery, the enclosing-scope contract and held-out evaluation are not tested here. No production weights changed."
+  ]
+}

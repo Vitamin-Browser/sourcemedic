@@ -1,4 +1,4 @@
-"""Check canonical runtime copies and hashes of the moved active training inputs."""
+"""Check that research uses service code only through links, and hash the active training inputs."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,16 +7,15 @@ REPO=Path(__file__).resolve().parents[2]
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def main():
+    # One implementation: research reaches service code through symlinks, never copies.
+    service={p.name for p in (REPO/'service/src').iterdir() if p.is_file()}
     compared=[]
-    for source in sorted((REPO/'service/src').iterdir()):
-        if not source.is_file():continue
-        for directory in ['research/src','research/spa/src']:
-            target=REPO/directory/source.name
-            if target.is_file():
-                if sha(source)!=sha(target):raise ValueError('Runtime copy diverged: '+str(target))
-                compared.append(str(target.relative_to(REPO)))
-    # research/scripts/sliverback_model_server.py keeps the legacy Sliverback routes for lab contract tests;
-    # the standalone service server (service/scripts/server.py) no longer mirrors it.
+    for path in sorted((REPO/'research').rglob('*')):
+        if any(part in {'node_modules','runs','training-sources','fixtures','.venv','__pycache__'} for part in path.parts):continue
+        if path.name in service and path.suffix in {'.py','.mjs','.js'}:
+            if not path.is_symlink():raise ValueError('Copy of service code in research: '+str(path.relative_to(REPO)))
+            if path.resolve()!=(REPO/'service/src'/path.name).resolve():raise ValueError('Link to the wrong file: '+str(path))
+            compared.append(str(path.relative_to(REPO)))
     datasets={}
     for directory in sorted((REPO/'research').glob('data_athelas_*')):
         manifest=json.loads((directory/'manifest.json').read_text())
@@ -24,7 +23,7 @@ def main():
         actual=sha(directory/'train.jsonl')
         if expected and actual!=expected:raise ValueError('Active training data changed: '+str(directory))
         datasets[directory.name]={'sha256':actual,'manifest_hash_checked':bool(expected)}
-    report={'canonical_runtime_copies_checked':compared,'active_training_datasets':datasets}
+    report={'service_links_checked':compared,'active_training_datasets':datasets}
     (REPO/'research/evidence/runtime-copy-audit.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({'runtime_copies':len(compared),'datasets':len(datasets),'passed':True}))
 

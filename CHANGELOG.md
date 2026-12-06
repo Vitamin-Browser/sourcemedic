@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Source maps for the shipped app. `sourcemedic map <dir|url|file> -o <dir>`
+  and `@vitamin-browser/sourcemedic/app` collect an app's scripts and write,
+  for each, a Source Map v3 whose generated file is the shipped script, the
+  readable sources, an annotated copy and a report. `POST /v1/map` and
+  `client.map()` map one script: a shipped map that checks out is kept
+  (`native`), otherwise the script is healed (`recovered`), otherwise it is
+  mapped to deobfuscated, formatted code without a model (`normalized`).
+- Heal results for JavaScript carry `source_map` (generated: the input) with
+  `verification.source_map` and `source_map_report`; bundles get one map across
+  all recovered modules. Deobfuscation now keeps a map, so obfuscated input maps
+  to the shipped bytes rather than to the deobfuscated text.
+- Page context: `page: {html, url}` on `/v1/heal` and `/v1/map` gives the model
+  the page's visible text, controls and which functions its elements trigger.
+  The CLI and app collector send the page they fetched or `index.html`.
+- DOM trigger evidence respects scope, ignores built-ins and names declared in
+  more than one scope, and is computed on deobfuscated code.
+- Global propagation fixes: rejected names are no longer published as verified,
+  signature renames replace whole identifiers only, `broken` is counted,
+  cluster proposals with snake-case keys are read, callee hints must name a real
+  callee and do not overwrite more confident entries.
+- Metrics count a response before it is written, so `/metrics` read right after
+  a response includes it.
 - Client: retry HTTP 429 and 503 (which the service sends before inference) with
   backoff and `Retry-After`; expose the service request ID as
   `SourceMedicError.requestId`; add the `retries` option.

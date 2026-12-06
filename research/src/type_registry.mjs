@@ -1,0 +1,1 @@
+../../service/src/type_registry.mjs

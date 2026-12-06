@@ -1,0 +1,1 @@
+../../service/src/js_normalizer.mjs

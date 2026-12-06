@@ -1,0 +1,592 @@
+{
+ "wealthfolio/wealthfolio": {
+  "kind": "vite",
+  "workdir": "apps/frontend",
+  "install_workdir": ".",
+  "output": "dist",
+  "environment": {
+   "BUILD_TARGET": "web",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "vite",
+    "build",
+    "--logLevel",
+    "warn",
+    "--config",
+    "vite.addon-sandbox.config.ts"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--logLevel",
+   "warn",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite (rolldown/oxc) production web frontend with the addon sandbox runtime stage; type-check and Rust/Tauri stages omitted",
+  "npm_version": "12.2.3",
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "Ajaxy/telegram-tt": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "build-out",
+  "environment": {
+   "APP_ENV": "production",
+   "NODE_OPTIONS": "--max-old-space-size=3072",
+   "TELEGRAM_API_ID": "1",
+   "TELEGRAM_API_HASH": "00000000000000000000000000000000"
+  },
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--outDir",
+   "build-out",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite production build (APP_ENV=production) written to a fresh output directory because the repository commits a prior dist; the npm 12 patchedDependencies entry (a one-line unit-constant patch to the temml dependency) is cleared during install because the committed lockfile does not record it; placeholder Telegram API credentials are injected because the config refuses to build without them (build-time constants only)",
+  "npm_version": "12.2.3",
+  "install_json_overrides": {
+   "package.json": [
+    {
+     "path": [
+      "patchedDependencies"
+     ],
+     "value": {}
+    }
+   ]
+  },
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "Redocly/redoc": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "bundles",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--mode",
+   "standalone",
+   "--sourcemap",
+   "hidden",
+   "--minify"
+  ],
+  "scope": "Native Vite standalone bundle; upstream minifies in a separate script that drops the map chain, so the CLI minifier (oxc) is selected in the same build",
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "LemmyNet/lemmy-ui": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "LEMMY_UI_SOURCE_MAPS": "true",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "submodules": [
+   {
+    "path": "lemmy-translations",
+    "repo": "LemmyNet/lemmy-translations",
+    "sha": "580ff6fa627bc7ca2114524005a96df5384b5add"
+   }
+  ],
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "node",
+    "generate_translations.js"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--env",
+   "COMMIT_HASH=pinned",
+   "--mode=production"
+  ],
+  "scope": "Native webpack production build (server, client and embed bundles) with upstream's own source-map switch; translations submodule pinned by gitlink",
+  "npm_version": "12.2.3",
+  "bundler": "webpack (babel-loader, terser)"
+ },
+ "opensheetmusicdisplay/opensheetmusicdisplay": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "build",
+  "allow_generated_lock": true,
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "ncp",
+    "src/VexFlowPatch/src/",
+    "node_modules/vexflow/src/"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--config",
+   "webpack.prod.js",
+   "--devtool",
+   "source-map"
+  ],
+  "scope": "Native webpack production config (terser) with the upstream VexFlow patch step; the repository ships no lockfile so dependencies resolve fresh (generated lock recorded)",
+  "npm_version": "12.2.3",
+  "bundler": "webpack (ts-loader, terser)"
+ },
+ "morethanwords/tweb": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "blocked": "Native build not attempted: requires git submodules (custom Solid fork needing its own build, opus-recorder) absent from the archive; replaced by Mintplex-Labs/anything-llm"
+ },
+ "monkeytypegame/monkeytype": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "install_workdir": ".",
+  "output": "frontend/dist",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072",
+   "RECAPTCHA_SITE_KEY": "build-placeholder"
+  },
+  "prepare_args": [
+   [
+    "--filter",
+    "@monkeytype/frontend^...",
+    "run",
+    "build"
+   ],
+   [
+    "exec",
+    "--",
+    "node",
+    "-e",
+    "require('fs').copyFileSync('src/ts/constants/firebase-config-example.ts','src/ts/constants/firebase-config-live.ts')"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite production frontend with real workspace package builds; backend separate; a placeholder reCAPTCHA site key is set because the config refuses a production build without one; the gitignored live Firebase config is provided from upstream's committed example template (unpinned config file, outside the source inventory)",
+  "npm_version": "12.2.3",
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "Sonarr/Sonarr": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "_output/UI",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "scope": "Native Vite production UI stage; .NET backend separate",
+  "npm_version": "12.2.3",
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "morpheus65535/bazarr": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "output": "frontend/build",
+  "scope": "Native Vite production frontend; Python backend separate",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "marimo-team/marimo": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "install_workdir": ".",
+  "output": "frontend/dist",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "scope": "Native Vite production frontend; Python backend separate",
+  "npm_version": "12.2.3",
+  "prepare_args": [
+   [
+    "--filter",
+    "@marimo-team/llm-info",
+    "run",
+    "codegen"
+   ],
+   [
+    "--filter",
+    "@marimo-team/host-protocol",
+    "run",
+    "build"
+   ],
+   [
+    "--filter",
+    "@marimo-team/client",
+    "run",
+    "build"
+   ]
+  ],
+  "bundler": "vite (rolldown, oxc minifier)"
+ },
+ "bluewave-labs/Checkmate": {
+  "kind": "vite",
+  "workdir": "client",
+  "output": "client/dist",
+  "scope": "Native Vite production client (type-check omitted); server separate",
+  "npm_version": "12.2.3",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "bundler": "vite (rollup, esbuild minifier)"
+ },
+ "henrygd/beszel": {
+  "kind": "vite",
+  "workdir": "internal/site",
+  "output": "internal/site/dist",
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "lingui",
+    "extract",
+    "--overwrite"
+   ],
+   [
+    "exec",
+    "--",
+    "lingui",
+    "compile"
+   ]
+  ],
+  "scope": "Native Vite (SWC React transform) production site; Go hub separate",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "vite (SWC React transform, rollup, esbuild minifier)"
+ },
+ "moghtech/komodo": {
+  "kind": "vite",
+  "workdir": "ui",
+  "output": "ui/dist",
+  "blocked": "Native build not attempted: ui imports komodo_client through a yarn link to a sibling workspace outside the lockfile; replaced by kaplayjs/kaplay"
+ },
+ "decaporg/decap-cms": {
+  "kind": "webpack",
+  "workdir": "packages/decap-cms",
+  "install_workdir": ".",
+  "output": "packages/decap-cms/dist",
+  "environment": {
+   "NODE_ENV": "production",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "prepare_args": [
+   [
+    "-w",
+    "exec",
+    "nx",
+    "run-many",
+    "-t",
+    "build:esm"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "webpack"
+  ],
+  "scope": "Native webpack production bundle of the CMS entry package after the upstream ESM package builds",
+  "npm_version": "12.2.3",
+  "unqualified_reason": "Source-body coverage below family threshold: webpack maps point at babel-compiled ESM package outputs (dist/esm) rather than pinned authored sources (2 aligned pairs); replaced by OpenListTeam/OpenList-Frontend",
+  "bundler": "webpack (babel-loader, terser)"
+ },
+ "tinode/webapp": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "build-out",
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--mode",
+   "production",
+   "--output-path",
+   "build-out"
+  ],
+  "scope": "Native webpack production bundle (upstream source-map config) written to a fresh directory because the repository commits prior umd output",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "webpack (babel-loader, terser)"
+ },
+ "getfider/fider": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_ENV": "production",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "build_args": [
+   "exec",
+   "--",
+   "webpack-cli"
+  ],
+  "scope": "Native webpack production UI bundle; Go server and SSR stage separate",
+  "npm_version": "12.2.3",
+  "bundler": "webpack (babel-loader, terser)"
+ },
+ "Tonejs/Tone.js": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "build",
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--env",
+   "production=1",
+   "--config",
+   "./scripts/webpack.config.cjs"
+  ],
+  "scope": "Native webpack production UMD build",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "webpack (ts-loader, terser)"
+ },
+ "moment/luxon": {
+  "kind": "rollup",
+  "workdir": ".",
+  "output": "build",
+  "build_args": [
+   "exec",
+   "--",
+   "babel-node",
+   "tasks/buildAll.js"
+  ],
+  "scope": "Native rollup+babel+terser builds (global, cjs, es6, node)",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "rollup (babel, terser)"
+ },
+ "josdejong/mathjs": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "lib/browser",
+  "build_args": [
+   "exec",
+   "--",
+   "gulp"
+  ],
+  "scope": "Native gulp pipeline ending in the webpack UMD browser bundle (docs stage included by upstream default task)",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "gulp + webpack (babel-loader, terser)"
+ },
+ "tradingview/lightweight-charts": {
+  "kind": "rollup",
+  "workdir": ".",
+  "install_workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_ENV": "production",
+   "BUILD_TAG": "release",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "prepare_args": [
+   [
+    "exec",
+    "--",
+    "rimraf",
+    "lib/prod/.tsbuildinfo"
+   ],
+   [
+    "exec",
+    "--",
+    "tspc",
+    "-p",
+    "tsconfig.prod.json"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "rollup",
+   "-c",
+   "rollup.config.js",
+   "--sourcemap"
+  ],
+  "scope": "Native tspc then rollup+terser production bundles",
+  "npm_version": "12.2.3",
+  "unqualified_reason": "Source-body coverage below family threshold: rollup maps point at intermediate tspc-compiled JS (lib/prod) rather than pinned authored sources (0 aligned pairs); replaced by vexflow/vexflow",
+  "bundler": "rollup (terser)"
+ },
+ "bradymholt/cRonstrue": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "dist",
+  "build_args": [
+   "exec",
+   "--",
+   "webpack",
+   "--devtool",
+   "source-map"
+  ],
+  "scope": "Native webpack production UMD bundles including locales",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "webpack (ts-loader, terser)"
+ },
+ "playcanvas/editor": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_ENV": "production",
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite production editor build",
+  "npm_version": "12.2.3",
+  "blocked": "Install fails in the network-restricted sandbox: a dependency is fetched over git+ssh (npm EALLOWGIT); replaced by jeffvli/feishin"
+ },
+ "Mintplex-Labs/anything-llm": {
+  "kind": "vite",
+  "workdir": "frontend",
+  "output": "frontend/dist",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--sourcemap"
+  ],
+  "scope": "Native Vite 4 production frontend (CLI supports only boolean --sourcemap, so chunks keep sourceMappingURL comments)",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "vite (rollup, esbuild minifier)"
+ },
+ "kaplayjs/kaplay": {
+  "kind": "esbuild",
+  "workdir": ".",
+  "output": "dist",
+  "prepare_args": [
+   [
+    "run",
+    "generate:index"
+   ],
+   [
+    "run",
+    "generate:dts"
+   ]
+  ],
+  "build_args": [
+   "exec",
+   "--",
+   "node",
+   "scripts/build.ts"
+  ],
+  "scope": "Native esbuild production bundles via upstream build script (index generation and DTS bundling included)",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "bundler": "esbuild"
+ },
+ "vexflow/vexflow": {
+  "kind": "webpack",
+  "workdir": ".",
+  "output": "build/cjs",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "build_args": [
+   "exec",
+   "--",
+   "grunt",
+   "webpack:prod"
+  ],
+  "scope": "Native grunt-driven webpack production CJS bundles (terser) with upstream's hidden source-map setting",
+  "synthetic_git_head": true,
+  "unqualified_reason": "Source-body coverage below family threshold: webpack source-map contents differ from the pinned authored bytes (0 aligned pairs, all rejected as not_pinned_first_party_source); not replaced because the qualified family count already met the wave target",
+  "bundler": "webpack (ts-loader, terser)"
+ },
+ "OpenListTeam/OpenList-Frontend": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "dist",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite (rolldown, Solid, legacy plugin) production frontend; Go backend separate",
+  "bundler": "vite (rolldown, oxc minifier) with legacy plugin (terser)"
+ },
+ "jeffvli/feishin": {
+  "kind": "vite",
+  "workdir": ".",
+  "output": "out/web",
+  "environment": {
+   "NODE_OPTIONS": "--max-old-space-size=3072"
+  },
+  "npm_version": "12.2.3",
+  "build_args": [
+   "exec",
+   "--",
+   "vite",
+   "build",
+   "--config",
+   "web.vite.config.ts",
+   "--sourcemap",
+   "hidden"
+  ],
+  "scope": "Native Vite web renderer build (the upstream web target of the Electron app); desktop shell omitted",
+  "bundler": "vite (rollup, esbuild minifier)"
+ }
+}

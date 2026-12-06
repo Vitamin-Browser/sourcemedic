@@ -1,0 +1,61 @@
+{
+  "schema": "sourcemedic.source-project-synthetic.v1",
+  "date": "2026-12-05",
+  "harness": "source-project-harness-v1",
+  "modelCalls": 0,
+  "apps": 22,
+  "originalQualified": 21,
+  "qualifiedDenominatorCases": 84,
+  "qualifiedDenominatorSha256": "ac3116232606225c0f2c37c23e66338b038c55d5ed33e5ef7eae5eea073f1489",
+  "profileOutcomes": {
+    "minified": {
+      "PASS": 21,
+      "not_run": 1
+    },
+    "compiled": {
+      "PASS": 21,
+      "not_run": 1
+    },
+    "obfuscated": {
+      "PASS": 21,
+      "not_run": 1
+    }
+  },
+  "controls": {
+    "original/identity": {
+      "evaluated": 21,
+      "ok": 21
+    },
+    "original/formatter": {
+      "evaluated": 21,
+      "ok": 21
+    },
+    "minified/identity": {
+      "evaluated": 21,
+      "ok": 21
+    },
+    "minified/formatter": {
+      "evaluated": 21,
+      "ok": 20
+    }
+  },
+  "ownership": {
+    "firstParty": 14713407,
+    "vendor": 6071338,
+    "toolchain": 78910,
+    "unattributed": 4189359,
+    "vendorShareOfAttributed": 0.29210548409422393
+  },
+  "harnessPassed": false,
+  "violations": 1,
+  "violationKind": "one control failed behavior on a fixture timing race (unmodified input site also read a pre-load value); no check was weakened",
+  "excluded": "one original did not replay deterministically (about 25% divergence) and is excluded as a fixture defect",
+  "environment": {
+    "node": "v24.15.0",
+    "chromium": "145.0.7632.6",
+    "esbuild": "0.28.2",
+    "terser": "5.51.4",
+    "javascriptObfuscator": "5.11.0",
+    "typescript": "5.9.3"
+  }
+}

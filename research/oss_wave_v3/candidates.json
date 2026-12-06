@@ -1,0 +1,209 @@
+{
+ "wave": "athelas-oss-source-v3",
+ "candidates": [
+  {
+   "repo": "wealthfolio/wealthfolio",
+   "framework_hint": "react",
+   "aliases": [
+    "afadil/wealthfolio"
+   ]
+  },
+  {
+   "repo": "Ajaxy/telegram-tt",
+   "framework_hint": "react",
+   "aliases": [
+    "Ajaxy/telegram-tt",
+    "Ajaxy/telegram-t"
+   ]
+  },
+  {
+   "repo": "Redocly/redoc",
+   "framework_hint": "react",
+   "aliases": [
+    "Rebilly/ReDoc"
+   ]
+  },
+  {
+   "repo": "LemmyNet/lemmy-ui",
+   "framework_hint": "inferno",
+   "aliases": [
+    "dessalines/lemmy-ui"
+   ]
+  },
+  {
+   "repo": "opensheetmusicdisplay/opensheetmusicdisplay",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "morethanwords/tweb",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "zhukov/webogram"
+   ]
+  },
+  {
+   "repo": "monkeytypegame/monkeytype",
+   "framework_hint": "solid",
+   "aliases": [
+    "Miodec/monkeytype",
+    "Miodec/monkey-type"
+   ]
+  },
+  {
+   "repo": "Sonarr/Sonarr",
+   "framework_hint": "react",
+   "aliases": [
+    "NzbDrone/NzbDrone"
+   ]
+  },
+  {
+   "repo": "morpheus65535/bazarr",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "marimo-team/marimo",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "bluewave-labs/Checkmate",
+   "framework_hint": "react",
+   "aliases": [
+    "bluewave-labs/bluewave-uptime"
+   ]
+  },
+  {
+   "repo": "henrygd/beszel",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "moghtech/komodo",
+   "framework_hint": "react",
+   "aliases": [
+    "mbecker20/monitor",
+    "mbecker20/komodo"
+   ]
+  },
+  {
+   "repo": "decaporg/decap-cms",
+   "framework_hint": "react",
+   "aliases": [
+    "netlify/netlify-cms",
+    "decaporg/netlify-cms",
+    "netlify/decap-cms"
+   ]
+  },
+  {
+   "repo": "tinode/webapp",
+   "framework_hint": "react",
+   "aliases": [
+    "tinode/tinode-webapp"
+   ]
+  },
+  {
+   "repo": "getfider/fider",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "Tonejs/Tone.js",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "moment/luxon",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "josdejong/mathjs",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "tradingview/lightweight-charts",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "bradymholt/cRonstrue",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "bradymholt/cronstrue"
+   ]
+  },
+  {
+   "repo": "playcanvas/editor",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "katspaugh/wavesurfer.js",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "wavesurfer-js/wavesurfer.js"
+   ]
+  },
+  {
+   "repo": "Mintplex-Labs/anything-llm",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "fabricjs/fabric.js",
+   "framework_hint": "vanilla"
+  },
+  {
+   "repo": "kaplayjs/kaplay",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "replit/kaboom",
+    "kaplayjs/kaboom"
+   ]
+  },
+  {
+   "repo": "vexflow/vexflow",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "0xfe/vexflow"
+   ]
+  },
+  {
+   "repo": "nukeop/nuclear",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "OpenListTeam/OpenList-Frontend",
+   "framework_hint": "solid",
+   "aliases": [
+    "alist-org/alist-web",
+    "AlistGo/alist-web"
+   ]
+  },
+  {
+   "repo": "jeffvli/feishin",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "zardoy/minecraft-web-client",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "PrismarineJS/prismarine-web-client"
+   ]
+  },
+  {
+   "repo": "KaTeX/KaTeX",
+   "framework_hint": "vanilla",
+   "aliases": [
+    "Khan/KaTeX"
+   ]
+  },
+  {
+   "repo": "swagger-api/swagger-ui",
+   "framework_hint": "react"
+  },
+  {
+   "repo": "gitify-app/gitify",
+   "framework_hint": "react",
+   "aliases": [
+    "manosim/gitify"
+   ]
+  },
+  {
+   "repo": "chartjs/Chart.js",
+   "framework_hint": "vanilla"
+  }
+ ]
+}

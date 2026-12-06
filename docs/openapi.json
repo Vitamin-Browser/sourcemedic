@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SourceMedic HTTP API",
-    "version": "1.0.0",
-    "description": "Every response carries an X-Request-ID header. Send your own X-Request-ID (1-128 characters from A-Z a-z 0-9 . _ : -) to correlate logs; otherwise the service generates one."
+    "version": "2.0.0",
+    "description": "Whole-bundle structural restoration and validated Source Map v3 service. Every response carries an X-Request-ID header."
   },
   "paths": {
     "/v1/health": {
@@ -16,200 +16,86 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "ok": {
-                      "const": true
-                    },
-                    "models": {
-                      "type": "object"
-                    },
-                    "service": {
-                      "const": "sourcemedic"
-                    },
-                    "backend": {
-                      "type": "string"
-                    },
-                    "mock_mode": {
-                      "type": "boolean"
-                    },
-                    "draining": {
-                      "type": "boolean",
-                      "description": "True while the service finishes in-flight requests before exiting"
-                    },
-                    "auth_required": {
-                      "type": "boolean"
-                    },
+                    "ok": { "const": true },
+                    "models": { "type": "object" },
+                    "service": { "const": "sourcemedic" },
+                    "backend": { "type": "string" },
+                    "mock_mode": { "type": "boolean" },
+                    "draining": { "type": "boolean" },
+                    "auth_required": { "type": "boolean" },
                     "capabilities": {
                       "type": "object",
                       "properties": {
-                        "runtime_isolation": {
-                          "type": [
-                            "boolean",
-                            "null"
-                          ],
-                          "description": "Result of the startup Bubblewrap self-check. When false, verify_parity requests are rejected."
-                        },
-                        "runtime_isolation_error": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        }
+                        "runtime_isolation": { "type": ["boolean", "null"] },
+                        "runtime_isolation_error": { "type": ["string", "null"] }
                       }
                     }
                   },
-                  "required": [
-                    "ok",
-                    "models"
-                  ]
+                  "required": ["ok", "models"]
                 }
               }
             }
           }
         },
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/RequestId"
-          }
-        ]
+        "parameters": [{ "$ref": "#/components/parameters/RequestId" }]
       }
     },
-    "/v1/heal": {
+    "/v1/map": {
       "post": {
-        "security": [
-          {},
-          {
-            "bearer": []
-          }
-        ],
+        "security": [{}, { "bearer": [] }],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/HealRequest"
-              }
+              "schema": { "$ref": "#/components/schemas/MapRequest" }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Verified transformation or mock result",
+            "description": "Validated Source Map v3 (native, structurally recovered, or Layer-1 normalized)",
             "content": {
               "application/json": {
-                "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/VerifiedModule"
-                    },
-                    {
-                      "$ref": "#/components/schemas/VerifiedBundle"
-                    },
-                    {
-                      "$ref": "#/components/schemas/Mock"
-                    }
-                  ]
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Transformation rejected",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Rejected"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Service error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
+                "schema": { "$ref": "#/components/schemas/MapResponse" }
               }
             }
           },
           "400": {
-            "description": "Malformed JSON or a field of the wrong type",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "Malformed JSON or invalid field type",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "401": {
             "description": "Missing or invalid Bearer key",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "413": {
             "description": "Body over 2 MiB or screenshot over 1.5 MiB",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": {
+            "description": "Requested map mode could not be verified",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "503": {
-            "description": "Busy (server_busy) or shutting down (server_draining). Refused before inference, so it is safe to retry.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "Busy (server_busy) or shutting down (server_draining). Safe to retry.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         },
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/RequestId"
-          }
-        ]
+        "parameters": [{ "$ref": "#/components/parameters/RequestId" }]
       }
     },
     "/metrics": {
       "get": {
         "summary": "Prometheus metrics",
-        "security": [
-          {},
-          {
-            "bearer": []
-          }
-        ],
-        "description": "Requires the Bearer key when the service has one configured.",
+        "security": [{}, { "bearer": [] }],
         "responses": {
           "200": {
             "description": "Prometheus text exposition format",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
+            "content": { "text/plain": { "schema": { "type": "string" } } }
           },
           "401": {
             "description": "Missing or invalid Bearer key",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -217,310 +103,64 @@
   },
   "components": {
     "securitySchemes": {
-      "bearer": {
-        "type": "http",
-        "scheme": "bearer"
-      }
+      "bearer": { "type": "http", "scheme": "bearer" }
     },
     "schemas": {
-      "HealRequest": {
+      "MapRequest": {
         "type": "object",
         "properties": {
-          "filename": {
-            "type": "string"
-          },
-          "parity_harness": {
-            "type": "string"
-          },
-          "pinned_virtual_path": {
-            "type": "string"
-          },
-          "screenshot_data_url": {
-            "type": "string"
-          },
-          "code": {
-            "type": "string",
-            "pattern": "\\S"
-          },
-          "html": {
-            "type": "string",
-            "pattern": "\\S"
-          },
-          "use_csp": {
-            "type": "boolean",
-            "default": true,
-            "description": "Preset for collision resolution and LLM repair. true: Z3, two repair rounds, low-confidence re-request and difficulty escalation. false: Z3 collision resolution only, no extra model calls. The fields solver, z3_topk, csp_rounds, refine and auto_escalate override the preset; the response's csp object reports the effective settings and model calls."
-          },
-          "allow_retrace": {
-            "type": "boolean"
-          },
-          "verify_parity": {
-            "type": "boolean"
-          },
-          "manifest_only": {
-            "type": "boolean"
-          },
-          "rewrite_reflection": {
-            "type": "boolean"
-          },
-          "csp_rounds": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 3,
-            "description": "LLM repair rounds after static verification."
-          },
-          "z3_topk": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 3,
-            "description": "Candidate names per symbol. The first is decoded as usual; the others are sampled for the solver to choose among."
-          },
-          "solver": {
-            "type": "string",
-            "enum": [
-              "z3",
-              "greedy"
-            ],
-            "description": "Collision resolution: z3 maximises the joint likelihood of all names; greedy assigns the most confident names first."
-          },
-          "refine": {
-            "type": "boolean",
-            "description": "Re-request the least confident quarter of names (and names of unknown confidence) with the more confident names as context."
-          },
-          "auto_escalate": {
-            "type": "boolean",
-            "description": "Raise z3_topk and csp_rounds to at least 2 for inputs that look hard (Closure output, ambiguous sites, obfuscation, large modules)."
-          },
-          "max_segments": {
-            "type": "integer"
-          },
-          "max_sub_slices": {
-            "type": "integer"
-          },
-          "pinned_v1_symbols": {
+          "code": { "type": "string", "pattern": "\\S" },
+          "filename": { "type": "string" },
+          "mode": { "type": "string", "enum": ["auto", "native", "recovered", "normalized"] },
+          "sourcemap": { "type": "string" },
+          "native_min_coverage": { "type": "number" },
+          "page": {
             "type": "object",
-            "additionalProperties": {
-              "type": "string"
+            "properties": {
+              "html": { "type": "string" },
+              "url": { "type": "string" }
             }
           },
-          "fuzzy_warm_priors": {
-            "type": "object"
-          },
+          "screenshot_data_url": { "type": "string" },
+          "verify_parity": { "type": "boolean" },
+          "parity_harness": { "type": "string" },
           "function_probes": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "target": {
-                  "type": "string"
-                },
-                "args": {
-                  "type": "array"
-                },
-                "resultArgs": {
-                  "type": "array"
-                }
+                "target": { "type": "string" },
+                "args": { "type": "array" },
+                "resultArgs": { "type": "array" }
               },
-              "required": [
-                "target",
-                "args"
-              ]
-            }
-          }
-        },
-        "required": [],
-        "oneOf": [
-          {
-            "required": [
-              "code"
-            ]
-          },
-          {
-            "required": [
-              "html"
-            ]
-          }
-        ]
-      },
-      "VerifiedModule": {
-        "type": "object",
-        "properties": {
-          "schema_version": {
-            "const": "sourcemedic.heal.v1"
-          },
-          "ok": {
-            "const": true
-          },
-          "status": {
-            "const": "verified"
-          },
-          "complete": {
-            "const": true
-          },
-          "manifest_only": {
-            "type": "boolean"
-          },
-          "verification": {
-            "type": "object",
-            "properties": {
-              "static_rename_checks": {
-                "const": "passed"
-              }
-            },
-            "required": [
-              "static_rename_checks"
-            ]
-          },
-          "manifest": {
-            "type": "object"
-          },
-          "code": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "schema_version",
-          "ok",
-          "status",
-          "complete",
-          "manifest_only",
-          "verification",
-          "manifest"
-        ],
-        "if": {
-          "properties": {
-            "manifest_only": {
-              "const": false
-            }
-          }
-        },
-        "then": {
-          "required": [
-            "code"
-          ]
-        }
-      },
-      "VerifiedBundle": {
-        "type": "object",
-        "properties": {
-          "schema_version": {
-            "const": "sourcemedic.heal.v1"
-          },
-          "ok": {
-            "const": true
-          },
-          "status": {
-            "const": "verified"
-          },
-          "complete": {
-            "const": true
-          },
-          "manifest_only": {
-            "type": "boolean"
-          },
-          "verification": {
-            "type": "object",
-            "properties": {
-              "static_rename_checks": {
-                "const": "passed"
-              }
-            },
-            "required": [
-              "static_rename_checks"
-            ]
-          },
-          "unbundled": {
-            "const": true
-          },
-          "modules": {
-            "type": "array",
-            "items": {
-              "type": "object"
+              "required": ["target", "args"]
             }
           },
-          "manifests_by_module": {
-            "type": "object"
-          },
-          "code": {
-            "type": "string"
-          }
+          "max_cluster_units": { "type": "integer", "minimum": 1 },
+          "max_revisits": { "type": "integer", "minimum": 1 }
         },
-        "required": [
-          "schema_version",
-          "ok",
-          "status",
-          "complete",
-          "manifest_only",
-          "verification",
-          "unbundled",
-          "modules",
-          "manifests_by_module"
-        ],
-        "if": {
-          "properties": {
-            "manifest_only": {
-              "const": false
-            }
-          }
-        },
-        "then": {
-          "required": [
-            "code"
-          ]
-        }
+        "required": ["code"]
       },
-      "Mock": {
+      "MapResponse": {
         "type": "object",
         "properties": {
-          "status": {
-            "const": "mock"
-          },
-          "verification": {
-            "type": "object"
-          }
+          "schema_version": { "const": "sourcemedic.map.v1" },
+          "ok": { "const": true },
+          "filename": { "type": "string" },
+          "origin": { "type": "string", "enum": ["native", "recovered", "normalized"] },
+          "source_map": { "type": "object" },
+          "report": { "type": "object" },
+          "attempts": { "type": "array" }
         },
-        "required": [
-          "status",
-          "verification"
-        ]
-      },
-      "Rejected": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "const": "rejected"
-          },
-          "ok": {
-            "const": false
-          },
-          "complete": {
-            "const": false
-          },
-          "error": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "status",
-          "ok",
-          "complete",
-          "error"
-        ]
+        "required": ["schema_version", "ok", "filename", "origin", "source_map", "report", "attempts"]
       },
       "Error": {
         "type": "object",
         "properties": {
-          "ok": {
-            "const": false
-          },
-          "error": {
-            "type": "string"
-          }
+          "ok": { "const": false },
+          "error": { "type": "string" }
         },
-        "required": [
-          "ok",
-          "error"
-        ]
+        "required": ["ok", "error"]
       }
     },
     "parameters": {
@@ -528,10 +168,7 @@
         "name": "X-Request-ID",
         "in": "header",
         "required": false,
-        "schema": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
-        }
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" }
       }
     }
   }

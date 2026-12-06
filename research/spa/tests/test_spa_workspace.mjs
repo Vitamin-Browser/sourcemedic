@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { exportSpaWorkspace, buildSpaWorkspace } from '../src/spa_workspace.mjs';
-import { extractJsBindings, applyJsManifest } from '../src/ast_rename_engine.mjs';
+import { parse } from '@babel/parser';
+import traverseModule from '@babel/traverse';
+import { applyScopedRenames } from '../../../service/src/structural_rename.mjs';
+const traverse = traverseModule.default || traverseModule;
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sourcemedic-spa-workspace-'));
 try {
@@ -52,14 +55,21 @@ try {
   assert.deepEqual(before, { result: ['alpha:beta:7', 'alpha'], lazy: 'alpha:beta:7:lazy' });
   assert.deepEqual(run(path.join(project, 'dist')), before);
 
-  // Actually edit factory sources via the production lexical rename engine.
+  // Actually edit factory sources with the production renamer: every binding gets a new name.
   for (const file of manifest.files) for (const fragment of file.fragments || []) {
     const filename = path.join(project, fragment.source);
     const original = fs.readFileSync(filename, 'utf8');
-    const inventory = extractJsBindings(original).bindings;
-    const names = Object.fromEntries(inventory.map((binding,index) => [binding.key, 'recoveredValue' + index]));
-    const result = applyJsManifest(original, names);
+    const proposals = [];
+    traverse(parse(original, { sourceType: 'unambiguous', errorRecovery: true }), { Scopable(p) {
+      for (const [name, binding] of Object.entries(p.scope.bindings)) {
+        if (binding.scope === p.scope && !proposals.some((x) => x.anchor === binding.identifier.start)) {
+          proposals.push({ key: String(proposals.length), from: name, to: 'recoveredValue' + proposals.length, anchor: binding.identifier.start });
+        }
+      }
+    } });
+    const result = applyScopedRenames(original, proposals);
     assert.equal(result.ok, true);
+    assert.ok(Object.keys(result.applied).length > 0 && result.code !== original, 'bindings were renamed');
     fs.writeFileSync(filename, result.code);
   }
   buildSpaWorkspace(project);

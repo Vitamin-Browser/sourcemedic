@@ -1,0 +1,1015 @@
+{
+  "schema": "sourcemedic.source-context-audit.v1",
+  "contextSchema": "oss-source-context-v3",
+  "date": "2026-12-05",
+  "purpose": "Scope-aware context dispositions for every non-sealed row; offline, no model calls, no authored text or maps read",
+  "datasetRevision": "scope-contract-and-verified-repair-v4",
+  "datasetSplitSha256": {
+    "train": "55f34afdb50bcde535a6efd1164c1fdca26be1dc30df107b910d45de52e64371",
+    "dev": "84b5d5422fbe8be2f8eb30947b4858adb7320d651844e39c3d08b14fac02b63c"
+  },
+  "splitsAudited": [
+    "train",
+    "dev"
+  ],
+  "heldoutOpened": false,
+  "budget": {
+    "maxChars": 32000,
+    "maxUnits": 128
+  },
+  "modelCalls": 0,
+  "dispositions": {
+    "supported_local": "All non-ambient references supplied or resolved by supplied import declarations",
+    "linkable": "Omitted local definitions exist and their closure fits the budget: reassemble as linked context",
+    "staged_graph": "Omitted definitions exist and the closure exceeds the budget or asset bound: staged graph requests",
+    "needs_interface": "Unknown runtime names remain and no local definition is omitted: declare an interface or defer",
+    "uncertain": "Scope or alignment could not be established; excluded from active training with the recorded reason"
+  },
+  "rows": 5208,
+  "overall": {
+    "rows": {
+      "total": 5208,
+      "supported_local": 1559,
+      "linkable": 1825,
+      "staged_graph": 1232,
+      "needs_interface": 581,
+      "uncertain": 11
+    },
+    "chars": {
+      "total": 29663502,
+      "supported_local": 10262059,
+      "linkable": 11475466,
+      "staged_graph": 4668226,
+      "needs_interface": 3225385,
+      "uncertain": 32366
+    },
+    "lossMass": {
+      "total": 3727.0000000000086,
+      "supported_local": 1176.4459452014632,
+      "linkable": 895.9788129965198,
+      "staged_graph": 1238.855395000986,
+      "needs_interface": 353.6031801343608,
+      "uncertain": 62.116666666666674
+    },
+    "appMacroFraction": {
+      "supported_local": 0.2974819151072837,
+      "linkable": 0.3045156258231844,
+      "staged_graph": 0.305464024683855,
+      "needs_interface": 0.08997074064151246,
+      "uncertain": 0.0025676937441643324
+    },
+    "apps": 12
+  },
+  "bySplit": {
+    "dev": {
+      "rows": {
+        "total": 1481,
+        "supported_local": 637,
+        "linkable": 615,
+        "staged_graph": 189,
+        "needs_interface": 40,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 7556985,
+        "supported_local": 3786246,
+        "linkable": 2253730,
+        "staged_graph": 929931,
+        "needs_interface": 587078,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 0,
+        "supported_local": 0,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.44653088232408616,
+        "linkable": 0.40121010537158147,
+        "staged_graph": 0.12299369851610183,
+        "needs_interface": 0.029265313788230454,
+        "uncertain": 0
+      },
+      "apps": 3
+    },
+    "train": {
+      "rows": {
+        "total": 3727,
+        "supported_local": 922,
+        "linkable": 1210,
+        "staged_graph": 1043,
+        "needs_interface": 541,
+        "uncertain": 11
+      },
+      "chars": {
+        "total": 22106517,
+        "supported_local": 6475813,
+        "linkable": 9221736,
+        "staged_graph": 3738295,
+        "needs_interface": 2638307,
+        "uncertain": 32366
+      },
+      "lossMass": {
+        "total": 3727.0000000000086,
+        "supported_local": 1176.4459452014632,
+        "linkable": 895.9788129965198,
+        "staged_graph": 1238.855395000986,
+        "needs_interface": 353.6031801343608,
+        "uncertain": 62.116666666666674
+      },
+      "appMacroFraction": {
+        "supported_local": 0.24779892603501624,
+        "linkable": 0.2722841326403855,
+        "staged_graph": 0.36628746673977264,
+        "needs_interface": 0.11020588292593979,
+        "uncertain": 0.003423591658885777
+      },
+      "apps": 9
+    }
+  },
+  "byTask": {
+    "function": {
+      "rows": {
+        "total": 3561,
+        "supported_local": 1101,
+        "linkable": 1211,
+        "staged_graph": 801,
+        "needs_interface": 437,
+        "uncertain": 11
+      },
+      "chars": {
+        "total": 14227752,
+        "supported_local": 6424166,
+        "linkable": 4194567,
+        "staged_graph": 1850206,
+        "needs_interface": 1726447,
+        "uncertain": 32366
+      },
+      "lossMass": {
+        "total": 2615.360244865851,
+        "supported_local": 901.5296697452183,
+        "linkable": 553.5568149770916,
+        "staged_graph": 835.2043891180849,
+        "needs_interface": 262.95270435876904,
+        "uncertain": 62.116666666666674
+      },
+      "appMacroFraction": {
+        "supported_local": 0.2929090244512747,
+        "linkable": 0.33406726045996327,
+        "staged_graph": 0.28075845153062456,
+        "needs_interface": 0.08711545082405507,
+        "uncertain": 0.005149812734082397
+      },
+      "apps": 12
+    },
+    "module": {
+      "rows": {
+        "total": 1647,
+        "supported_local": 458,
+        "linkable": 614,
+        "staged_graph": 431,
+        "needs_interface": 144,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 15435750,
+        "supported_local": 3837893,
+        "linkable": 7280899,
+        "staged_graph": 2818020,
+        "needs_interface": 1498938,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 1111.6397551341634,
+        "supported_local": 274.9162754562446,
+        "linkable": 342.4219980194308,
+        "staged_graph": 403.6510058829204,
+        "needs_interface": 90.65047577559103,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.39443616939260456,
+        "linkable": 0.20144510453796396,
+        "staged_graph": 0.3148129978040728,
+        "needs_interface": 0.08930572826535861,
+        "uncertain": 0
+      },
+      "apps": 12
+    }
+  },
+  "byProfile": {
+    "native-production": {
+      "rows": {
+        "total": 4554,
+        "supported_local": 938,
+        "linkable": 1825,
+        "staged_graph": 1232,
+        "needs_interface": 548,
+        "uncertain": 11
+      },
+      "chars": {
+        "total": 22260429,
+        "supported_local": 3906541,
+        "linkable": 11475466,
+        "staged_graph": 4668226,
+        "needs_interface": 2177830,
+        "uncertain": 32366
+      },
+      "lossMass": {
+        "total": 3303.1188084395912,
+        "supported_local": 762.5379295669757,
+        "linkable": 895.9788129965198,
+        "staged_graph": 1238.855395000986,
+        "needs_interface": 343.6300042084348,
+        "uncertain": 62.116666666666674
+      },
+      "appMacroFraction": {
+        "supported_local": 0.20213288658481657,
+        "linkable": 0.3704649101737849,
+        "staged_graph": 0.33395793509176636,
+        "needs_interface": 0.09087657440546776,
+        "uncertain": 0.0025676937441643324
+      },
+      "apps": 12
+    },
+    "obfuscated-control-flow": {
+      "rows": {
+        "total": 173,
+        "supported_local": 171,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 2,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 2223610,
+        "supported_local": 2197521,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 26089,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 92.26418184578023,
+        "supported_local": 92.26418184578023,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.9952380952380953,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0.0047619047619047615,
+        "uncertain": 0
+      },
+      "apps": 3
+    },
+    "terser-dense": {
+      "rows": {
+        "total": 481,
+        "supported_local": 450,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 31,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 5179463,
+        "supported_local": 4157997,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 1021466,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 331.61700971463256,
+        "supported_local": 321.64383378870644,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 9.973175925925926,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.9487808869252169,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0.05121911307478318,
+        "uncertain": 0
+      },
+      "apps": 3
+    }
+  },
+  "byRole": {
+    "source": {
+      "rows": {
+        "total": 5168,
+        "supported_local": 1530,
+        "linkable": 1825,
+        "staged_graph": 1232,
+        "needs_interface": 581,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 29428954,
+        "supported_local": 10059877,
+        "linkable": 11475466,
+        "staged_graph": 4668226,
+        "needs_interface": 3225385,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 3292.1833333333416,
+        "supported_local": 803.7459452014626,
+        "linkable": 895.9788129965198,
+        "staged_graph": 1238.855395000986,
+        "needs_interface": 353.6031801343608,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.29349150939530905,
+        "linkable": 0.30659254994068924,
+        "staged_graph": 0.3088854168853356,
+        "needs_interface": 0.0910305237786661,
+        "uncertain": 0
+      },
+      "apps": 12
+    },
+    "verified_repair": {
+      "rows": {
+        "total": 40,
+        "supported_local": 29,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 11
+      },
+      "chars": {
+        "total": 234548,
+        "supported_local": 202182,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 32366
+      },
+      "lossMass": {
+        "total": 434.8166666666666,
+        "supported_local": 372.7,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 62.116666666666674
+      },
+      "appMacroFraction": {
+        "supported_local": 0.8571428571428571,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0.14285714285714285
+      },
+      "apps": 7
+    }
+  },
+  "byApp": {
+    "actualbudget/actual": {
+      "rows": {
+        "total": 605,
+        "supported_local": 64,
+        "linkable": 443,
+        "staged_graph": 95,
+        "needs_interface": 3,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 8330639,
+        "supported_local": 761839,
+        "linkable": 6199205,
+        "staged_graph": 1304100,
+        "needs_interface": 65495,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111135,
+        "supported_local": 96.72945370370371,
+        "linkable": 259.88923148148257,
+        "staged_graph": 55.73245370370375,
+        "needs_interface": 1.759972222222222,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.10578512396694215,
+        "linkable": 0.7322314049586777,
+        "staged_graph": 0.15702479338842976,
+        "needs_interface": 0.0049586776859504135,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "beromir/servas": {
+      "rows": {
+        "total": 188,
+        "supported_local": 6,
+        "linkable": 36,
+        "staged_graph": 146,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 351679,
+        "supported_local": 6687,
+        "linkable": 31339,
+        "staged_graph": 313653,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111103,
+        "supported_local": 13.216312056737587,
+        "linkable": 79.29787234042554,
+        "staged_graph": 321.59692671394794,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.031914893617021274,
+        "linkable": 0.19148936170212766,
+        "staged_graph": 0.776595744680851,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "chartdb/chartdb": {
+      "rows": {
+        "total": 569,
+        "supported_local": 156,
+        "linkable": 312,
+        "staged_graph": 97,
+        "needs_interface": 4,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 3039637,
+        "supported_local": 776140,
+        "linkable": 1695151,
+        "staged_graph": 529050,
+        "needs_interface": 39296,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 0,
+        "supported_local": 0,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.2741652021089631,
+        "linkable": 0.5483304042179262,
+        "staged_graph": 0.1704745166959578,
+        "needs_interface": 0.007029876977152899,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "cheeaun/phanpy": {
+      "rows": {
+        "total": 604,
+        "supported_local": 390,
+        "linkable": 158,
+        "staged_graph": 30,
+        "needs_interface": 26,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 5264959,
+        "supported_local": 3768913,
+        "linkable": 686192,
+        "staged_graph": 185644,
+        "needs_interface": 624210,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111133,
+        "supported_local": 288.5664259259265,
+        "linkable": 92.69187037037011,
+        "staged_graph": 17.59972222222223,
+        "needs_interface": 15.253092592592598,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.6456953642384106,
+        "linkable": 0.26158940397350994,
+        "staged_graph": 0.04966887417218543,
+        "needs_interface": 0.04304635761589404,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "corentinth/it-tools": {
+      "rows": {
+        "total": 357,
+        "supported_local": 102,
+        "linkable": 117,
+        "staged_graph": 127,
+        "needs_interface": 0,
+        "uncertain": 11
+      },
+      "chars": {
+        "total": 673063,
+        "supported_local": 206293,
+        "linkable": 222563,
+        "staged_graph": 211841,
+        "needs_interface": 0,
+        "uncertain": 32366
+      },
+      "lossMass": {
+        "total": 414.11111111110796,
+        "supported_local": 103.76714836223512,
+        "linkable": 119.02702312138734,
+        "staged_graph": 129.20027296082213,
+        "needs_interface": 0,
+        "uncertain": 62.116666666666674
+      },
+      "appMacroFraction": {
+        "supported_local": 0.2857142857142857,
+        "linkable": 0.3277310924369748,
+        "staged_graph": 0.3557422969187675,
+        "needs_interface": 0,
+        "uncertain": 0.03081232492997199
+      },
+      "apps": 1
+    },
+    "drawdb-io/drawdb": {
+      "rows": {
+        "total": 547,
+        "supported_local": 43,
+        "linkable": 97,
+        "staged_graph": 407,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 1444435,
+        "supported_local": 158559,
+        "linkable": 186312,
+        "staged_graph": 1099564,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111131,
+        "supported_local": 87.99861111111109,
+        "linkable": 62.763715277777706,
+        "staged_graph": 263.34878472222135,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.07861060329067641,
+        "linkable": 0.1773308957952468,
+        "staged_graph": 0.7440585009140768,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "dullage/flatnotes": {
+      "rows": {
+        "total": 122,
+        "supported_local": 66,
+        "linkable": 25,
+        "staged_graph": 31,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 466010,
+        "supported_local": 337844,
+        "linkable": 51483,
+        "staged_graph": 76683,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111116,
+        "supported_local": 224.02732240437135,
+        "linkable": 84.85883424408019,
+        "staged_graph": 105.22495446265944,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.5409836065573771,
+        "linkable": 0.20491803278688525,
+        "staged_graph": 0.2540983606557377,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "jitsi/jitsi-meet": {
+      "rows": {
+        "total": 149,
+        "supported_local": 24,
+        "linkable": 0,
+        "staged_graph": 122,
+        "needs_interface": 3,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 191417,
+        "supported_local": 37854,
+        "linkable": 0,
+        "staged_graph": 151215,
+        "needs_interface": 2348,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111115,
+        "supported_local": 110.66762452107278,
+        "linkable": 0,
+        "staged_graph": 296.1608429118774,
+        "needs_interface": 7.282643678160919,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.1610738255033557,
+        "linkable": 0,
+        "staged_graph": 0.8187919463087249,
+        "needs_interface": 0.020134228187919462,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "lissy93/dashy": {
+      "rows": {
+        "total": 471,
+        "supported_local": 175,
+        "linkable": 220,
+        "staged_graph": 70,
+        "needs_interface": 6,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 1174597,
+        "supported_local": 316479,
+        "linkable": 466659,
+        "staged_graph": 375862,
+        "needs_interface": 15597,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 0,
+        "supported_local": 0,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.37154989384288745,
+        "linkable": 0.46709129511677283,
+        "staged_graph": 0.14861995753715498,
+        "needs_interface": 0.012738853503184714,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "nolanlawson/pinafore": {
+      "rows": {
+        "total": 441,
+        "supported_local": 306,
+        "linkable": 83,
+        "staged_graph": 22,
+        "needs_interface": 30,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 3342751,
+        "supported_local": 2693627,
+        "linkable": 91920,
+        "staged_graph": 25019,
+        "needs_interface": 532185,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 0,
+        "supported_local": 0,
+        "linkable": 0,
+        "staged_graph": 0,
+        "needs_interface": 0,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.6938775510204082,
+        "linkable": 0.18820861678004536,
+        "staged_graph": 0.049886621315192746,
+        "needs_interface": 0.06802721088435375,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "pocketbase/pocketbase": {
+      "rows": {
+        "total": 549,
+        "supported_local": 34,
+        "linkable": 24,
+        "staged_graph": 2,
+        "needs_interface": 489,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 1855994,
+        "supported_local": 43855,
+        "linkable": 29745,
+        "staged_graph": 20346,
+        "needs_interface": 1762048,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.11111111111313,
+        "supported_local": 79.65144526445265,
+        "linkable": 15.586469864698639,
+        "staged_graph": 1.298872488724887,
+        "needs_interface": 317.5743234932366,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.061930783242258654,
+        "linkable": 0.04371584699453552,
+        "staged_graph": 0.0036429872495446266,
+        "needs_interface": 0.8907103825136612,
+        "uncertain": 0
+      },
+      "apps": 1
+    },
+    "silverbulletmd/silverbullet": {
+      "rows": {
+        "total": 606,
+        "supported_local": 193,
+        "linkable": 310,
+        "staged_graph": 83,
+        "needs_interface": 20,
+        "uncertain": 0
+      },
+      "chars": {
+        "total": 3528321,
+        "supported_local": 1153969,
+        "linkable": 1814897,
+        "staged_graph": 375249,
+        "needs_interface": 184206,
+        "uncertain": 0
+      },
+      "lossMass": {
+        "total": 414.1111111111133,
+        "supported_local": 171.82160185185145,
+        "linkable": 181.86379629629636,
+        "staged_graph": 48.69256481481485,
+        "needs_interface": 11.73314814814815,
+        "uncertain": 0
+      },
+      "appMacroFraction": {
+        "supported_local": 0.3184818481848185,
+        "linkable": 0.5115511551155115,
+        "staged_graph": 0.13696369636963696,
+        "needs_interface": 0.033003300330033,
+        "uncertain": 0
+      },
+      "apps": 1
+    }
+  },
+  "legacyAgreement": {
+    "all": {
+      "rows": 4902,
+      "legacyFlagged": 3785,
+      "scopeAwareFlagged": 3610,
+      "agree": 4431,
+      "legacyOnly": 323,
+      "scopeAwareOnly": 148
+    },
+    "native": {
+      "rows": 4529,
+      "legacyFlagged": 3493,
+      "scopeAwareFlagged": 3593,
+      "agree": 4333,
+      "legacyOnly": 48,
+      "scopeAwareOnly": 148
+    }
+  },
+  "omittedDefinitionKinds": {
+    "var": 3870,
+    "hoisted": 5180,
+    "let": 2209,
+    "param": 1029,
+    "const": 1999,
+    "local": 4
+  },
+  "omittedDefinitionScopes": {
+    "program": 9339,
+    "function": 4860,
+    "block": 92
+  },
+  "reasons": {
+    "omitted_local_definitions_resolved_by_closure": 2222,
+    "complete_dependency_context_bound": 1232,
+    "closure_has_unknown_runtime_names": 397,
+    "unknown_runtime_names": 456,
+    "no_matching_pair_row": 11
+  },
+  "unknownRuntimeNames": [
+    {
+      "name": "app",
+      "rows": 294
+    },
+    {
+      "name": "t",
+      "rows": 197
+    },
+    {
+      "name": "store",
+      "rows": 93
+    },
+    {
+      "name": "APP",
+      "rows": 77
+    },
+    {
+      "name": "watch",
+      "rows": 42
+    },
+    {
+      "name": "cookieStore",
+      "rows": 14
+    },
+    {
+      "name": "NodeFilter",
+      "rows": 8
+    },
+    {
+      "name": "Animation",
+      "rows": 5
+    },
+    {
+      "name": "HTMLBodyElement",
+      "rows": 5
+    },
+    {
+      "name": "config",
+      "rows": 5
+    },
+    {
+      "name": "client",
+      "rows": 5
+    },
+    {
+      "name": "__BENCHMARK",
+      "rows": 4
+    },
+    {
+      "name": "tinymce",
+      "rows": 3
+    },
+    {
+      "name": "route",
+      "rows": 2
+    },
+    {
+      "name": "navigation",
+      "rows": 2
+    },
+    {
+      "name": "Prism",
+      "rows": 2
+    },
+    {
+      "name": "ApiClient",
+      "rows": 2
+    },
+    {
+      "name": "NodeList",
+      "rows": 2
+    },
+    {
+      "name": "Highlight",
+      "rows": 1
+    },
+    {
+      "name": "CloseWatcher",
+      "rows": 1
+    },
+    {
+      "name": "interfaceConfig",
+      "rows": 1
+    },
+    {
+      "name": "JitsiMeetJS",
+      "rows": 1
+    },
+    {
+      "name": "uPlot",
+      "rows": 1
+    }
+  ],
+  "closure": {
+    "linkedRows": 2222,
+    "units": {
+      "n": 2222,
+      "median": 6,
+      "p90": 33,
+      "max": 125
+    },
+    "chars": {
+      "n": 2222,
+      "median": 2545,
+      "p90": 16570,
+      "max": 31898
+    }
+  },
+  "pairFiles": [
+    {
+      "file": "apps/actualbudget__actual/pairs-native.jsonl",
+      "sha256": "42b0a1783b04cd5b5f82682d62aa089ac765b17c216e3e40ad208b7553531bf4"
+    },
+    {
+      "file": "apps/beromir__servas/pairs-native.jsonl",
+      "sha256": "b84289d83c557243da950760f30a35e2b5fe8583655959e6e8305b4fc10081ed"
+    },
+    {
+      "file": "apps/cheeaun__phanpy/pairs-native.jsonl",
+      "sha256": "f27f2c095ffcb699cee334fb170295a02228c139023eb46121d1cb72563d2283"
+    },
+    {
+      "file": "apps/cheeaun__phanpy/pairs-obfuscated-control-flow.jsonl",
+      "sha256": "8c39aa7b6ec57c688eaf96762d92c8794f5d4036d284fcd4d66200f5dd7b7bff"
+    },
+    {
+      "file": "apps/cheeaun__phanpy/pairs-terser-dense.jsonl",
+      "sha256": "2c3b64d672b62f8535b710301d26a7bb9792bd2dae151f557fb5c5c1d8530fbf"
+    },
+    {
+      "file": "apps/corentinth__it-tools/pairs-native.jsonl",
+      "sha256": "61031ce67113ae5deb0b7e47660065d8bc1a94870317f3fabc8b60f6c18b33c7"
+    },
+    {
+      "file": "apps/drawdb-io__drawdb/pairs-native.jsonl",
+      "sha256": "82eb752947e1c8c4fd0e814ed78918ed2e7b5d4fee0cd61bed921cad143cb095"
+    },
+    {
+      "file": "apps/dullage__flatnotes/pairs-native.jsonl",
+      "sha256": "4601b05c5f35bc4fb6efae321be0c6088be0160e52861a1ecb1f3bb3b24d9e6f"
+    },
+    {
+      "file": "apps/dullage__flatnotes/pairs-obfuscated-control-flow.jsonl",
+      "sha256": "3dd7f63427879c494adc45fce05c9e18ec0877d0b757034b21945f37ad38c417"
+    },
+    {
+      "file": "apps/dullage__flatnotes/pairs-terser-dense.jsonl",
+      "sha256": "19cd1d13a03b7f4d1c5f3027a1569e6ad2bbe80acb3387627918a4c1b3249127"
+    },
+    {
+      "file": "apps/jitsi__jitsi-meet/pairs-native.jsonl",
+      "sha256": "12f0e468a698b1d8e74d082bc89f683dd0f101b3683a9067de82c4cb3bd998d4"
+    },
+    {
+      "file": "apps/pocketbase__pocketbase/pairs-native.jsonl",
+      "sha256": "0df996fde66d941894f731c54673726ac8a7fc9d51bdf5ed831acd87dd91c829"
+    },
+    {
+      "file": "apps/silverbulletmd__silverbullet/pairs-native.jsonl",
+      "sha256": "bd02968c9dd50a244f2dcf4c3207fc2b34f8b667bb3b714541ad519f9ac6a039"
+    },
+    {
+      "file": "apps/chartdb__chartdb/pairs-native.jsonl",
+      "sha256": "8e2f96be0f2218ba0523d00f1eae5218d7b78953cb707ecdd517de9e20dada35"
+    },
+    {
+      "file": "apps/lissy93__dashy/pairs-native.jsonl",
+      "sha256": "3fa7aba671a722241503b1e037a939952c363a1be14508fdd9a462e40b176c61"
+    },
+    {
+      "file": "apps/nolanlawson__pinafore/pairs-native.jsonl",
+      "sha256": "b5c5ac614e1dd2e3ec7dc1a7ff9d7f654a6aae3a6c59e935363199c7f0900d7c"
+    },
+    {
+      "file": "apps/nolanlawson__pinafore/pairs-obfuscated-control-flow.jsonl",
+      "sha256": "3ead6624428fe4300dd3c8c2401c2036613da589353dd06c5cd9fb9e5a03a353"
+    },
+    {
+      "file": "apps/nolanlawson__pinafore/pairs-terser-dense.jsonl",
+      "sha256": "00376cb003a81f5da38bdf0069b984cac8e3757e8df144f3f80a6e87adaa0134"
+    }
+  ],
+  "fingerprints": {
+    "research/scripts/audit_source_context.mjs": "343be6448185681e4dfe7dfceea14e6897b1f7924aa50f189c8d26a9b362755f",
+    "research/context_graph.mjs": "0781a9f1eadd34c44058ff8f1640e3755957177e6d016654d900cf474408479c",
+    "research/compiled_context.mjs": "484deef98bd3a7f21ee54720cdd46aed1ed291808d8b6ec18ae824e540f93e64",
+    "research/package-lock.json": "e1fdfa8d38914567c5a43ce8a1192b0f6ef7d647c6027114b0d00aa9c9df47da"
+  },
+  "node": "v24.15.0"
+}

@@ -1,41 +1,152 @@
-"""Source maps for shipped JavaScript assets: the `/v1/map` contract.
+"""SourceMedic `POST /v1/map`: whole-bundle structural restoration -> validated Source Map v3.
 
-One request maps one asset. The response's `source_map` is a Source Map v3 whose generated file is
-the shipped asset, byte for byte, and whose sources (with `sourcesContent`) are the best readable
-code SourceMedic has for it. `origin` says where that code came from:
+One request maps one shipped JavaScript asset (with optional page HTML/URL and live screenshot).
+The response's `source_map` is a Source Map v3 whose generated file is the shipped asset, byte for
+byte, and whose `sources` (with `sourcesContent`) are the recovered, readable source files:
 
-- `native`: the asset shipped with its own map and the map passed `check-native-map`; it is
-  returned unchanged and points at the authored sources.
-- `recovered`: the asset was healed (renamed, deobfuscated, unbundled into modules, verified);
-  the map points at the recovered files and its `names` carry the recovered identifiers.
-- `normalized`: healing was not requested or did not verify; the map points at deobfuscated and
-  normalized code with the shipped names. No model is involved.
-
-`report` gives token and identifier coverage of the shipped asset. Tokens a transformation removed
-(decoded string-array calls, dead code) are unmapped rather than mapped approximately.
+- `native`: the asset shipped with a valid source map passing `check-native-map`; returned unchanged.
+- `recovered`: whole-bundle top-down cluster-joint structural restoration (`StructuralRestorer`:
+  Layer-1 deterministic lifting + `DomEventGraph` + `BundleContextEngine` + `LatentTypeRegistry` +
+  `partitionBundle` + guided multimodal cluster restoration + per-unit verification ratchet +
+  `source_map_tools.mjs::buildShippedMap`).
+- `normalized`: deterministic Layer-1 lifted & formatted map with zero LLM tokens (used when
+  `mode == "normalized"`, in `--mock-mode`, or as an `auto` fallback if recovery fails).
 """
 from __future__ import annotations
 
+import base64
 import json
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
 import re
-from typing import Any
+import subprocess
+import tempfile
+import time
+from typing import Any, Callable
 
-from heal_service import BadRequestError, HealService, SCHEMA_VERSION as HEAL_SCHEMA_VERSION  # noqa: F401
+from structural_restorer import StructuralRestorer
 
+HERE = Path(__file__).resolve().parent
 MAP_SCHEMA_VERSION = "sourcemedic.map.v1"
+MODEL_ALIAS = "athelas-26b"
 MAP_MODES = ("auto", "native", "recovered", "normalized")
-# Heal options a map request may pass through to `/v1/heal`.
-HEAL_PASSTHROUGH = ("use_csp", "csp_rounds", "z3_topk", "solver", "refine", "auto_escalate", "max_segments",
-                    "max_sub_slices", "pinned_v1_symbols", "pinned_virtual_path", "verify_parity",
-                    "function_probes", "parity_harness")
+MAX_SCREENSHOT_DATA_URL_BYTES = int(1.5 * 1024 * 1024)
+MAX_SCREENSHOT_PIXELS = 4096 * 4096
+
+ALLOWED_MAP_FIELDS = frozenset({
+    "code",
+    "filename",
+    "mode",
+    "sourcemap",
+    "native_min_coverage",
+    "page",
+    "screenshot_data_url",
+    "verify_parity",
+    "parity_harness",
+    "function_probes",
+    "max_cluster_units",
+    "max_revisits",
+    "max_repairs",
+    "allow_tested",
+})
+
+ISOLATION_PROBE = """
+import { runIsolated } from './isolated_execution.mjs';
+const result = runIsolated('decoder', { preambleCode: '', calls: [], maxCalls: 0, timeoutMs: 100 }, { timeoutMs: 10000 });
+if (!result || typeof result.glossary !== 'object') throw new Error('unexpected isolated worker reply');
+process.stdout.write(JSON.stringify({ node: process.version }));
+"""
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP request body or embedded data URL exceeds size limits (HTTP 413)."""
+
+
+class BadRequestError(ValueError):
+    """Raised when an HTTP request violates API input safety constraints (HTTP 400)."""
+
+
+def check_runtime_isolation(timeout_s: float = 20.0) -> dict[str, Any]:
+    """Run one no-op job through the Bubblewrap boundary used for runtime parity checks."""
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", ISOLATION_PROBE],
+            cwd=HERE,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"available": False, "error": f"{type(error).__name__}: {error}"[:300]}
+    if proc.returncode != 0:
+        lines = [line.strip() for line in (proc.stderr or "").splitlines() if line.strip()]
+        errors = [line for line in lines if "Error" in line or "error" in line] or lines
+        return {"available": False, "error": (errors[-1] if errors else f"exit {proc.returncode}")[:300]}
+    try:
+        node = json.loads(proc.stdout).get("node")
+    except ValueError:
+        node = None
+    return {"available": True, "node": node, "checked_ms": round((time.monotonic() - t0) * 1000, 1)}
+
+
+def decode_screenshot_data_url(data_url: str) -> str | None:
+    """Decode `data:image/...;base64,...` into a temporary PNG resized <= 640x400."""
+    raw = str(data_url or "").strip()
+    if not raw.startswith("data:image/"):
+        return None
+    comma_idx = raw.find(",")
+    if comma_idx < 0:
+        return None
+    header = raw[:comma_idx].lower()
+    b64_part = raw[comma_idx + 1 :]
+    if ";base64" not in header:
+        return None
+    try:
+        img_bytes = base64.b64decode(b64_part, validate=False)
+    except ValueError:
+        return None
+    fd, tmp_path = tempfile.mkstemp(prefix="sourcemedic-shot-", suffix=".png")
+    os.close(fd)
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(img_bytes)) as im:
+            if im.width * im.height > MAX_SCREENSHOT_PIXELS:
+                raise ValueError("screenshot dimensions too large")
+            im.thumbnail((640, 400))
+            im.convert("RGB").save(tmp_path, format="PNG", optimize=True)
+        return tmp_path
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        return None
+
+
+def decode_http_screenshot(body: dict[str, Any]) -> str | None:
+    """Reject raw `screenshot_path` over HTTP and decode a bounded `screenshot_data_url` (<= 1.5 MiB)."""
+    if body.get("screenshot_path"):
+        raise BadRequestError("screenshot_path_forbidden: pass screenshot_data_url instead of local filesystem paths")
+    raw_url = body.get("screenshot_data_url")
+    if not raw_url:
+        return None
+    url_str = str(raw_url)
+    if len(url_str.encode("utf-8")) > MAX_SCREENSHOT_DATA_URL_BYTES:
+        raise PayloadTooLargeError(f"screenshot_data_url exceeds {MAX_SCREENSHOT_DATA_URL_BYTES} bytes limit")
+    tmp_path = decode_screenshot_data_url(url_str)
+    if tmp_path is None:
+        raise BadRequestError("invalid_screenshot_data_url")
+    return tmp_path
 
 
 def virtual_path_for(filename: str) -> str:
     """`src/<asset stem>.js` for the normalized fallback's single source."""
     stem = PurePosixPath(str(filename or "app.js").replace("\\", "/")).name or "app.js"
     stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem)
-    if not stem.endswith((".js", ".mjs", ".cjs")):
+    if not stem.endswith((".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")):
         stem += ".js"
     return "src/" + stem
 
@@ -43,10 +154,28 @@ def virtual_path_for(filename: str) -> str:
 def validate_map_request(body: dict[str, Any]) -> None:
     if not isinstance(body, dict):
         raise BadRequestError("body must be a JSON object")
+    if "screenshot_path" in body:
+        raise BadRequestError("screenshot_path_forbidden: pass screenshot_data_url instead of local filesystem paths")
+    unknown = set(body) - ALLOWED_MAP_FIELDS
+    if unknown:
+        raise BadRequestError("unknown map option: " + ", ".join(sorted(unknown)))
     if not isinstance(body.get("code"), str) or not body["code"].strip():
         raise BadRequestError("code must be a nonempty string")
-    if "filename" in body and not isinstance(body["filename"], str):
-        raise BadRequestError("filename must be a string")
+    for field in ("filename", "parity_harness", "screenshot_data_url"):
+        if field in body and not isinstance(body[field], str):
+            raise BadRequestError(f"{field}_must_be_string")
+    for field in ("verify_parity", "allow_tested"):
+        if field in body and not isinstance(body[field], bool):
+            raise BadRequestError(f"{field}_must_be_boolean")
+    if "max_repairs" in body and (type(body["max_repairs"]) is not int or not 0 <= body["max_repairs"] <= 3):
+        raise BadRequestError("max_repairs_must_be_integer_0_to_3")
+    for field in ("max_cluster_units", "max_revisits"):
+        if field in body and (type(body[field]) is not int or body[field] < 1):
+            raise BadRequestError(f"{field}_must_be_positive_integer")
+    if "native_min_coverage" in body:
+        v = body["native_min_coverage"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0.0 <= float(v) <= 1.0):
+            raise BadRequestError("native_min_coverage_must_be_number_0_to_1")
     mode = body.get("mode", "auto")
     if mode not in MAP_MODES:
         raise BadRequestError("mode must be one of " + ", ".join(MAP_MODES))
@@ -55,58 +184,156 @@ def validate_map_request(body: dict[str, Any]) -> None:
         raise BadRequestError("sourcemap must be a Source Map v3 object or its JSON text")
     if mode == "native" and native is None:
         raise BadRequestError("mode native requires sourcemap")
-    unknown = set(body) - {"code", "filename", "mode", "sourcemap", "native_min_coverage", *HEAL_PASSTHROUGH}
-    if unknown:
-        raise BadRequestError("unknown map option: " + ", ".join(sorted(unknown)))
+    if "page" in body:
+        page = body["page"]
+        if not isinstance(page, dict):
+            raise BadRequestError("page_must_be_object")
+        for k in page:
+            if k not in ("html", "url"):
+                raise BadRequestError(f"unknown_page_field:{k}")
+            if not isinstance(page[k], str):
+                raise BadRequestError(f"page_{k}_must_be_string")
+    if "function_probes" in body:
+        probes = body["function_probes"]
+        if not isinstance(probes, list) or not all(
+            isinstance(p, dict)
+            and isinstance(p.get("target"), str)
+            and isinstance(p.get("args"), list)
+            and isinstance(p.get("resultArgs", []), list)
+            for p in probes
+        ):
+            raise BadRequestError("function_probes_must_be_array_of_target_args_objects")
 
 
-def map_asset(service: HealService, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
-    """Return a `sourcemedic.map.v1` result for one shipped asset."""
-    validate_map_request(body)
-    if rpc is None:
-        from node_rpc_pool import get_rpc_pool
-        rpc = get_rpc_pool()
-    code = body["code"]
-    filename = str(body.get("filename") or "app.js")
-    mode = body.get("mode", "auto")
-    base = {"schema_version": MAP_SCHEMA_VERSION, "filename": filename}
-    attempts: list[dict[str, Any]] = []
+class MapService:
+    """Whole-bundle structural restoration & Source Map v3 service (`POST /v1/map`)."""
 
-    native = body.get("sourcemap")
-    if native is not None and mode in ("auto", "native"):
-        try:
-            parsed = json.loads(native) if isinstance(native, str) else native
-        except ValueError as exc:
-            parsed, check = None, {"ok": False, "error": f"invalid_source_map: {exc}"}
-        if parsed is not None:
-            check = rpc.call("check-native-map", {"shipped": code, "map": parsed,
-                                                  "min_coverage": float(body.get("native_min_coverage", 0.5))})
-        if check.get("ok"):
-            return {**base, "ok": True, "origin": "native", "source_map": parsed, "report": check, "attempts": attempts}
-        attempts.append({"origin": "native", "error": check.get("error"), "report": check})
-        if mode == "native":
-            return {**base, "ok": False, "error": "native_map_rejected", "attempts": attempts}
+    def __init__(
+        self,
+        *,
+        get_client: Callable[[], Any],
+        mock_mode: bool = False,
+        max_tokens: int = 4096,
+        provenance: dict[str, Any] | None = None,
+        isolation: dict[str, Any] | None = None,
+    ) -> None:
+        self.get_client = get_client
+        self.mock_mode = bool(mock_mode)
+        self.max_tokens = int(max_tokens)
+        self.provenance = dict(provenance or {})
+        self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
 
-    if mode in ("auto", "recovered"):
-        heal_body = {"code": code, "filename": filename, **{k: body[k] for k in HEAL_PASSTHROUGH if k in body}}
-        healed = service.heal(heal_body)
-        if healed.get("ok") and healed.get("source_map") and (healed.get("verification") or {}).get("source_map") == "passed":
-            summary = {k: healed.get(k) for k in ("status", "model", "unbundled", "bundler", "verification", "csp",
-                                                   "name_confidence", "tokens", "latency_ms") if k in healed}
-            modules = [{"virtualPath": m.get("virtualPath"), "id": m.get("id")} for m in healed.get("modules") or []]
-            return {**base, "ok": True, "origin": "recovered", "source_map": healed["source_map"],
-                    "report": healed.get("source_map_report") or {}, "heal": summary,
-                    **({"modules": modules} if modules else {}), "attempts": attempts}
-        attempts.append({"origin": "recovered", "error": healed.get("error") or ("mock_mode" if healed.get("status") == "mock" else "source_map_unavailable"),
-                         "status": healed.get("status")})
-        if mode == "recovered":
-            return {**base, "ok": False, "error": "recovery_failed", "attempts": attempts}
+    def map_asset(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
+        """Return a `sourcemedic.map.v1` result for one shipped JS asset."""
+        t0 = time.monotonic()
+        validate_map_request(body)
+        if rpc is None:
+            from node_rpc_pool import get_rpc_pool
+            rpc = get_rpc_pool()
 
-    fallback = rpc.call("normalized-map", {"code": code, "file": PurePosixPath(filename).name,
-                                           "virtual_path": virtual_path_for(filename)})
-    if fallback.get("ok") and (fallback.get("report") or {}).get("ok"):
-        return {**base, "ok": True, "origin": "normalized", "source_map": fallback["map"],
-                "report": fallback.get("report") or {}, "deobfuscated": bool(fallback.get("deobfuscated")),
-                "attempts": attempts}
-    attempts.append({"origin": "normalized", "error": fallback.get("error") or (fallback.get("report") or {}).get("error")})
-    return {**base, "ok": False, "error": "no_source_map", "attempts": attempts}
+        code = body["code"]
+        filename = str(body.get("filename") or "app.js")
+        mode = body.get("mode", "auto")
+        base = {"schema_version": MAP_SCHEMA_VERSION, "filename": filename, "model": MODEL_ALIAS}
+        attempts: list[dict[str, Any]] = []
+
+        def finish(payload: dict[str, Any]) -> dict[str, Any]:
+            return {**base, **payload, "latency_ms": round((time.monotonic() - t0) * 1000, 2)}
+
+        # 1. Native source map check
+        native = body.get("sourcemap")
+        if native is not None and mode in ("auto", "native"):
+            try:
+                parsed = json.loads(native) if isinstance(native, str) else native
+            except ValueError as exc:
+                parsed, check = None, {"ok": False, "error": f"invalid_source_map: {exc}"}
+            if parsed is not None:
+                check = rpc.call(
+                    "check-native-map",
+                    {"shipped": code, "map": parsed, "min_coverage": float(body.get("native_min_coverage", 0.5))},
+                )
+            if check.get("ok"):
+                return finish({"ok": True, "origin": "native", "source_map": parsed, "report": check, "attempts": attempts})
+            attempts.append({"origin": "native", "error": check.get("error"), "report": check})
+            if mode == "native":
+                return finish({"ok": False, "error": "native_map_rejected", "attempts": attempts})
+
+        # 2. Whole-bundle top-down structural restoration (`StructuralRestorer`)
+        if mode in ("auto", "recovered"):
+            if body.get("verify_parity") and self.isolation.get("available") is False and not self.mock_mode:
+                err = "runtime_isolation_unavailable: " + str(self.isolation.get("error") or "")
+                attempts.append({"origin": "recovered", "error": err})
+                if mode == "recovered":
+                    return finish({"ok": False, "error": err, "attempts": attempts})
+            elif self.mock_mode:
+                attempts.append({"origin": "recovered", "error": "mock_mode"})
+                if mode == "recovered":
+                    return finish({"ok": False, "error": "recovery_unavailable_in_mock_mode", "attempts": attempts})
+            else:
+                shot_path = decode_http_screenshot(body)
+                try:
+                    client = self.get_client()
+                    restorer = StructuralRestorer(
+                        client,
+                        rpc_pool=rpc,
+                        max_tokens=self.max_tokens,
+                        max_cluster_units=int(body.get("max_cluster_units", 6)),
+                        max_revisits=int(body.get("max_revisits", 2)),
+                        max_repairs=int(body.get("max_repairs", 1)),
+                        allow_tested=bool(body.get("allow_tested", True)),
+                    )
+                    res = restorer.restore_asset(
+                        code,
+                        filename=filename,
+                        page=body.get("page"),
+                        screenshot_path=shot_path,
+                        screenshot_data_url=body.get("screenshot_data_url"),
+                        verify_parity=bool(body.get("verify_parity", False)),
+                        parity_harness=str(body.get("parity_harness") or ""),
+                        function_probes=body.get("function_probes") or [],
+                    )
+                finally:
+                    if shot_path:
+                        try:
+                            os.unlink(shot_path)
+                        except OSError:
+                            pass
+
+                if res.get("ok") and res.get("source_map") and (res.get("verification") or {}).get("source_map") == "passed":
+                    mods = [{"id": m.get("id"), "virtualPath": m.get("path")} for m in (res.get("modules") or [])]
+                    return finish({
+                        "ok": True,
+                        "origin": "recovered",
+                        "source_map": res["source_map"],
+                        "report": res.get("source_map_report") or {},
+                        "verification": res.get("verification") or {},
+                        "stats": res.get("stats") or {},
+                        "provenance": dict(self.provenance),
+                        **({"modules": mods} if mods else {}),
+                        "attempts": attempts,
+                    })
+                attempts.append({"origin": "recovered", "error": res.get("error") or "recovery_failed"})
+                if mode == "recovered":
+                    return finish({"ok": False, "error": res.get("error") or "recovery_failed", "attempts": attempts})
+
+        # 3. Deterministic Layer-1 lifted fallback (`origin: "normalized"`, 0 LLM tokens)
+        fallback = rpc.call(
+            "normalized-map",
+            {"code": code, "file": PurePosixPath(filename).name, "virtual_path": virtual_path_for(filename)},
+        )
+        if fallback.get("ok") and (fallback.get("report") or {}).get("ok"):
+            return finish({
+                "ok": True,
+                "origin": "normalized",
+                "source_map": fallback["map"],
+                "report": fallback.get("report") or {},
+                "deobfuscated": bool(fallback.get("deobfuscated")),
+                "lifted_stages": fallback.get("lifted_stages") or [],
+                "attempts": attempts,
+            })
+        attempts.append({"origin": "normalized", "error": fallback.get("error") or (fallback.get("report") or {}).get("error")})
+        return finish({"ok": False, "error": "no_source_map", "attempts": attempts})
+
+
+def map_asset(service: MapService, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
+    return service.map_asset(body, rpc=rpc)

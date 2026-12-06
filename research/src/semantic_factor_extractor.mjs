@@ -1,0 +1,1 @@
+../../service/src/semantic_factor_extractor.mjs

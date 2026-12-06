@@ -56,7 +56,9 @@ export async function collectFromDirectory(root, { maxAssets = 500 } = {}) {
   }
   if (!(await stat(root)).isDirectory()) throw new TypeError(`${root} is not a directory`);
   await walk(root);
-  return { assets, skipped };
+  let page;
+  try { page = { html: await readFile(path.join(root, 'index.html'), 'utf8') }; } catch { /* no page shell */ }
+  return { assets, skipped, ...(page ? { page } : {}) };
 }
 
 function scriptUrlsInHtml(html, base) {
@@ -149,11 +151,12 @@ export async function collectFromUrl(pageUrl, { fetch: send = globalThis.fetch, 
     assets.push(asset);
     for (const url of moduleImports(code, item.url)) if (!seen.has(url)) { seen.add(url); queue.push({ url }); }
   }
-  return { assets, skipped, inline_scripts: inline };
+  const pageContext = /html/i.test(type) ? { html: body, url: base } : undefined;
+  return { assets, skipped, inline_scripts: inline, ...(pageContext ? { page: pageContext } : {}) };
 }
 
-/** Ask the service for a map per asset, `concurrency` at a time. */
-export async function mapAssets(client, assets, { concurrency = 2, options = {}, onResult } = {}) {
+/** Ask the service for a map per asset, `concurrency` at a time; `page` ({html, url}) is naming evidence. */
+export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult } = {}) {
   const results = new Array(assets.length);
   let next = 0;
   async function worker() {
@@ -161,7 +164,7 @@ export async function mapAssets(client, assets, { concurrency = 2, options = {},
       const index = next++;
       const asset = assets[index];
       try {
-        results[index] = await client.map({ ...options, code: asset.code, filename: asset.path,
+        results[index] = await client.map({ ...options, ...(page ? { page } : {}), code: asset.code, filename: asset.path,
           ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}) });
       } catch (error) {
         results[index] = { ok: false, filename: asset.path, error: error.message, code: error.code };

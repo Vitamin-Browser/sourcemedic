@@ -5,6 +5,9 @@
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
+  "scripts": {
+    "test:source-project": "node tests/test_source_project_unit_grade.mjs && node tests/test_context_graph.mjs && python3 -m unittest tests.test_source_project_run"
+  },
   "dependencies": {
     "@babel/generator": "8.1.4",
     "@babel/parser": "8.1.3",
@@ -25,6 +28,7 @@
     "@babel/core": "7.29.16",
     "@babel/plugin-transform-private-methods": "7.29.7",
     "@babel/plugin-transform-class-properties": "7.29.7",
-    "@babel/plugin-transform-private-property-in-object": "7.29.16"
+    "@babel/plugin-transform-private-property-in-object": "7.29.16",
+    "typescript": "5.9.3"
   }
 }

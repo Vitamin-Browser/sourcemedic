@@ -71,7 +71,34 @@ deobfuscation step itself is outside the static checks. Such responses report
 
 Request runtime parity for obfuscated input whenever behavior matters.
 
-## Bundles and source maps
+## Source maps
+
+Every map SourceMedic returns has the shipped script as its generated file and
+is checked against the shipped bytes before it is returned:
+
+- Recovered and normalized maps are built by pairing tokens of the readable code
+  with tokens of the shipped script. Where a transformation kept an exact map
+  (normalization, renaming, deobfuscation), its pairs are used; the gaps are
+  filled by aligning the two token streams. A pair always joins tokens of the
+  same kind with the same text, except identifiers, which renaming changes. A
+  renamed identifier is paired only next to a matching non-identifier token, so
+  a decoded string-array call is never mapped to an unrelated name.
+- The check then reads every mapping back: each mapped shipped token must land
+  at the start of a readable token of the same kind and, apart from
+  identifiers, the same text. `verification.source_map` is `passed` only when
+  no mapping fails. `report.coverage` and `report.identifier_coverage` give the
+  shares of shipped tokens and identifiers that are mapped.
+- A map that shipped with the script is checked structurally (it points at
+  authored sources, so tokens cannot be compared): every segment must lie inside
+  the script and inside its source, and at least half the script's tokens must
+  fall under a mapping. Otherwise SourceMedic maps the script itself.
+
+Tokens that deobfuscation removed or replaced (string arrays, decoder calls,
+self-defending code) stay unmapped. A map is exact about the tokens it maps; it
+does not claim the readable code behaves like the shipped code beyond what the
+rename checks and any runtime parity establish.
+
+## Bundles
 
 The JavaScript bundle path starts above 40,000 characters and applies segment
 and slice budgets. Budget overflow rejects the request without returning
@@ -79,10 +106,11 @@ partial transformed code. Static checks cover each module's renames. Splitting
 the bundle into modules and rebuilding it with esbuild is not statically
 checked: `verification.rebundle: "passed"` means the rebuild succeeded with no
 external or out-of-tree imports. Request runtime parity for bundles to compare
-the original and rebuilt bundle's behavior. Keep each module's scoped manifest with that module.
-Rebuilt bundles currently lack an aggregate source map. Where maps are
-available, treat embedded source as sensitive if the input is sensitive.
+the original and rebuilt bundle's behavior. The response's `source_map` maps the
+original bundle to every recovered module; keep each module's scoped manifest
+with that module.
 
 Run your application tests before using returned code. Store the source,
 transformation, and verification together so a rejected or superseded result
-can be traced back to the original input.
+can be traced back to the original input. Embedded `sourcesContent` holds the
+recovered code; treat it as sensitive when the input is.
