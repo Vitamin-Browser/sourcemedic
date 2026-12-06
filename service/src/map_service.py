@@ -48,6 +48,7 @@ ALLOWED_MAP_FIELDS = frozenset({
     "max_revisits",
     "max_repairs",
     "allow_tested",
+    "prior",
 })
 
 ISOLATION_PROBE = """
@@ -184,6 +185,14 @@ def validate_map_request(body: dict[str, Any]) -> None:
         raise BadRequestError("sourcemap must be a Source Map v3 object or its JSON text")
     if mode == "native" and native is None:
         raise BadRequestError("mode native requires sourcemap")
+    if "prior" in body:
+        prior = body["prior"]
+        if not isinstance(prior, dict) or set(prior) - {"code", "source_map"}:
+            raise BadRequestError("prior must be an object with code and source_map")
+        if not isinstance(prior.get("code"), str) or not prior["code"].strip():
+            raise BadRequestError("prior_code_must_be_nonempty_string")
+        if not isinstance(prior.get("source_map"), (dict, str)):
+            raise BadRequestError("prior_source_map_must_be_source_map_v3")
     if "page" in body:
         page = body["page"]
         if not isinstance(page, dict):
@@ -291,6 +300,7 @@ class MapService:
                         verify_parity=bool(body.get("verify_parity", False)),
                         parity_harness=str(body.get("parity_harness") or ""),
                         function_probes=body.get("function_probes") or [],
+                        prior=body.get("prior"),
                     )
                 finally:
                     if shot_path:

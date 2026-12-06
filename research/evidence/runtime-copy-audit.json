@@ -17,6 +17,7 @@
     "research/src/map_service.py",
     "research/src/model_release.py",
     "research/src/node_rpc_pool.py",
+    "research/src/prior_build.mjs",
     "research/src/rename_hazards.mjs",
     "research/src/runtime_parity_verifier.mjs",
     "research/src/semantic_factor_extractor.mjs",

@@ -178,8 +178,13 @@ class StructuralRestorer:
         verify_parity: bool = False,
         parity_harness: str = "",
         function_probes: list[dict[str, Any]] | None = None,
+        prior: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run whole-bundle structural restoration on `code` and build a validated Source Map v3."""
+        """Run whole-bundle structural restoration on `code` and build a validated Source Map v3.
+
+        `prior` ({code, source_map}) is a previous build of the same asset and its map: units the
+        new build did not change take their previous recovery when it verifies, without a model call.
+        """
         default_vp = _default_virtual_path(filename)
         prep = self.rpc.call("structural-prepare", prepare_request(
             code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
@@ -227,10 +232,73 @@ class StructuralRestorer:
             entry["priority"] = max(entry["priority"], priority) + 0.1
             entry["inbox"].append(note)
 
+        def record(cid: str, uid: str, a: dict[str, Any]) -> bool:
+            """Keep a unit's assessment if it is at least as good as what the unit has; share its names."""
+            tier = tier_of(a)
+            rank = TIER_RANK[tier]
+            prev = unit_results.get(uid)
+            if prev is None or rank >= TIER_RANK[prev["tier"]]:
+                unit_results[uid] = {"code": a["code"], "verified_code": a.get("verified_code") or a["code"],
+                                     "tier": tier, "summary": a.get("summary")}
+            stats[f"units_{tier}"] += 1
+            unit_outcomes[uid] = {
+                "tier": tier, "proof": a.get("proof"),
+                **({"kept_statements": a.get("kept_statements"), "reverted_statements": a.get("reverted_statements")} if tier == "partial" else {}),
+                "issues": sorted({i.get("kind") for i in a.get("issues") or []})[:6],
+                "names": len(a.get("local_renames") or {}) + len(a.get("own_renames") or {}),
+                "rejected_names": len(a.get("rejected_names") or {}),
+                **({"from_prior": True} if a.get("from_prior") else {}),
+            }
+            gain = False
+            for orig, new in (a.get("own_renames") or {}).items():
+                key = f"{uid}|{orig}"
+                if (symbol_renames.get(key) or {}).get("to") != new:
+                    symbol_renames[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
+                    known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
+                    gain = True
+            for orig, new in (a.get("prop_proposals") or {}).items():
+                property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank}
+            # Names given to other units' functions are top-down evidence for them.
+            for orig, new in (a.get("callee_proposals") or {}).items():
+                callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
+                for target in sym_to_cids.get(orig, ()):
+                    wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": orig, "proposed_name": new})
+            return gain
+
+        # A previous build's recovery of units this build did not change, verified like a model
+        # answer. A unit it proves (or tests, where allowed) is done; the model sees the rest, with
+        # the names the previous build carried as known names.
+        settled: set[str] = set()
+        if prior:
+            found = self.rpc.call("prior-candidates", {"shipped": code, "unit_spans": unit_spans,
+                                                        "prior_code": prior.get("code"), "prior_map": prior.get("source_map")})
+            cid_of = {uid: c["id"] for c in clusters for uid in c.get("unitIds") or []}
+            stats["prior_units_changed"] = int(found.get("changed") or 0)
+            for uid, cand in (found.get("candidates") or {}).items():
+                span = unit_spans.get(uid) or {}
+                if not span.get("code"):
+                    continue
+                a = self._assess({"unit_id": uid}, span["code"], cand)
+                a["from_prior"] = True
+                stats["prior_units_matched"] += 1
+                if tier_of(a) in ("proven", "tested"):
+                    record(cid_of.get(uid, "prior"), uid, a)
+                    settled.add(uid)
+                    stats["prior_units_reused"] += 1
+            for c in clusters:
+                pack = packs_by_cid.get(c["id"])
+                if pack is not None:
+                    packs_by_cid[c["id"]] = {**pack, "units": [u for u in pack.get("units") or [] if u["unit_id"] not in settled]}
+            for c in clusters:
+                if not packs_by_cid.get(c["id"], {}).get("units"):
+                    dirty.pop(c["id"], None)
+
         while dirty:
             cid = max(dirty, key=lambda k: dirty[k]["priority"])
             entry = dirty.pop(cid)
             visits[cid] = visits.get(cid, 0) + 1
+            if not packs_by_cid[cid].get("units"):
+                continue
 
             pack = prompt_pack(packs_by_cid[cid], rewritten={k: v["code"] for k, v in unit_results.items()},
                                callee_votes=callee_hints_store, known_connected=known_connected, inbox=entry["inbox"])
@@ -296,36 +364,10 @@ class StructuralRestorer:
 
             cluster_gain = bool(newly_named_types)
             for uid in unit_ids:
-                a = assessed[uid]
-                tier = tier_of(a)
-                rank = TIER_RANK[tier]
-                prev = unit_results.get(uid)
-                if prev is None or rank >= TIER_RANK[prev["tier"]]:
-                    unit_results[uid] = {"code": a["code"], "verified_code": a.get("verified_code") or a["code"],
-                                         "tier": tier, "summary": a.get("summary")}
-                stats[f"units_{tier}"] += 1
-                if tier != first_tiers[uid]:
+                if record(cid, uid, assessed[uid]):
+                    cluster_gain = True
+                if tier_of(assessed[uid]) != first_tiers[uid]:
                     stats["units_improved_by_repair"] += 1
-                unit_outcomes[uid] = {
-                    "tier": tier, "proof": a.get("proof"),
-                    **({"kept_statements": a.get("kept_statements"), "reverted_statements": a.get("reverted_statements")} if tier == "partial" else {}),
-                    "issues": sorted({i.get("kind") for i in a.get("issues") or []})[:6],
-                    "names": len(a.get("local_renames") or {}) + len(a.get("own_renames") or {}),
-                    "rejected_names": len(a.get("rejected_names") or {}),
-                }
-                for orig, new in (a.get("own_renames") or {}).items():
-                    key = f"{uid}|{orig}"
-                    if (symbol_renames.get(key) or {}).get("to") != new:
-                        symbol_renames[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
-                        known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
-                        cluster_gain = True
-                for orig, new in (a.get("prop_proposals") or {}).items():
-                    property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank}
-                # Names the model gave other units' functions are top-down evidence for them.
-                for orig, new in (a.get("callee_proposals") or {}).items():
-                    callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
-                    for target in sym_to_cids.get(orig, ()):
-                        wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": orig, "proposed_name": new})
 
             for callee_sym, hinfo in (parsed.get("callee_hints") or {}).items():
                 hname = hinfo.get("name") if isinstance(hinfo, dict) else (hinfo if isinstance(hinfo, str) else None)
@@ -394,6 +436,7 @@ class StructuralRestorer:
             "verification": verification,
             "stats": {
                 **{k: stats.get(k, 0) for k in ("model_calls", "repair_calls", "tokens", "types_named", "callee_hints_emitted", "units_improved_by_repair")},
+                **({k: stats.get(k, 0) for k in ("prior_units_matched", "prior_units_reused", "prior_units_changed")} if prior else {}),
                 "clusters": len(clusters),
                 "renames_applied": whole.get("renames_applied", 0),
                 "renames_skipped": len(whole.get("renames_skipped") or {}),

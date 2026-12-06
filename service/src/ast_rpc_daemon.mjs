@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { normalizeJs } from './js_normalizer.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
+import { priorCandidates } from './prior_build.mjs';
 import { buildShippedMap, buildReadableMap, checkNativeMap, lexJs, alignTokens } from './source_map_tools.mjs';
 import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
@@ -191,6 +192,11 @@ async function dispatch(method, params = {}) {
         type_registry: prop.typeRegistry.toJSON(),
         dom_event_graph: engine.domEventGraph.toJSON(),
       };
+    }
+    case 'prior-candidates': {
+      // Units the new build shares with a previous one, and the previous recovery of each.
+      return { ok: true, ...priorCandidates({ shipped: String(params.shipped || ''), unitSpans: params.unit_spans || {},
+        priorCode: params.prior_code, priorMap: params.prior_map }) };
     }
     case 'structural-verify-unit': {
       // What to keep from the model's rewrite of one unit, and feedback for a repair round.

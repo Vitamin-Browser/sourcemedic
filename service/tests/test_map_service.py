@@ -140,6 +140,36 @@ class MapTests(unittest.TestCase):
         self.assertEqual(body["stats"]["properties_renamed"], 2)
         self.assertEqual(body["verification"]["rename_check"], "passed")
 
+    def test_a_new_build_reuses_the_previous_recovery_of_unchanged_units(self):
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        first = "function a(b){return b+1}function g(b){return b.h*b.w}console.log(a(2),g({h:1,w:2}));\n"
+        status, one = self.post(url, {"code": first, "filename": "app.min.js"})
+        self.assertEqual(status, 200, one)
+        self.assertIn("function addOne(amount)", one["source_map"]["sourcesContent"][0])
+        prior = {"code": first, "source_map": one["source_map"]}
+        # The next deploy: the minifier picked other names; nothing else changed. The fixture model
+        # does not know `q` or `k`, so their names can only come from the previous build.
+        second = "function q(z){return z+1}function k(z){return z.h*z.w}console.log(q(2),k({h:1,w:2}));\n"
+        status, two = self.post(url, {"code": second, "filename": "app.min.js", "prior": prior})
+        self.assertEqual(status, 200, two)
+        source = two["source_map"]["sourcesContent"][0]
+        self.assertIn("function addOne(amount)", source)
+        self.assertIn("return rect.height * rect.width", source)
+        self.assertEqual((two["stats"]["prior_units_reused"], two["stats"]["model_calls"]), (2, 0))
+        self.assertEqual(two["report"]["identifier_coverage"], 1)
+        # A changed unit goes to the model; the unchanged one keeps its previous name.
+        third = "function q(z){return z+2}function k(z){return z.h*z.w}console.log(q(2),k({h:1,w:2}));\n"
+        status, three = self.post(url, {"code": third, "filename": "app.min.js", "prior": prior})
+        self.assertEqual(status, 200, three)
+        source = three["source_map"]["sourcesContent"][0]
+        self.assertIn("function area(rect)", source)
+        self.assertIn("z + 2", source)
+        self.assertEqual(three["stats"]["prior_units_reused"], 1)
+        self.assertGreaterEqual(three["stats"]["prior_units_changed"], 1)
+        status, bad = self.post(url, {"code": second, "prior": {"code": first}})
+        self.assertEqual(status, 400)
+
     def test_a_rewrite_that_changes_behaviour_never_reaches_the_map(self):
         # The fixture model rewrites every unit other than `a` as `return 0`.
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
