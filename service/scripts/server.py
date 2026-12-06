@@ -118,7 +118,8 @@ class ModelServerRuntime:
         self.draining = False
         self.heal_service = HealService(
             get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens,
-            provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model})
+            provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model},
+            csp_overrides=json.loads(args.csp_overrides) if args.csp_overrides else None)
 
         if not self.mock_mode:
             # Initialize the inference client eagerly so authentication or configuration errors fail at startup.
@@ -215,6 +216,7 @@ class ModelServerRuntime:
             "distinct_checkpoints": 1 if ckpt else 0,
             "loaded_clients": int(loaded),
             "inference_budget": {"effort": self.effort, "max_tokens": self.max_tokens},
+            "csp_overrides": self.heal_service.csp_overrides or None,
             "capabilities": {
                 "runtime_isolation": self.isolation.get("available"),
                 "runtime_isolation_error": None if self.isolation.get("available") else self.isolation.get("error"),
@@ -499,6 +501,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--effort", type=float, default=0.0, help="Reasoning effort (default: 0.0)")
     ap.add_argument("--max-tokens", type=int, default=2048, help="Max generation tokens (default: 2048)")
+    ap.add_argument("--csp-overrides", default=os.environ.get("SOURCEMEDIC_CSP_OVERRIDES", ""),
+                    help="JSON object of CSP settings (use_csp, solver, z3_topk, csp_rounds, refine, auto_escalate) "
+                         "that override every request (default: $SOURCEMEDIC_CSP_OVERRIDES)")
     ap.add_argument("--release-manifest", default="", help="Optional path to config/release_manifest.json for provenance exposure")
     ap.add_argument("--require-isolation", action="store_true",
                     help="Exit at startup unless the Bubblewrap runtime-isolation self-check passes")

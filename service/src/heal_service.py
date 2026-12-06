@@ -271,18 +271,40 @@ CSP_PRESETS = {
 DEFAULT_USE_CSP = True
 
 
-def resolve_csp_options(body: dict[str, Any]) -> dict[str, Any]:
-    """Effective collision-resolution and refinement settings for one request."""
-    use_csp = bool(body.get("use_csp", DEFAULT_USE_CSP))
+CSP_FIELDS = ("use_csp", "solver", "z3_topk", "csp_rounds", "refine", "auto_escalate")
+
+
+def resolve_csp_options(body: dict[str, Any], overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Effective collision-resolution and refinement settings for one request.
+
+    `overrides` are operator settings that win over the request, for example to cap model calls
+    or to run an ablation through an unchanged client. `use_csp` there selects the preset.
+    """
+    merged = {**body, **(overrides or {})}
+    use_csp = bool(merged.get("use_csp", DEFAULT_USE_CSP))
     options = {"use_csp": use_csp, **CSP_PRESETS[use_csp]}
     for field in ("solver", "refine", "auto_escalate"):
-        if field in body:
-            options[field] = body[field]
-    if "csp_rounds" in body:
-        options["csp_rounds"] = min(max(0, int(body["csp_rounds"])), 3)
-    if "z3_topk" in body:
-        options["z3_topk"] = min(max(1, int(body["z3_topk"])), 3)
+        if field in merged:
+            options[field] = merged[field]
+    if "csp_rounds" in merged:
+        options["csp_rounds"] = min(max(0, int(merged["csp_rounds"])), 3)
+    if "z3_topk" in merged:
+        options["z3_topk"] = min(max(1, int(merged["z3_topk"])), 3)
+    if overrides:
+        options["operator_overrides"] = sorted(overrides)
     return options
+
+
+def validate_csp_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
+    """Check operator CSP overrides with the request rules; raises ValueError."""
+    unknown = sorted(set(overrides) - set(CSP_FIELDS))
+    if unknown:
+        raise ValueError("unknown CSP override fields: " + ", ".join(unknown))
+    try:
+        validate_heal_request(overrides)
+    except BadRequestError as error:
+        raise ValueError(str(error)) from error
+    return dict(overrides)
 
 
 def validate_heal_request(body: dict[str, Any]) -> None:
@@ -319,8 +341,10 @@ class HealService:
     """
 
     def __init__(self, *, get_client: Callable[[], Any], mock_mode: bool = False, max_tokens: int = 2048,
-                 provenance: dict[str, Any] | None = None, isolation: dict[str, Any] | None = None) -> None:
+                 provenance: dict[str, Any] | None = None, isolation: dict[str, Any] | None = None,
+                 csp_overrides: dict[str, Any] | None = None) -> None:
         self.get_client = get_client
+        self.csp_overrides = validate_csp_overrides(csp_overrides or {})
         self.mock_mode = bool(mock_mode)
         self.max_tokens = int(max_tokens)
         self.provenance = dict(provenance or {})
@@ -363,7 +387,7 @@ class HealService:
             if rewrite_reflection and (html.strip() or len(code) > UNBUNDLE_THRESHOLD_CHARS):
                 return finish({"ok": False, "status": "rejected", "complete": False,
                     "error": "reflection_rewrite_requires_single_js_module_or_browser_workspace"})
-            csp = resolve_csp_options(body)
+            csp = resolve_csp_options(body, self.csp_overrides)
             harness = CSPRefinementHarness(client=self.get_client(),
                 max_csp_rounds=csp["csp_rounds"], z3_topk=csp["z3_topk"], guided=False, solver=csp["solver"],
                 auto_escalate=csp["auto_escalate"], refine_low_conf=csp["refine"],

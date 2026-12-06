@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from csp_refinement_harness import name_confidence, select_refinement_targets  # noqa: E402
 from guided_inference import extract_symbol_logprobs  # noqa: E402
-from heal_service import BadRequestError, resolve_csp_options, validate_heal_request  # noqa: E402
+from heal_service import BadRequestError, resolve_csp_options, validate_csp_overrides, validate_heal_request  # noqa: E402
 from z3_maxsmt_solver import candidate_cost, solve_maxsmt_assignment  # noqa: E402
 
 
@@ -85,6 +85,16 @@ class Options(unittest.TestCase):
                           'auto_escalate': False})
         full = resolve_csp_options({'use_csp': True, 'z3_topk': 9, 'refine': False, 'solver': 'greedy'})
         self.assertEqual((full['z3_topk'], full['refine'], full['solver'], full['csp_rounds']), (3, False, 'greedy', 2))
+
+    def test_operator_overrides_win(self):
+        options = resolve_csp_options({'use_csp': False, 'z3_topk': 1}, {'use_csp': True, 'z3_topk': 3})
+        self.assertEqual((options['use_csp'], options['csp_rounds'], options['z3_topk'], options['refine']), (True, 2, 3, True))
+        self.assertEqual(options['operator_overrides'], ['use_csp', 'z3_topk'])
+        self.assertNotIn('operator_overrides', resolve_csp_options({}))
+        with self.assertRaises(ValueError):
+            validate_csp_overrides({'solver': 'sat'})
+        with self.assertRaises(ValueError):
+            validate_csp_overrides({'code': 'x'})
 
     def test_validation(self):
         with self.assertRaises(BadRequestError):
