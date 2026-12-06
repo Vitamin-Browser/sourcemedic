@@ -255,6 +255,15 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     return null;
   };
   const pinned = new Map(); // key -> why its text must stay (it is written somewhere a rename cannot reach)
+  // Code compiled from strings in the global scope (`Function`, indirect `eval`, string timers)
+  // sees none of the file's local bindings: it gets what it is handed (which escapes, as it is an
+  // unknown function) and the globals, which in a script include every top-level binding. A
+  // known text also names keys, which keep their names.
+  let reachesGlobals = false;
+  const globalCode = (text) => {
+    reachesGlobals = true;
+    if (text) for (const word of text.match(/[A-Za-z_$][\w$]*/g) || []) pinned.set(word, 'key_in_string');
+  };
   // `'k' in o`, `o.hasOwnProperty('k')`: a test of one key, written as a string.
   const testsKey = (keyPath, objNode) => {
     if (keyPath?.isStringLiteral()) pinned.set(keyPath.node.value, 'key_in_string');
@@ -292,7 +301,16 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       if (e.name === 'undefined') return;
       const b = bindingOf(path, e.name);
       if (b) edge(varNode(b), out);
-      else if (e.name === 'eval' || e.name === 'Function') { hazard ||= e.name; add(out, TOP); }
+      else if (e.name === 'eval' || e.name === 'Function') {
+        // Reading `Function.prototype`, `x instanceof Function` or `typeof eval` compiles nothing;
+        // any other use may hand the compiler to code the analysis cannot see.
+        const parent = path.parentPath;
+        const harmless = (parent.isMemberExpression({ object: e }) && !parent.node.computed && parent.node.property.name === 'prototype')
+          || (parent.isBinaryExpression({ operator: 'instanceof', right: e })) || parent.isUnaryExpression({ operator: 'typeof' })
+          || ((parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === e);
+        if (!harmless) globalCode(null);
+        add(out, TOP);
+      }
       else if (e.name === 'arguments') {
         const fn = path.findParent((p) => p.isFunction() && !p.isArrowFunctionExpression());
         edge(fn ? functionOf(fn).argumentsNode : topNode, out);
@@ -322,7 +340,8 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       if (key === null) { reflected.push(obj); load(obj, '*', out); ev(path.get('property')); return; }
       if (!t.isPrivateName(e.property)) sites.push({ key, recv: obj });
       if (key === 'name') nameReads.push(obj);
-      if ((key === 'eval' || key === 'Function') && t.isIdentifier(e.object) && !bindingOf(path, e.object.name)) hazard ||= key;
+      // `globalThis.eval` is an indirect eval: global code, like `Function`.
+      if ((key === 'eval' || key === 'Function') && t.isIdentifier(e.object) && !bindingOf(path, e.object.name)) globalCode(null);
       load(obj, key, out);
       return;
     }
@@ -539,8 +558,19 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     const callee = calleePath.node;
 
     if (t.isImport(callee)) { escapeAll(args); add(out, TOP); return; }
-    // Dynamic code: give up on the whole file.
-    if (t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && (callee.name === 'eval' || callee.name === 'Function')) hazard = callee.name;
+    // A direct `eval` sees the local scope: give up on the whole file. Other compiled code is global.
+    const literalCode = () => {
+      if (!args.length || !args.every((a) => a.isStringLiteral() || (a.isTemplateLiteral() && !a.node.expressions.length))) return null;
+      return args.map((a) => (a.isStringLiteral() ? a.node.value : a.node.quasis[0].value.cooked)).join(' ');
+    };
+    const compileGlobal = () => { globalCode(literalCode()); add(out, TOP); };
+    const globalObject = (n) => t.isIdentifier(n) && !bindingOf(calleePath, n.name);
+    if (t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && callee.name === 'eval') hazard = 'eval';
+    if ((t.isIdentifier(callee, { name: 'Function' }) && !bindingOf(calleePath, 'Function'))
+        || (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'Function' }) && globalObject(callee.object))) {
+      compileGlobal();
+      return;
+    }
 
     const memberName = (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) ? keyOf(callee.property, callee.computed) : null;
     const staticOf = (t.isMemberExpression(callee) && t.isIdentifier(callee.object) && !bindingOf(calleePath, callee.object.name)) ? callee.object.name : null;
@@ -548,7 +578,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     // The receiver is passed whether or not the method's key can be read (`o[Symbol.iterator]()`).
     const recv = isMember ? ev(calleePath.get('object')) : null;
     // `x.constructor('code')` is the Function constructor for any function `x`.
-    if (memberName === 'constructor' && !isNew && args.length) hazard ||= 'Function';
+    if (memberName === 'constructor' && !isNew && args.length) { compileGlobal(); escapeAll(args); return; }
     if (t.isSuper(callee)) { superCall(path, argNodes, spreads); return; }
     const allArgs = () => { const n = node(); argNodes.forEach((a) => a !== null && edge(a, n)); spreads.forEach((s) => s !== null && load(s, '[]', n)); return n; };
 
@@ -635,7 +665,12 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && PURE_GLOBALS.has(callee.name)) { argNodes.forEach((a) => a !== null && stringified.push(a)); return; }
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && (callee.name === 'setTimeout' || callee.name === 'setInterval' || callee.name === 'queueMicrotask' || callee.name === 'requestAnimationFrame')) {
       // A string is evaluated as code.
-      if (args[0] && !args[0].isFunction() && !args[0].isIdentifier() && !args[0].isMemberExpression() && !args[0].isCallExpression()) hazard ||= 'eval';
+      if (args[0] && (args[0].isStringLiteral() || args[0].isTemplateLiteral())) {
+        const text = args[0].isStringLiteral() ? args[0].node.value : args[0].node.expressions.length ? null : args[0].node.quasis[0].value.cooked;
+        globalCode(text);
+        return;
+      }
+      if (args[0] && !args[0].isFunction() && !args[0].isIdentifier() && !args[0].isMemberExpression() && !args[0].isCallExpression()) globalCode(null);
       if (argNodes[0] != null) callbackOf(argNodes[0], argNodes.slice(2).map((a) => () => a ?? topNode), node());
       return;
     }
@@ -933,6 +968,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
 
   // ---- statements ----------------------------------------------------------------------------------
   const exported = [];
+  let programPath = null;
   // Module factories of webpack/browserify-style bundles: a map (object with numeric or path keys,
   // or an array passed to the bundle's bootstrap) of at least three functions of at most three
   // parameters.
@@ -964,7 +1000,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   }
 
   traverse(ast, {
-    Program(path) { void path; },
+    Program(path) { programPath = path; },
     'FunctionDeclaration'(path) {
       const f = functionOf(path);
       declareParams(path);
@@ -1077,6 +1113,9 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   // Bindings never assigned in a way the analysis saw (e.g. `var x;` then `x = ...` handled by
   // assign) are fine; hoisted function declarations were added above.
   for (const n of exported) escapeNode(n);
+  if (reachesGlobals && programPath && ast.program?.sourceType !== 'module') {
+    for (const b of Object.values(programPath.scope.bindings)) escapeNode(varNode(b));
+  }
   // Program-level `this` and CommonJS `module`/`exports` are external by construction (globals).
   run();
   // Calls whose callee holds nothing known (a property never defined here, a value of a type

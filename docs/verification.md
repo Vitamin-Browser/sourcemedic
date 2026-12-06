@@ -58,7 +58,10 @@ Some bindings are never renamed because their names are observable:
 - names of functions or classes that reach a `.name` read or are turned into
   text (`String(f)`, `f + ''`, template literals, `.toString()`), found by
   following values through the whole file (below);
-- anything in a scope that uses `eval` or `with`, and `arguments` aliasing.
+- anything visible where a direct `eval` runs, anything in a `with` scope,
+  `arguments` aliasing, and in a classic script the top-level bindings when
+  code is compiled from strings in the global scope (`Function`, an indirect
+  `eval`);
 
 ## Property keys
 
@@ -83,8 +86,11 @@ object carrying it escapes (`JSON.stringify(o)` and `fetch(url, o)` are calls to
 the outside, a JSX prop object belongs to the framework), when the object's keys
 are enumerated (`for...in`, `Object.keys`, a computed `in` or `hasOwnProperty`,
 also through its prototypes), when the key is written as a string the edit
-cannot reach (`'h' in o`, a template key), or when the file uses `eval`,
-`Function`, `with` or a string timer. Logging (`console.*`) is not an escape: a
+cannot reach (`'h' in o`, a template key), or when the file uses a direct
+`eval` or `with`. Code compiled from strings in the global scope (`Function`,
+an indirect `eval`, a string timer) sees only what it is handed and the
+globals, so in a classic script the top-level bindings escape and any key its
+text names stays; locals are unaffected. Logging (`console.*`) is not an escape: a
 renamed key only changes what a log line shows. The analysis has a work budget
 (about a minute on a large bundle); past it no key or observed name is trusted
 (`analysis_budget`). Readable keys are never renamed,

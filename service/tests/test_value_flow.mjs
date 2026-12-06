@@ -1,7 +1,7 @@
 import { parse } from '@babel/parser';
 import { analyzeValueFlow } from '../src/value_flow.mjs';
 import assert from 'node:assert/strict';
-const verdict = (code) => { const a = analyzeValueFlow(parse(code, { sourceType: 'unambiguous', plugins: ['jsx'] })); const m = a.keyVerdicts(); return m.has('h') ? m.get('h') : 'no-site'; };
+const verdict = (code, sourceType = 'unambiguous') => { const a = analyzeValueFlow(parse(code, { sourceType, plugins: ['jsx'] })); const m = a.keyVerdicts(); return m.has('h') ? m.get('h') : 'no-site'; };
 const cases = [
   // must stay pinned (keys reachable from outside)
   ['export const r={h:1};', 'pin'], ['const r={h:1};export {r};', 'pin'], ['const r={h:1};export default r;', 'pin'],
@@ -36,6 +36,11 @@ const cases = [
   ['var m={1:function(e,t,n){t.cfg={h:1}},2:function(e,t,n){},3:function(e){}};', 'pin'],
   ['!function(m){m[0]({},{})}([function(e,t){e.exports={h:1}},function(){},function(){}]);', 'pin'],
   ['var m={1:function(e,t,n){var r={h:1};console.log(r.h);t.x=1},2:function(e,t,n){},3:function(e){}};', 'ok'],
+  ['var r={h:1};Function("return r")().w;console.log(r.h)', 'pin'], ['var r={h:1};var F=Function;F("x")', 'pin'], ['var r={h:1};Function(code)();r.h', 'pin'],
+  ['function m(){var r={h:1};var g=Function("return this")();console.log(r.h, x instanceof Function, Function.prototype.toString.call(f))}m()', 'ok'],
+  ['var r={h:1};var j=Function;j(code)();console.log(r.h)', 'pin'], ['function m(){var r={h:1};var j=Function;j(code)(r)}m()', 'pin'],
+  ['function m(){var r={h:1};var j=Function;j(code)();console.log(r.h)}m()', 'ok'], ['function m(){var r={h:1};globalThis.eval(code);console.log(r.h)}m()', 'ok'],
+  ['function m(){var r={h:1};eval(code);console.log(r.h)}m()', 'pin'],
   // may be renamed (objects stay inside)
   ['class A{constructor(p){this.p=p}g(){return this.p.h}}class B extends A{constructor(p){super(p)}}console.log(new B({h:2}).g());', 'ok'],
   ['var o={h:1};console.log(Object.prototype.hasOwnProperty.call(o,"x"),"y" in o,Object.hasOwn(o,"z"),o.h);', 'ok'],
@@ -57,6 +62,8 @@ for (const [code, want] of cases) {
   const got = v ? 'pin' : 'ok';
   if (got !== want) { bad++; console.log('WRONG', want, '->', v, '|', code); }
 }
+// In a module, top-level bindings are not globals.
+if (verdict('var r={h:1};Function(code)();console.log(r.h)', 'module') !== null) { bad++; console.log('WRONG module top level is not global'); }
 assert.equal(bad, 0, `${bad} wrong of ${cases.length}`);
 console.log(`PASS value flow decides which keys stay inside the file (${cases.length} cases)`);
 
@@ -73,3 +80,18 @@ assert.equal(analyzeValueFlow(ast('function abc(){}console.log(abc.name)')).name
 // Past its work budget the analysis trusts nothing.
 assert.equal(analyzeValueFlow(ast('var r={h:1};console.log(r.h)'), { budget: 1 }).keyVerdicts().get('h'), 'analysis_budget');
 console.log('PASS name observation through escaped objects, and the work budget');
+
+// Code compiled from strings protects exactly the bindings it can name.
+const { protectedRenameBindings } = await import('../src/rename_hazards.mjs');
+const protectedNames = (code, sourceType = 'script') => {
+  const p = protectedRenameBindings(parse(code, { sourceType }));
+  return { names: [...p].map((b) => b.identifier.name).sort().join(','), source: p.sourceSensitive };
+};
+assert.deepEqual(protectedNames('var a=1;function f(){var b=2;eval(s)}function g(){var c=3}'), { names: 'a,b,f,g,s'.split(',').filter((n) => n !== 's').join(','), source: false });
+assert.deepEqual(protectedNames('var a=1;function f(){var b=2;return Function("return this")()}'), { names: '', source: false });
+assert.deepEqual(protectedNames('var a=1,c=2;Function("return a")'), { names: 'a', source: false });
+assert.deepEqual(protectedNames('var a=1;function f(){var b;var F=Function;F(s)}'), { names: 'a,f', source: false });
+assert.deepEqual(protectedNames('var a=1;function f(){var b;Function(s)}', 'module'), { names: '', source: false });
+assert.equal(protectedNames('function f(){var b=1}Function.prototype.toString.call(f)').source, true);
+assert.deepEqual(protectedNames('var a=1;function f(){var b;globalThis.eval(s)}'), { names: 'a,f', source: false });
+console.log('PASS strings compiled as code protect the bindings they can see');

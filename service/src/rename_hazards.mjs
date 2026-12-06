@@ -19,6 +19,8 @@ function computeProtectedBindings(ast) {
   let constructorNameReflection = false;
   const observedNames = new Set();
   let sourceReflection = false;
+  const compiledSees = new Set(); // bindings code compiled from strings can name
+  const globalCode = [];          // texts compiled in the global scope (null: unknown text)
   const isCallableBinding = (binding, seen = new Set()) => {
     if (!binding || seen.has(binding)) return false;
     if (inferredNameBindings.has(binding)) return true;
@@ -45,6 +47,8 @@ function computeProtectedBindings(ast) {
       }
       if (t.isMemberExpression(p.node) || t.isOptionalMemberExpression(p.node)) {
         const prop = p.node.computed ? p.node.property.value : p.node.property.name;
+        // `globalThis.eval`, `window.Function`: global code (an indirect eval sees only globals).
+        if ((prop === 'eval' || prop === 'Function') && t.isIdentifier(p.node.object) && !p.scope.getBinding(p.node.object.name)) globalCode.push(null);
         // A function's name is observed when `.name` is read on that function (or an alias), on a
         // function or class expression, or through `.constructor`/`new.target`. Reads on values of
         // unknown type are treated as data (assumption: names are not observed through them).
@@ -72,9 +76,23 @@ function computeProtectedBindings(ast) {
           if (isCallableBinding(target)) sourceReflection = true;
         }
       }
-      if ((t.isCallExpression(p.node) || t.isNewExpression(p.node))
-          && t.isIdentifier(p.node.callee, { name: 'Function' })) sourceReflection = true;
-      if (t.isReferenced(p.node, p.parent) && t.isIdentifier(p.node, { name: 'eval' })) sourceReflection = true;
+      // Code compiled by `Function` (or an indirect `eval`) runs in the global scope: it observes no
+      // source text and sees only the file's top-level bindings (globals of a script). A direct
+      // `eval` sees every binding visible where it is called.
+      if (t.isIdentifier(p.node) && (p.node.name === 'Function' || p.node.name === 'eval') && t.isReferenced(p.node, p.parent)
+          && !p.scope.getBinding(p.node.name)) {
+        const called = (p.parentPath.isCallExpression() || p.parentPath.isNewExpression()) && p.parent.callee === p.node;
+        const harmless = (p.parentPath.isMemberExpression({ object: p.node }) && !p.parent.computed && p.parent.property.name === 'prototype')
+          || p.parentPath.isBinaryExpression({ operator: 'instanceof', right: p.node }) || p.parentPath.isUnaryExpression({ operator: 'typeof' });
+        if (called && p.node.name === 'eval' && t.isCallExpression(p.parent)) {
+          for (let scope = p.scope; scope; scope = scope.parent) for (const b of Object.values(scope.bindings)) compiledSees.add(b);
+        } else if (!harmless) {
+          const args = called ? p.parent.arguments : null;
+          const literal = args && args.length && args.every((a) => t.isStringLiteral(a) || (t.isTemplateLiteral(a) && !a.expressions.length));
+          const text = literal ? args.map((a) => (t.isStringLiteral(a) ? a.value : a.quasis[0].value.cooked)).join(' ') : null;
+          globalCode.push(text);
+        }
+      }
     },
   });
   const callable = (binding) => t.isFunction(binding.path.node) || t.isClass(binding.path.node)
@@ -119,7 +137,11 @@ function computeProtectedBindings(ast) {
   }
   const nameObserved = (binding) => observedNames.has(binding)
     || (constructorNameReflection && (callable(binding) || inferredNameBindings.has(binding)));
-  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || nameObserved(binding)));
+  if (globalCode.length && ast.program?.sourceType !== 'module') {
+    const words = globalCode.includes(null) ? null : new Set(globalCode.flatMap((text) => text.match(/[A-Za-z_$][\w$]*/g) || []));
+    for (const b of bindings) if (b.scope.path.isProgram() && (!words || words.has(b.identifier.name))) compiledSees.add(b);
+  }
+  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || nameObserved(binding) || compiledSees.has(binding)));
   protectedBindings.sourceSensitive = sourceReflection;
   protectedBindings.nameSensitive = nameReflection;
   return protectedBindings;
