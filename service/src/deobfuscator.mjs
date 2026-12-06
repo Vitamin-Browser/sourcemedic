@@ -22,15 +22,18 @@ function parseSafe(code) {
 }
 
 /**
- * Fast heuristic detector for javascript-obfuscator / string-array / control-flow-flattening obfuscation.
+ * Fast heuristic detector for javascript-obfuscator / js-confuser / packer / string-array / CFF obfuscation.
  */
 export function detectObfuscation(code) {
   if (!code || code.length < 200) return false;
   const hexIds = code.match(/_0x[0-9a-f]{4,}/gi) || [];
   if (hexIds.length >= 6) return true;
   if (/\\x[0-9a-f]{2}(?:\\x[0-9a-f]{2}){4,}/i.test(code)) return true;
+  if (/\\u00[0-9a-f]{2}(?:\\u00[0-9a-f]{2}){4,}/i.test(code)) return true;
   if (/\.split\(['"]\|['"]\)\s*;\s*(?:while|for)\s*\(/i.test(code)) return true;
   if (/parseInt\([^)]+\)\s*\/\s*0x[0-9a-f]+/i.test(code)) return true;
+  // Dean Edwards packer: eval(function(p,a,c,k,e,d){...})
+  if (/\beval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,/.test(code)) return true;
   return false;
 }
 

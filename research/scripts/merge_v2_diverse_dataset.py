@@ -81,6 +81,7 @@ def main() -> None:
         ("oss_existing", args.v2_dir / "oss_existing_train.jsonl"),
         ("oss_fresh", args.v2_dir / "oss_fresh_train.jsonl"),
         ("multimodal_v2", args.v2_dir / "multimodal_v2_train.jsonl"),
+        ("hard_compilers", args.v2_dir / "hard_compilers_train.jsonl"),
     ]
     # Also retain the original 24 multimodal web apps from v1 (already TS-stripped!)
     v1_train = _load_jsonl(args.v1_dir / "train.jsonl")
