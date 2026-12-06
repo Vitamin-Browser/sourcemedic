@@ -1,0 +1,440 @@
+{
+  "name": "csp-ablation-v0-v11",
+  "date": "2026-12-06",
+  "scope": "Frozen synthetic v0 corpus (24 variants of eight existing synthetic families), V11 checkpoint via Tinker, temperature 0, one run per arm. Not a source-project or unseen-application result.",
+  "runtime_commit": "e401b1f1e34075d61c914efe6fbdeb6c99eabba2",
+  "runtime_note": "Arms csp-z3-top3, csp-on and csp-full-top3 started after another session edited service/src (uncommitted top-logprob alternatives, guided-decoding defaults and solver extensions). On the Tinker backend those edits are inactive (guided decoding and top_logprobs stay off; the harness passes no new solver arguments), so all arms exercise the logic of the recorded commit, but the runtime hash check at the end failed.",
+  "runner": "benchmarks/v0 runner and adapter as committed when the corpus was built; arms selected with service --csp-overrides",
+  "arms": {
+    "csp-off": {},
+    "csp-greedy": {
+      "solver": "greedy"
+    },
+    "csp-z3-top3": {
+      "z3_topk": 3
+    },
+    "csp-on": {
+      "use_csp": true
+    },
+    "csp-full-top3": {
+      "use_csp": true,
+      "z3_topk": 3
+    }
+  },
+  "results": {
+    "csp-off": {
+      "cases": 24,
+      "verified_cases": 24,
+      "browser_passed": 24,
+      "errors": 0,
+      "family_mean_subtokenF1": 0.3017,
+      "family_mean_exact": 0.2522,
+      "pooled_subtokenF1": 0.3107,
+      "renamed": 1317,
+      "unobserved": 694,
+      "profile_case_mean_F1": {
+        "minified": 0.4351,
+        "compiled": 0.4222,
+        "obfuscated": 0.0
+      },
+      "responses": 33,
+      "model_calls": 71,
+      "model_calls_by_stage": {
+        "proposal": 71
+      },
+      "tokens": 37263,
+      "escalated": 0,
+      "coupled_symbols": 66,
+      "greedy_differences": 30,
+      "multi_candidate_symbols": 21,
+      "solver_fallbacks": 403,
+      "strict_unsat": 21,
+      "repair_rounds_used": 0,
+      "latency_s": {
+        "median": 15.7,
+        "p90": 34.7,
+        "max": 61.7
+      },
+      "families_better_worse_vs_csp_off": null,
+      "name_confidence_calibration": {
+        "n": 889,
+        "auroc_exact": 0.692,
+        "bins": [
+          {
+            "range": "0.0-0.1",
+            "n": 6,
+            "mean_conf": 0.074,
+            "exact_rate": 0.0
+          },
+          {
+            "range": "0.1-0.3",
+            "n": 88,
+            "mean_conf": 0.228,
+            "exact_rate": 0.136
+          },
+          {
+            "range": "0.3-0.5",
+            "n": 135,
+            "mean_conf": 0.402,
+            "exact_rate": 0.259
+          },
+          {
+            "range": "0.5-0.7",
+            "n": 139,
+            "mean_conf": 0.595,
+            "exact_rate": 0.245
+          },
+          {
+            "range": "0.7-0.9",
+            "n": 169,
+            "mean_conf": 0.808,
+            "exact_rate": 0.45
+          },
+          {
+            "range": "0.9-1.0",
+            "n": 352,
+            "mean_conf": 0.975,
+            "exact_rate": 0.594
+          }
+        ]
+      }
+    },
+    "csp-greedy": {
+      "cases": 24,
+      "verified_cases": 24,
+      "browser_passed": 24,
+      "errors": 0,
+      "family_mean_subtokenF1": 0.3017,
+      "family_mean_exact": 0.2532,
+      "pooled_subtokenF1": 0.3108,
+      "renamed": 1317,
+      "unobserved": 694,
+      "profile_case_mean_F1": {
+        "minified": 0.4357,
+        "compiled": 0.4213,
+        "obfuscated": 0.0
+      },
+      "responses": 33,
+      "model_calls": 71,
+      "model_calls_by_stage": {
+        "proposal": 71
+      },
+      "tokens": 37263,
+      "escalated": 0,
+      "coupled_symbols": 66,
+      "greedy_differences": 0,
+      "multi_candidate_symbols": 21,
+      "solver_fallbacks": 403,
+      "strict_unsat": 21,
+      "repair_rounds_used": 0,
+      "latency_s": {
+        "median": 14.6,
+        "p90": 33.7,
+        "max": 82.3
+      },
+      "families_better_worse_vs_csp_off": [
+        2,
+        3
+      ],
+      "name_confidence_calibration": {
+        "n": 889,
+        "auroc_exact": 0.698,
+        "bins": [
+          {
+            "range": "0.0-0.1",
+            "n": 6,
+            "mean_conf": 0.074,
+            "exact_rate": 0.0
+          },
+          {
+            "range": "0.1-0.3",
+            "n": 88,
+            "mean_conf": 0.228,
+            "exact_rate": 0.136
+          },
+          {
+            "range": "0.3-0.5",
+            "n": 135,
+            "mean_conf": 0.402,
+            "exact_rate": 0.259
+          },
+          {
+            "range": "0.5-0.7",
+            "n": 139,
+            "mean_conf": 0.595,
+            "exact_rate": 0.23
+          },
+          {
+            "range": "0.7-0.9",
+            "n": 169,
+            "mean_conf": 0.808,
+            "exact_rate": 0.45
+          },
+          {
+            "range": "0.9-1.0",
+            "n": 352,
+            "mean_conf": 0.975,
+            "exact_rate": 0.605
+          }
+        ]
+      }
+    },
+    "csp-z3-top3": {
+      "cases": 24,
+      "verified_cases": 23,
+      "browser_passed": 23,
+      "errors": 1,
+      "family_mean_subtokenF1": 0.3332,
+      "family_mean_exact": 0.2827,
+      "pooled_subtokenF1": 0.32,
+      "renamed": 1378,
+      "unobserved": 877,
+      "profile_case_mean_F1": {
+        "minified": 0.4904,
+        "compiled": 0.4548,
+        "obfuscated": 0.0
+      },
+      "responses": 32,
+      "model_calls": 132,
+      "model_calls_by_stage": {
+        "proposal": 66,
+        "proposal_alternatives": 66
+      },
+      "tokens": 105148,
+      "escalated": 0,
+      "coupled_symbols": 186,
+      "greedy_differences": 29,
+      "multi_candidate_symbols": 790,
+      "solver_fallbacks": 37,
+      "strict_unsat": 9,
+      "repair_rounds_used": 0,
+      "latency_s": {
+        "median": 32.6,
+        "p90": 83.8,
+        "max": 116.1
+      },
+      "families_better_worse_vs_csp_off": [
+        6,
+        2
+      ],
+      "name_confidence_calibration": {
+        "n": 781,
+        "auroc_exact": 0.706,
+        "bins": [
+          {
+            "range": "0.0-0.1",
+            "n": 5,
+            "mean_conf": 0.075,
+            "exact_rate": 0.0
+          },
+          {
+            "range": "0.1-0.3",
+            "n": 77,
+            "mean_conf": 0.226,
+            "exact_rate": 0.221
+          },
+          {
+            "range": "0.3-0.5",
+            "n": 125,
+            "mean_conf": 0.401,
+            "exact_rate": 0.256
+          },
+          {
+            "range": "0.5-0.7",
+            "n": 124,
+            "mean_conf": 0.597,
+            "exact_rate": 0.226
+          },
+          {
+            "range": "0.7-0.9",
+            "n": 153,
+            "mean_conf": 0.807,
+            "exact_rate": 0.464
+          },
+          {
+            "range": "0.9-1.0",
+            "n": 297,
+            "mean_conf": 0.974,
+            "exact_rate": 0.636
+          }
+        ]
+      }
+    },
+    "csp-on": {
+      "cases": 24,
+      "verified_cases": 23,
+      "browser_passed": 23,
+      "errors": 1,
+      "family_mean_subtokenF1": 0.3223,
+      "family_mean_exact": 0.2722,
+      "pooled_subtokenF1": 0.3138,
+      "renamed": 1338,
+      "unobserved": 877,
+      "profile_case_mean_F1": {
+        "minified": 0.4825,
+        "compiled": 0.4337,
+        "obfuscated": 0.0
+      },
+      "responses": 32,
+      "model_calls": 192,
+      "model_calls_by_stage": {
+        "proposal": 66,
+        "proposal_alternatives": 62,
+        "rerequest_low_confidence": 23,
+        "retrace": 21,
+        "repair_clauses": 17,
+        "repair_collisions": 3
+      },
+      "tokens": 90654,
+      "escalated": 21,
+      "coupled_symbols": 110,
+      "greedy_differences": 29,
+      "multi_candidate_symbols": 481,
+      "solver_fallbacks": 216,
+      "strict_unsat": 17,
+      "repair_rounds_used": 18,
+      "latency_s": {
+        "median": 49.1,
+        "p90": 90.3,
+        "max": 100.3
+      },
+      "families_better_worse_vs_csp_off": [
+        7,
+        1
+      ],
+      "name_confidence_calibration": {
+        "n": 781,
+        "auroc_exact": 0.705,
+        "bins": [
+          {
+            "range": "0.0-0.1",
+            "n": 4,
+            "mean_conf": 0.078,
+            "exact_rate": 0.0
+          },
+          {
+            "range": "0.1-0.3",
+            "n": 76,
+            "mean_conf": 0.227,
+            "exact_rate": 0.184
+          },
+          {
+            "range": "0.3-0.5",
+            "n": 124,
+            "mean_conf": 0.4,
+            "exact_rate": 0.258
+          },
+          {
+            "range": "0.5-0.7",
+            "n": 125,
+            "mean_conf": 0.596,
+            "exact_rate": 0.232
+          },
+          {
+            "range": "0.7-0.9",
+            "n": 154,
+            "mean_conf": 0.807,
+            "exact_rate": 0.442
+          },
+          {
+            "range": "0.9-1.0",
+            "n": 298,
+            "mean_conf": 0.974,
+            "exact_rate": 0.624
+          }
+        ]
+      }
+    },
+    "csp-full-top3": {
+      "cases": 24,
+      "verified_cases": 24,
+      "browser_passed": 24,
+      "errors": 0,
+      "family_mean_subtokenF1": 0.3648,
+      "family_mean_exact": 0.3147,
+      "pooled_subtokenF1": 0.3632,
+      "renamed": 1534,
+      "unobserved": 694,
+      "profile_case_mean_F1": {
+        "minified": 0.5096,
+        "compiled": 0.5263,
+        "obfuscated": 0.0
+      },
+      "responses": 33,
+      "model_calls": 204,
+      "model_calls_by_stage": {
+        "proposal": 71,
+        "proposal_alternatives": 71,
+        "rerequest_low_confidence": 24,
+        "retrace": 22,
+        "repair_clauses": 13,
+        "repair_collisions": 3
+      },
+      "tokens": 129103,
+      "escalated": 22,
+      "coupled_symbols": 167,
+      "greedy_differences": 26,
+      "multi_candidate_symbols": 820,
+      "solver_fallbacks": 39,
+      "strict_unsat": 13,
+      "repair_rounds_used": 14,
+      "latency_s": {
+        "median": 49.1,
+        "p90": 97.9,
+        "max": 118.1
+      },
+      "families_better_worse_vs_csp_off": [
+        8,
+        0
+      ],
+      "name_confidence_calibration": {
+        "n": 889,
+        "auroc_exact": 0.682,
+        "bins": [
+          {
+            "range": "0.0-0.1",
+            "n": 4,
+            "mean_conf": 0.075,
+            "exact_rate": 0.0
+          },
+          {
+            "range": "0.1-0.3",
+            "n": 84,
+            "mean_conf": 0.227,
+            "exact_rate": 0.155
+          },
+          {
+            "range": "0.3-0.5",
+            "n": 137,
+            "mean_conf": 0.401,
+            "exact_rate": 0.299
+          },
+          {
+            "range": "0.5-0.7",
+            "n": 142,
+            "mean_conf": 0.596,
+            "exact_rate": 0.268
+          },
+          {
+            "range": "0.7-0.9",
+            "n": 169,
+            "mean_conf": 0.808,
+            "exact_rate": 0.473
+          },
+          {
+            "range": "0.9-1.0",
+            "n": 353,
+            "mean_conf": 0.975,
+            "exact_rate": 0.603
+          }
+        ]
+      }
+    }
+  },
+  "notes": [
+    "errors: one large case hit the runner 120 s request timeout in csp-z3-top3 and csp-on and scores zero there.",
+    "solver_fallbacks counts names the solver had to fill mechanically, mostly symbols the primary answer omitted; top-3 alternatives supply names for most of them.",
+    "csp-off and csp-greedy differ only in the solver; their gap is the noise floor of a single run.",
+    "Obfuscated variants remain unobserved by the grader in every arm."
+  ]
+}

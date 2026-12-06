@@ -24,6 +24,14 @@
 - Service: move the whole `/v1/heal` contract into `service/src/heal_service.py`
   (`HealService`) so servers that embed SourceMedic call the same code as the
   standalone server.
+- Service: naming confidence is now the joint probability of the whole name,
+  and names without log-probabilities have unknown confidence instead of a
+  default. Collision resolution maximises the joint likelihood and has a
+  greedy baseline (`solver`). Top-K only adds alternatives to the usual answer.
+  Low-confidence re-requests pick a rank-based share of names. New request
+  fields `solver`, `refine` and `auto_escalate`; responses report the effective
+  `csp` settings, model calls per stage and per-name confidences. Operators can
+  override CSP settings for every request with `--csp-overrides`.
 - Add a Dockerfile, a compose file and a CI workflow for the client, service
   tests, a mock-mode smoke test and the container image.
 - Adopt the MIT license for the repository and future npm releases.
