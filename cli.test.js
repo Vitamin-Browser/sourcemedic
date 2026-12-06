@@ -2,14 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const cli = path.join(import.meta.dirname, 'cli.js');
-const verified = { ok: true, complete: true, schema_version: 'sourcemedic.heal.v1', status: 'verified',
-  verification: { static_rename_checks: 'passed', runtime_parity: 'passed' }, manifest: {}, code: 'const answer = 42;' };
-
 async function serve(handler) {
   const requests = [];
   const server = createServer((req, res) => {
@@ -55,6 +52,24 @@ test('maps a build directory and writes maps, sources and a report', async () =>
   // Source paths cannot leave the output directory.
   assert.equal(await readFile(path.join(out, 'sources/app.js/src/app.js'), 'utf8'), 'const answer = 1;\n');
   assert.equal(JSON.parse(await readFile(path.join(out, 'sourcemedic-report.json'), 'utf8')).assets[0].origin, 'native');
+});
+
+test('a later run reuses an earlier run\'s recovery as prior, across content-hashed names', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-prior-'));
+  const recovered = (body) => [200, { ...mapped(body)[1], origin: 'recovered' }];
+  const { url, requests } = await serve(recovered);
+  await writeFile(path.join(dir, 'app.3f9a1c2e.js'), 'function a(b){return b+1}\n');
+  const first = path.join(dir, 'first');
+  assert.equal((await run(['map', path.join(dir, 'app.3f9a1c2e.js'), '-o', first, '-q'], { url })).code, 0);
+  assert.equal(requests[0].prior, undefined);
+  const next = path.join(dir, 'next');
+  await mkdir(next);
+  await writeFile(path.join(next, 'app.7b2d9e10.js'), 'function q(z){return z+1}\n');
+  const result = await run(['map', next, '-o', path.join(dir, 'out2'), '--prior', first, '-q'], { url });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(requests[1].prior.code, await readFile(path.join(first, 'app.3f9a1c2e.js'), 'utf8'));
+  assert.deepEqual(requests[1].prior.source_map, { ...map, file: 'app.3f9a1c2e.js' });
+  assert.equal((await run(['map', next, '-o', path.join(dir, 'out3'), '--prior', path.join(dir, 'missing')], { url })).code, 1);
 });
 
 test('sends parity options and uses distinct exit codes', async () => {

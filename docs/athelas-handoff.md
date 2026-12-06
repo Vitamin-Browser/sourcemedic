@@ -8,25 +8,24 @@ input.
 
 ## Embedding SourceMedic in another server
 
-The whole heal contract lives in
-[service/src/heal_service.py](../service/src/heal_service.py): request
-validation, mock results, inference, verification, and the guard that a
-verified response carries the requested checks. The standalone
-[server](../service/scripts/server.py) only adds HTTP, authentication, limits
-and metrics. A server that hosts other models next to SourceMedic, such as
-Vitamin's Sliverback server, should do the same:
+The whole map contract lives in
+[service/src/map_service.py](../service/src/map_service.py): request
+validation, the native, recovered and normalized paths, mock mode and the
+result schema. The standalone [server](../service/scripts/server.py) only adds
+HTTP, authentication, limits and metrics. A server that hosts other models next
+to SourceMedic, such as Vitamin's Sliverback server, should do the same:
 
 ```python
-from heal_service import BadRequestError, HealService, PayloadTooLargeError, check_runtime_isolation
+from map_service import BadRequestError, MapService, PayloadTooLargeError, check_runtime_isolation
 
-heal = HealService(get_client=lambda: my_athelas_client, max_tokens=2048,
-                   provenance={"checkpoint": checkpoint, "backend": backend, "base_model": model},
-                   isolation=check_runtime_isolation())
-result = heal.heal(body)  # 400 on BadRequestError, 413 on PayloadTooLargeError, 422 when result["ok"] is False
+service = MapService(get_client=lambda: my_athelas_client, max_tokens=4096,
+                     provenance={"checkpoint": checkpoint, "backend": backend, "model": model},
+                     isolation=check_runtime_isolation())
+result = service.map_asset(body)  # 400 on BadRequestError, 413 on PayloadTooLargeError, 422 when result["ok"] is False
 ```
 
-Embedders get heal changes by syncing `service/src`, never by editing a local
-copy of the handler.
+Embedders get changes by syncing `service/src`, never by editing a local copy
+of the handler.
 
 ## Keeping Vitamin in sync
 
@@ -48,15 +47,15 @@ objects:
 | Object | Fields |
 | --- | --- |
 | `checkpoint` | `repository`, full Hub commit `revision`, `artifact_kind`, `base_model`, `base_model_revision`, and `tokenizer_revision` |
-| `runtime` | Tested SourceMedic Git `commit`, npm `client_version`, `prompt_version`, and `manifest_version` |
-| `verification` | Test `date`, serving `backend` and `backend_version`, and a `run_url` or repository path to evidence for the clean-install heal |
+| `runtime` | Tested SourceMedic Git `commit`, npm `client_version` and `prompt_version` |
+| `verification` | Test `date`, serving `backend` and `backend_version`, and a `run_url` or repository path to evidence for the clean-install map |
 
 Use the runtime commit that was actually tested. Include the serving command in
 the deployment guide and link it from the Hugging Face model card. The
-verification evidence should show a complete heal and its static verification
-result. If you request runtime parity, record the probes and result as well.
+verification evidence should show a recovered map and its `verification`
+block. If you request runtime parity, record the probes and result as well.
 
-When training needs a prompt or manifest change, land the reviewed runtime
+When training needs a prompt change, land the reviewed runtime
 change, test it with the exported checkpoint, then update the model compatibility
 record and Vitamin's runtime pin. A client release can reuse a previously
 verified runtime and checkpoint combination.
@@ -64,8 +63,7 @@ verified runtime and checkpoint combination.
 ## Release checklist for a trained checkpoint
 
 1. Freeze the candidate: record the Tinker checkpoint, base model and the
-   SourceMedic runtime commit, prompt version and manifest version it was
-   evaluated with.
+   SourceMedic runtime commit and prompt version it was evaluated with.
 2. Run the one-shot sealed held-out evaluation and complete the two-rater human
    readability review of the blinded packets before marking the checkpoint as
    promoted. Do not tune against the held-out set afterwards.
@@ -73,9 +71,9 @@ verified runtime and checkpoint combination.
    and a model card. Pin the full Hub commit.
 4. Serve the export with vLLM using the documented command and confirm parity
    with the Tinker sampler on a small development slice: the same prompts at
-   temperature 0 should give the same verified heals, or the differences should
-   be explained.
-5. Run a clean-install heal through the npm client against that vLLM server and
+   temperature 0 should give the same unit tiers and names, or the differences
+   should be explained.
+5. Run a clean-install `map` through the npm client against that vLLM server and
    keep the response as evidence. Include runtime parity if the release claims it.
 6. Fill in the compatibility record above with status `verified`, add the
    serving command to the deployment guide, point

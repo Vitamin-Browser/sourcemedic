@@ -3,7 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createClient, SourceMedicError } from './index.js';
-import { collectFromDirectory, collectFromUrl, mapAssets, writeMapOutput } from './app.js';
+import { collectFromDirectory, collectFromUrl, loadPriorOutput, mapAssets, writeMapOutput } from './app.js';
 
 const help = `Usage:
   sourcemedic health
@@ -21,6 +21,7 @@ Options for map:
       --verify-parity      Require isolated runtime parity during structural recovery
       --probes <file>      JSON array of {target, args, resultArgs?} function probes
       --harness <file>     JavaScript parity harness
+      --prior <dir>        Output of an earlier map run: unchanged code keeps its recovery and names
       --concurrency <n>    Scripts mapped in parallel (default 2)
       --max-assets <n>     Stop collecting after n scripts (default 200 for URLs, 500 for directories)
   -q, --quiet              Do not print progress or errors
@@ -38,6 +39,7 @@ const options = {
   harness: { type: 'string' },
   concurrency: { type: 'string' },
   'max-assets': { type: 'string' },
+  prior: { type: 'string' },
   quiet: { type: 'boolean', short: 'q' },
   help: { type: 'boolean', short: 'h' },
 };
@@ -75,9 +77,15 @@ async function mapCommand(client, target, flags) {
   }
   if (flags.harness) mapOptions.parityHarness = await readFile(flags.harness, 'utf8');
 
+  let prior;
+  if (flags.prior) {
+    try { prior = await loadPriorOutput(flags.prior); }
+    catch (error) { throw new UsageError(`Cannot read an earlier map run from ${flags.prior}: ${error.message}`); }
+  }
   const quiet = flags.quiet;
   const results = await mapAssets(client, collected.assets, {
     concurrency,
+    prior,
     options: mapOptions,
     page: collected.page,
     onResult: (asset, result) => {

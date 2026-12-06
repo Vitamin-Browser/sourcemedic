@@ -73,8 +73,8 @@ jobs:
           for _ in $(seq 50); do curl -sf http://127.0.0.1:47822/v1/health >/dev/null && break; sleep 0.2; done
           node cli.js health | tee health.json
           node -e "const h=require('./health.json'); if (h.service!=='sourcemedic'||h.capabilities.runtime_isolation!==true) process.exit(1)"
-          set +e; echo 'const a=1' | node cli.js heal -; status=$?; set -e
-          test "$status" -eq 3  # the client refuses mock results
+          set +e; node cli.js map ci-app -o ci-maps-recovered --mode recovered -q; status=$?; set -e
+          test "$status" -eq 2  # mock mode never recovers, and a pinned mode does not fall back
 
   container:
     runs-on: ubuntu-latest

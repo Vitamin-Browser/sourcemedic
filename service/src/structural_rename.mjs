@@ -2,12 +2,17 @@
 //
 // Tiers, best first:
 //   proven      the rewrite is alpha-equivalent to the original, exactly or after both sides are
-//               put in canonical form (`js_canonicalizer.mjs`); it is kept as written.
+//               put in canonical form (`js_canonicalizer.mjs`); it is kept as written. A rewrite
+//               whose statements only partly line up is merged (`proof: partial`): the statements
+//               proven equivalent are kept and the rest revert to the original.
 //   tested      not provably equivalent, but the sandboxed differential (`unit_differential.mjs`)
 //               found no difference in results, calls into other code or argument mutation.
 //   names_only  the original structure, with the model's names for its local bindings (paired by
 //               token alignment, so they survive any restructuring).
 //   original    nothing usable.
+// Minified property keys the rewrite gave readable names are reverted first and returned as
+// `prop_proposals`; `renameFileProperties` applies them file-wide where the value flow
+// (`value_flow.mjs`) shows the objects never leave the file.
 // In every tier the unit's program-level declarations yield `own_renames` and the names the model
 // gave to other units' bindings yield `callee_proposals`; program-level and free names in the
 // returned code are always the original ones, so units splice together consistently, and
@@ -22,10 +27,10 @@ import { verifyUnitDifferential } from './unit_differential.mjs';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 import { analyzeValueFlow } from './value_flow.mjs';
+import * as t from '@babel/types';
 
 // The checker's own escape heuristics; whole-file value flow answers that question precisely.
 const ESCAPE_CLAUSES = new Set(['outbound_prop_escape', 'wire_protocol_prop_renamed', 'prop_escape_risk', 'unresolved_dynamic_receiver']);
-import * as t from '@babel/types';
 
 const traverse = traverseModule.default || traverseModule;
 const generate = generateModule.default || generateModule;
@@ -842,7 +847,7 @@ export function applyPropertyRenames(code, renames = {}) {
   if (!ast) return { ok: false, error: 'unparseable', code, map: (o) => o };
   const edits = [];
   for (const s of propertySites(ast).sites) {
-    const to = renames[s.name];
+    const to = Object.hasOwn(renames, s.name) ? renames[s.name] : undefined;
     if (!to || to === s.name) continue;
     // `{h}` keeps its binding: `{height: h}`; `{h = 1}` -> `{height: h = 1}`.
     edits.push({ start: s.start, end: s.end, text: s.shorthand ? `${to}: ${s.name}` : to });
@@ -900,7 +905,7 @@ function propertyPairs(origCode, candCode) {
   if (!Object.keys(pairs).length) return { pairs, code: candCode };
   const back = Object.fromEntries(Object.entries(pairs).map(([from, to]) => [to, from]));
   // Put the original names back everywhere the candidate writes the new ones as keys.
-  const edits = cs.sites.filter((s) => back[s.name]).map((s) => ({ start: s.start, end: s.end, text: s.shorthand ? `${back[s.name]}: ${s.name}` : back[s.name] }))
+  const edits = cs.sites.filter((s) => Object.hasOwn(back, s.name)).map((s) => ({ start: s.start, end: s.end, text: s.shorthand ? `${back[s.name]}: ${s.name}` : back[s.name] }))
     .sort((a, b) => a.start - b.start);
   let out = '';
   let at = 0;
@@ -939,7 +944,7 @@ export function renameFileProperties(code, proposals = [], { rounds = 4, reserve
     else if (!info.names.has(from)) reason = 'not_a_property';
     else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
     else if (info.names.has(to) || info.otherStrings.has(to) || targets.has(to) || reserved.has(to)) reason = 'name_in_use';
-    else if (flow.hazard) reason = `dynamic_code_${flow.hazard}`;
+    else if (flow.hazard) reason = flow.hazard === 'analysis_budget' ? flow.hazard : `dynamic_code_${flow.hazard}`;
     else if (verdicts.get(from)) reason = verdicts.get(from);
     if (reason) { skipped[from] = reason; continue; }
     wanted[from] = to;
@@ -953,7 +958,7 @@ export function renameFileProperties(code, proposals = [], { rounds = 4, reserve
     if (check.formally_equivalent || !clauses.length) return { ok: true, code: renamed.code, map: renamed.map, applied: wanted, skipped };
     const blamed = new Set();
     for (const c of clauses) {
-      for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name && wanted[name]) { blamed.add(name); skipped[name] = c.kind; }
+      for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name && Object.hasOwn(wanted, name)) { blamed.add(name); skipped[name] = c.kind; }
     }
     if (!blamed.size) {
       // Not attributable to a property: give them all up rather than guess.

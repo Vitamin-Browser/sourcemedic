@@ -85,6 +85,8 @@ function computeProtectedBindings(ast) {
   // Which functions reach a `.name` read or a stringification, over the whole file.
   const flow = analyzeValueFlow(ast);
   const observedNodes = new Set([...flow.nameObservedFunctions(), ...flow.stringifiedFunctions()]);
+  // An analysis cut short by its budget saw only part of the flow: any name may be observed.
+  if (flow.hazard === 'analysis_budget') sourceReflection = true;
   if (observedNodes.size) {
     // The binding that names each observed function or class (its declaration, or the variable,
     // parameter default or assignment an anonymous one takes its name from).

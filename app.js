@@ -156,7 +156,32 @@ export async function collectFromUrl(pageUrl, { fetch: send = globalThis.fetch, 
 }
 
 /** Ask the service for a map per asset, `concurrency` at a time; `page` ({html, url}) is naming evidence. */
-export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult } = {}) {
+// Content hashes bundlers put in file names (`app.3f9a1c2e.js`, `chunk-7QK2ZD5M.js`) change every
+// deploy; a script is matched to its previous build by path without them.
+const unhashed = (p) => p.replace(/[.-](?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{6,}(?=\.[cm]?js$)/, '');
+
+/**
+ * The recovered maps of an earlier `writeMapOutput` run, for `mapAssets({ prior })`: SourceMedic
+ * reuses the previous recovery of every unit a script did not change, which keeps names stable
+ * across deploys and skips the model for unchanged code.
+ */
+export async function loadPriorOutput(dir) {
+  const report = JSON.parse(await readFile(path.join(dir, 'sourcemedic-report.json'), 'utf8'));
+  const byPath = new Map();
+  for (const entry of report.assets || []) {
+    if (entry.origin !== 'recovered' || typeof entry.path !== 'string') continue;
+    try {
+      const code = await readFile(path.join(dir, safeRelative(entry.path)), 'utf8');
+      const sourceMap = JSON.parse(await readFile(path.join(dir, safeRelative(entry.path) + '.map'), 'utf8'));
+      const prior = { code, source_map: sourceMap };
+      byPath.set(entry.path, prior);
+      if (!byPath.has(unhashed(entry.path))) byPath.set(unhashed(entry.path), prior);
+    } catch { /* that script's output is gone */ }
+  }
+  return { find: (p) => byPath.get(p) || byPath.get(unhashed(p)) || null, size: byPath.size };
+}
+
+export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult, prior } = {}) {
   const results = new Array(assets.length);
   let next = 0;
   async function worker() {
@@ -164,8 +189,9 @@ export async function mapAssets(client, assets, { concurrency = 2, options = {},
       const index = next++;
       const asset = assets[index];
       try {
+        const previous = prior?.find(asset.path);
         results[index] = await client.map({ ...options, ...(page ? { page } : {}), code: asset.code, filename: asset.path,
-          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}) });
+          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}), ...(previous ? { prior: previous } : {}) });
       } catch (error) {
         results[index] = { ok: false, filename: asset.path, error: error.message, code: error.code };
       }

@@ -113,7 +113,10 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
         for name, schema in props.items():
             if name == "code":
                 continue
-            body = {"code": "function a(){return 1}", name: wrong[schema["type"]]}
+            types = {schema["type"]} if "type" in schema else {alt["type"] for alt in schema["oneOf"]}
+            # A value of a type the field does not accept (`sourcemap` takes an object or a string).
+            value = wrong[sorted(types)[0]] if len(types) == 1 else next(v for k, v in {"number": 1.5, "boolean": True, "array": []}.items() if k not in types)
+            body = {"code": "function a(){return 1}", name: value}
             self.assertEqual(self.call(url + "/v1/map", body)[0], 400, name)
 
     def test_health_has_every_documented_required_field(self):

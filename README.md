@@ -13,6 +13,7 @@ When you need to debug, audit, or understand a web app you only have the shipped
 - **Drop-in DevTools debugging:** Every output `.map` targets the exact shipped script bytes. Attach the maps or load the annotated scripts in browser DevTools to get readable stack traces, breakpoints, and variable inspection.
 - **Grounded in real app context:** Pass the page HTML (and optionally a live screenshot) so the harness links buttons, forms, and DOM/JSX events directly to the functions they trigger.
 - **Verified, never blindly trusted:** Every rewritten unit passes through a 5-tier verification ratchet (formal AST equivalence → sandboxed property-based differential testing → statement-level proven merge → token-aligned rename salvage → original fallback). Every output source map is validated back against the shipped bytes before it is returned.
+- **Stable across deploys:** Give it the previous build and its map (`prior`, or `--prior <earlier-output>`): every unit the new build did not change reuses its previous recovery once it verifies again, so names stay put and unchanged code costs no model calls.
 - **Works with or without an LLM:** Keeps valid native source maps unchanged, runs full agentic restoration when an inference backend is connected, and falls back to zero-LLM deterministic lifting when running offline or in `--mock-mode`.
 
 ---
@@ -148,6 +149,7 @@ Useful CLI flags:
 
 - `--mode <auto|native|recovered|normalized>` — Pin a single resolution mode.
 - `--verify-parity` — Require end-to-end runtime parity in an isolated Bubblewrap sandbox (pair with `--probes <file.json>` or `--harness <file.js>`).
+- `--prior <dir>` — Output of an earlier run: unchanged code keeps its recovery and names (scripts matched by path, ignoring content hashes in file names).
 - `--concurrency <n>` — Map scripts in parallel (default `2`).
 - `sourcemedic health` — Check service reachability, backend status, and Bubblewrap isolation availability.
 
@@ -161,7 +163,7 @@ Environment variables: `SOURCEMEDIC_URL` (default `http://127.0.0.1:47822`), `SO
 
 ```js
 import { createClient } from '@vitamin-browser/sourcemedic';
-import { collectFromUrl, mapAssets, writeMapOutput } from '@vitamin-browser/sourcemedic/app';
+import { collectFromUrl, loadPriorOutput, mapAssets, writeMapOutput } from '@vitamin-browser/sourcemedic/app';
 
 const client = createClient({
   baseUrl: process.env.SOURCEMEDIC_URL,
@@ -170,7 +172,7 @@ const client = createClient({
 
 // Map an entire web app
 const { assets, page } = await collectFromUrl('https://app.example.com/');
-const results = await mapAssets(client, assets, { page, concurrency: 4 });
+const results = await mapAssets(client, assets, { page, concurrency: 4 /* , prior: await loadPriorOutput('maps-previous') */ });
 await writeMapOutput('maps', assets, results);
 
 // Or map a single script directly
@@ -186,7 +188,7 @@ const { origin, source_map, report } = await client.map({
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. |
+| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `prior`, `max_repairs`, `allow_tested`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. |
 | `GET /v1/health` | Service status, backend info, and `capabilities.runtime_isolation`. |
 | `GET /metrics` | Prometheus metrics (requests, latencies, readiness, isolation, drain state). |
 
@@ -226,7 +228,7 @@ For full details on formal equivalence checks, sandboxed differentials, and runt
 ## Limits & Security Notes
 
 - **Static URL discovery:** `sourcemedic map <url>` follows `<script src>`, module preloads, and same-origin static or literal `import()` specifiers. Chunks loaded via dynamically computed URLs (e.g., many webpack runtimes) require a browser capture. Inline `<script>` blocks are counted in the report but not mapped.
-- **Request limits:** Single HTTP requests are capped at **2 MiB** for the JSON body and **1.5 MiB** for `screenshot_data_url` (resized to `<= 640×400`). CLI collection defaults to at most 200 scripts per URL or 500 scripts per directory (`--max-assets`).
+- **Request limits:** Single HTTP requests are capped at **16 MiB** for the JSON body (`SOURCEMEDIC_MAX_BODY_BYTES`) and **1.5 MiB** for `screenshot_data_url` (resized to `<= 640×400`). CLI collection defaults to at most 200 scripts per URL or 500 scripts per directory (`--max-assets`).
 - **Runtime isolation:** Sandboxed differential testing and `--verify-parity` require Linux with Bubblewrap (`bwrap`) and unprivileged user namespaces enabled. See [deployment](docs/deployment.md) for Ubuntu 24.04 AppArmor and Docker configuration.
 - **Sensitive source handling:** Generated source maps embed recovered code in `sourcesContent` and send input snippets/context to the configured inference backend. Treat generated maps and backend retention policies with the same care as the input assets.
 

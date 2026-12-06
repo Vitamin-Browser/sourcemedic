@@ -16,6 +16,12 @@ export type MapInput = {
   functionProbes?: { target: string; args: unknown[]; resultArgs?: unknown[] }[];
   maxClusterUnits?: number;
   maxRevisits?: number;
+  /** Repair turns per cluster for units whose rewrite was not kept (0-3, default 1). */
+  maxRepairs?: number;
+  /** Keep rewrites that are not proven but pass the sandboxed differential test (default true). */
+  allowTested?: boolean;
+  /** A previous build of this asset and the map returned for it: unchanged units reuse their recovery. */
+  prior?: { code: string; source_map: SourceMapV3 | string };
 };
 export type SourceMapV3 = Data & {
   version: 3;

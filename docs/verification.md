@@ -1,45 +1,108 @@
 # What SourceMedic verifies
 
-SourceMedic uses inference to propose names. Its verification pipeline checks
-the transformation and can reject a proposed output. A verified result can
-retain names when the system has insufficient evidence to rename them.
+A model proposes readable code for a shipped asset; SourceMedic decides how much
+of it to keep. Names are never the risk: a rename is checked on its own and kept
+whenever it is safe. Structure (the model's rewrite of a function) is kept only
+as far as it can be shown to behave like the original. Whatever is not kept
+falls back to the original code with the model's names.
 
-## Before and after
+## Units and tiers
 
-This input ran through the standalone service's real transformation and
-verification pipeline using a local deterministic inference fixture:
+The asset is lifted (deobfuscated and normalized) and split into units: its
+top-level functions, classes and statements, and the outermost named functions
+inside bundle wrappers such as webpack module factories. The model rewrites
+units a cluster at a time, and every unit's rewrite is assessed against the
+original unit:
 
-```js
-const a=1;console.log(a)
-```
+| Tier | What is kept | Why |
+| --- | --- | --- |
+| `proven` | The rewrite as written. | Alpha-equivalent to the original, exactly or after both sides are put in a canonical form (operator and literal normalization, control-flow and declaration shapes a minifier changes). |
+| `partial` | The statements proven equivalent; the rest revert to the original. | The rewrite's statements line up with the original's but some differ. |
+| `tested` | The rewrite as written. | Not provable, but a sandboxed differential test found no difference (below). Requests with `allow_tested: false` skip this tier. |
+| `names_only` | The original structure with the model's local names. | Names are paired by token alignment, so they survive any restructuring. |
+| `original` | The original unit. | Nothing usable was returned. |
 
-The fixture proposed `value` for `a`. The resulting response contained:
+`verification.units` counts the units of each tier. A unit that did not reach
+`proven` or `tested` gets the reasons back, quoting the differing lines, the
+names that could not be used and why, and any counterexample, for up to
+`max_repairs` repair turns (default 1). The best assessment of each unit wins.
 
-```json
-{
-  "status": "verified",
-  "complete": true,
-  "code": "const value = 1;\nconsole.log(value);",
-  "verification": {
-    "static_rename_checks": "passed",
-    "runtime_parity": "not_run"
-  }
-}
-```
+## The differential test
 
-This example shows static verification. A model-backed example will accompany
-the released Athelas checkpoint.
+For a rewrite that is not provable, both versions run in fresh contexts inside
+the Bubblewrap sandbox. Every free name that is not a JavaScript built-in (other
+units, the DOM, framework globals) is a recording stub. Each function the unit
+defines is called with generated arguments (numbers, strings, arrays, objects
+built from the property names the unit reads, `null`, `undefined` and stub
+objects). The result, the error type, every call made through stubs and the
+arguments after the call must match. `Math.random` and `Date.now` are pinned.
+A difference must reproduce on a rerun; a timeout proves nothing either way. The
+test counts only when the original returned normally on enough inputs.
 
-## Static and runtime checks
+A tested rewrite has behaved the same on the inputs tried, which is evidence
+rather than proof. Use `allow_tested: false` when only proofs are acceptable.
 
-Static checks cover supported rename invariants, such as scoped bindings and
-declared module surfaces. The compatibility field `formally_equivalent` reports
-these scoped checks. General program equivalence and external reflection remain
-outside that guarantee.
+## Names across the file
 
-To request runtime verification for JavaScript, supply a harness or probes that
-exercise the relevant behavior. For example, submit this payload to
-`POST /v1/heal`:
+Names for program-level bindings (functions, classes, variables shared between
+units) are proposals: each is anchored at the unit that made it, resolved to the
+binding visible there and pooled per binding, preferring proposals from better
+tiers. The renames are applied once over the whole file, scope-aware: shorthand
+properties and exports keep their external names (`{a}` becomes `{a: total}`,
+`export {a}` becomes `export {total as a}`), a local that would capture a new
+name is moved aside, and collisions get a suffix. The renamed file is then
+checked against the original as a whole (`verification.rename_check`).
+
+Some bindings are never renamed because their names are observable:
+
+- names of functions or classes that reach a `.name` read or are turned into
+  text (`String(f)`, `f + ''`, template literals, `.toString()`), found by
+  following values through the whole file (below);
+- anything in a scope that uses `eval` or `with`, and `arguments` aliasing.
+
+## Property keys
+
+Minifiers that mangle property keys (`o.h` for `o.height`) leave names a model
+can restore. A unit's rewrite may rename such keys; the assessment reverts
+them, proves the rest of the rewrite, and turns the key renames into file-wide
+proposals. A key is renamed only where every object that carries it stays
+inside the file. That is decided by a whole-file value-flow analysis
+(`service/src/value_flow.mjs`): a field-sensitive points-to analysis over the
+file's objects, functions, classes, instances and prototypes, with `this`,
+prototype chains, getters, spread, destructuring, iteration and the callbacks
+of common built-ins, bound functions, setters, `Object.defineProperty` and
+`super(...)`. Anything it does not model counts as external. An object escapes
+when it reaches an unknown call (including a known method name such as `get`
+called on an external object), a global, an export, a thrown value, an external
+object, a setter or a function the outside can call; a copy (`{...o}`,
+`Object.assign`) escaping or being enumerated takes its sources along. Each
+module factory of a bundle (webpack, browserify) is an entry point: its
+`module`, `exports` and `require` come from outside, so keys are followed within
+a module and pinned where they cross modules. A key stays as shipped when any
+object carrying it escapes (`JSON.stringify(o)` and `fetch(url, o)` are calls to
+the outside, a JSX prop object belongs to the framework), when the object's keys
+are enumerated (`for...in`, `Object.keys`, a computed `in` or `hasOwnProperty`,
+also through its prototypes), when the key is written as a string the edit
+cannot reach (`'h' in o`, a template key), or when the file uses `eval`,
+`Function`, `with` or a string timer. Logging (`console.*`) is not an escape: a
+renamed key only changes what a log line shows. The analysis has a work budget
+(about a minute on a large bundle); past it no key or observed name is trusted
+(`analysis_budget`). Readable keys are never renamed,
+and a new key name must not already be in use. The checker then confirms the
+edit renamed keys and nothing else. `stats.properties_renamed` and `properties_skipped` (by
+reason) report the outcome.
+
+## A previous build
+
+With `prior: { code, source_map }`, each unit of the new build is matched token
+by token to the previous build (identifiers may differ, nothing else). The
+previous recovery of an unchanged unit is assessed exactly like a model answer,
+so a stale or mismatched one costs a check and nothing else.
+
+## Runtime parity
+
+To run the whole recovered asset against the original, pass `verify_parity`
+with probes or a harness:
 
 ```json
 {
@@ -50,26 +113,19 @@ exercise the relevant behavior. For example, submit this payload to
 ```
 
 For a named ESM export, use a target such as
-`globalThis.__wd_esm_exports["add"]`. For a factory returning a function, provide
-`resultArgs` to exercise the returned function. Runtime results cover the inputs
-and observables exercised by the probes. Missing isolation, unsupported
-execution or failed original execution cannot count as a runtime pass. HTML
-runtime parity requires browser tests outside the service.
+`globalThis.__wd_esm_exports["add"]`. For a factory returning a function,
+provide `resultArgs` to exercise the returned function. Results cover the
+inputs and observables the probes exercise. Missing isolation, unsupported
+execution or a failed original run cannot count as a pass, and a failed parity
+run fails the request.
 
 ## Obfuscated input
 
-When JavaScript looks obfuscated, the service deobfuscates it before renaming.
-It resolves string decoders inside the isolation sandbox, and removes
-self-defending and debug-protection code. The static rename checks and module
-runtime checks then compare the deobfuscated text with the returned code. The
-deobfuscation step itself is outside the static checks. Such responses report
-`verification.deobfuscation`:
-
-- `unverified` when no runtime parity was requested.
-- `runtime_parity_passed` when the raw input and the returned code behaved the
-  same under the supplied probes or harness. Otherwise the request is rejected.
-
-Request runtime parity for obfuscated input whenever behavior matters.
+When JavaScript looks obfuscated, the service deobfuscates it before anything
+else: string decoders are resolved inside the sandbox, and self-defending and
+debug-protection code is removed. Units are cut from, and verified against, the
+deobfuscated code; the deobfuscation itself is not part of the proofs. Request
+runtime parity for obfuscated input whenever behavior matters.
 
 ## Source maps
 
@@ -94,23 +150,5 @@ is checked against the shipped bytes before it is returned:
   fall under a mapping. Otherwise SourceMedic maps the script itself.
 
 Tokens that deobfuscation removed or replaced (string arrays, decoder calls,
-self-defending code) stay unmapped. A map is exact about the tokens it maps; it
-does not claim the readable code behaves like the shipped code beyond what the
-rename checks and any runtime parity establish.
-
-## Bundles
-
-The JavaScript bundle path starts above 40,000 characters and applies segment
-and slice budgets. Budget overflow rejects the request without returning
-partial transformed code. Static checks cover each module's renames. Splitting
-the bundle into modules and rebuilding it with esbuild is not statically
-checked: `verification.rebundle: "passed"` means the rebuild succeeded with no
-external or out-of-tree imports. Request runtime parity for bundles to compare
-the original and rebuilt bundle's behavior. The response's `source_map` maps the
-original bundle to every recovered module; keep each module's scoped manifest
-with that module.
-
-Run your application tests before using returned code. Store the source,
-transformation, and verification together so a rejected or superseded result
-can be traced back to the original input. Embedded `sourcesContent` holds the
+self-defending code) stay unmapped. Embedded `sourcesContent` holds the
 recovered code; treat it as sensitive when the input is.

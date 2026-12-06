@@ -35,6 +35,15 @@ try {
         sourceFileName: p.sourceFileName || 'input.js' }, p.code);
       result = { code: generated.code, map: { ...generated.map, sourcesContent: [p.code] } };
     }
+  } else if (operation === 'module') {
+    // An embedder's own check, run behind the same boundary: an exported function of a module that
+    // sits next to this worker (a bare file name, so nothing outside the runtime can be loaded).
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.mjs$/.test(String(p.module || '')) || !/^[A-Za-z_$][\w$]*$/.test(String(p.export || ''))) {
+      throw new Error('invalid_module_call');
+    }
+    const fn = (await import(new URL(`./${p.module}`, import.meta.url)))[p.export];
+    if (typeof fn !== 'function') throw new Error('module_export_not_a_function');
+    result = await fn(...(Array.isArray(p.args) ? p.args : []));
   } else throw new Error('unknown_operation');
   reply({ ok: true, result });
 } catch (error) {

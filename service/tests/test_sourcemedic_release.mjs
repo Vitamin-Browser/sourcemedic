@@ -67,6 +67,11 @@ try {
   const start = Date.now();
   assert.throws(() => runIsolated('runtime', { code: 'while(true){}', options: { timeoutMs: 60000 } }, { timeoutMs: 200 }));
   assert.ok(Date.now() - start < 3000, 'Parent wall-clock deadline must terminate the isolated process tree');
+  // Embedders run their own checks behind the same boundary, but only modules of the runtime.
+  assert.equal(runIsolated('module', { module: 'js_normalizer.mjs', export: 'normalizeJs', args: ['var a=1'] }).code.trim(), 'var a = 1;');
+  for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'js_normalizer.mjs', export: 'a.b' }]) {
+    assert.throws(() => runIsolated('module', { ...bad, args: [] }), /invalid_module_call/);
+  }
 } finally {
   delete process.env.SOURCEMEDIC_TEST_SECRET;
   fs.rmSync(directory, { recursive: true, force: true });

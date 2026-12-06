@@ -15,7 +15,33 @@ const cases = [
   ['var r={h:1};var q={inner:r};send(q);', 'pin'], ['var r={h:1};var arr=[];arr.push(r);console.log(arr);', 'ok'], ['var r={h:1};var m=new Map();m.set(1,r);report(m);', 'pin'],
   ['var r={h:1};throw r;', 'pin'], ['var r={h:1};eval("x");r.h;', 'pin'], ['var r={h:1};var k="h";r[k];', 'pin'], ['fetch("/a").then(x=>x.json()).then(d=>d.h);', 'pin'],
   ['new Promise(res=>{xhr.onload=res}).then(v=>v.h);', 'pin'], ['function f(o){return o.h}var x=f.bind(null);ext(x);', 'pin'],
+  ['function C(p){return p.h}var e=<C h={1}/>;', 'pin'], ['var e=<div h={1}/>;var o={h:2};console.log(o.h);', 'pin'],
+  ['function C(p){return p.h}var e=<C {...{h:1}}/>;', 'pin'], ['var M={C:function(p){return p.h}};var e=<M.C x={1}/>;', 'pin'],
+  // copies, prototypes, loop heads, unknown keys, built-in callbacks, setters, dynamic code
+  ['var r={h:1};console.log(r.h);send({...r});', 'pin'], ['var r={h:1};var t={};Object.assign(t,r);send(t);', 'pin'],
+  ['var r={h:1};console.log(Object.keys({...r}).join());', 'pin'], ['var r={h:1,z:2};var {z,...o}=r;console.log(JSON.stringify(o));', 'pin'],
+  ['var r={h:1};var o=Object.create(r);for(var k in o)console.log(k);', 'pin'], ['function F(){}F.prototype.h=1;for(var k in new F())console.log(k);', 'pin'],
+  ['class C{h(){return 1}}console.log(Object.getOwnPropertyNames(C.prototype).join());', 'pin'],
+  ['var r={h:1},e;for(e=r;;)break;send(e);', 'pin'], ['var r={h:1},a=[],i=0;a[i]=r;send(a[0]);', 'pin'], ['var r={h:1},o={},k="a";o[k]=r;send(o.a);', 'pin'],
+  ['var r={h:1},a=[],i=0;a[i]=JSON.parse("{}");console.log(r.h,a[0].h)', 'pin'], ['var r={h:1};var g=Object.fromEntries([["a",r]]);send(g.a);', 'pin'],
+  ['var r={h:1};var g=Object.groupBy([r],()=>"a");send(g.a);', 'pin'], ['var r={h:1};ext.sort(function(a,b){console.log(b.h);return 0});console.log(r.h)', 'pin'],
+  ['var r={h:1};send([r].reduce(function(a){return a}))', 'pin'], ['var r={h:1};function f(a){send(a)}var g=f.bind(null,r);g();', 'pin'],
+  ['var r={h:1};function f(a){send(a)}setTimeout(f,0,r);', 'pin'], ['var r={h:2};JSON.parse("{}",function(k,v){console.log(this.h);return v});console.log(r.h)', 'pin'],
+  ['var r={h:1};var o={set z(v){send(v)}};o.z=r;', 'pin'], ['var r={h:1};class S{set z(v){send(v)}};var o=new S();o.z=r;', 'pin'],
+  ['var r={h:1};var it=[r][Symbol.iterator]();send(it.next().value);', 'pin'], ['ext.delete("/s",{data:{h:1}})', 'pin'], ['ext.find({h:1})', 'pin'],
+  ['function f(a){arguments[0]=JSON.parse("{}");return a.h}console.log(f({h:1}));', 'pin'], ['var r={h:1};console.log(r[`h`]);', 'pin'],
+  ['var r={h:1};globalThis.eval("r.h")', 'pin'], ['var r={h:1};setTimeout("r.h")', 'pin'], ['var r={h:1};var e=eval;e("r.h")', 'pin'],
+  ['var o={h:1};console.log("h" in o)', 'pin'], ['var o={h:1};console.log(o.hasOwnProperty("h"))', 'pin'],
+  // bundles: each module factory's module, exports and require come from outside
+  ['var m={1:function(e,t,n){t.cfg={h:1}},2:function(e,t,n){},3:function(e){}};', 'pin'],
+  ['!function(m){m[0]({},{})}([function(e,t){e.exports={h:1}},function(){},function(){}]);', 'pin'],
+  ['var m={1:function(e,t,n){var r={h:1};console.log(r.h);t.x=1},2:function(e,t,n){},3:function(e){}};', 'ok'],
   // may be renamed (objects stay inside)
+  ['class A{constructor(p){this.p=p}g(){return this.p.h}}class B extends A{constructor(p){super(p)}}console.log(new B({h:2}).g());', 'ok'],
+  ['var o={h:1};console.log(Object.prototype.hasOwnProperty.call(o,"x"),"y" in o,Object.hasOwn(o,"z"),o.h);', 'ok'],
+  ['class K{constructor(){this.f=this.f.bind(this)}f(a){return a.h}}console.log(new K().f({h:2}));', 'ok'],
+  ['var m={};var d={c:()=>cfg};var cfg={h:3};for(var k in d)Object.defineProperty(m,k,{enumerable:true,get:d[k]});console.log(m.c.h);', 'ok'],
+  ['var r={h:1};function f(a,b){console.log(b.h)}var g=f.bind(null,0);g(r);', 'ok'],
   ['var r={h:1};console.log(r.h);', 'ok'], ['function a(b){return b.h}var r={h:2};console.log(a(r));', 'ok'], ['var r={h:2};var {h}=r;console.log(h)', 'ok'],
   ['var items=[{h:1},{h:2}];console.log(items.map(i=>i.h));', 'ok'], ['class C{constructor(){this.h=1}get(){return this.h}}var c=new C();console.log(c.get());', 'ok'],
   ['var s={h:1};var t={...s,w:2};console.log(t.h);', 'ok'], ['var m=new Map();m.set(1,{h:1});console.log(m.get(1).h);', 'ok'],
@@ -33,3 +59,17 @@ for (const [code, want] of cases) {
 }
 assert.equal(bad, 0, `${bad} wrong of ${cases.length}`);
 console.log(`PASS value flow decides which keys stay inside the file (${cases.length} cases)`);
+
+// Keys named like Object.prototype members are edited only when asked for.
+const { applyPropertyRenames } = await import('../src/structural_rename.mjs');
+assert.equal(applyPropertyRenames('class A{constructor(p){this.p=p}g(){return this.p.w}}', { w: 'width' }).code,
+  'class A{constructor(p){this.p=p}g(){return this.p.width}}');
+console.log('PASS property edits leave inherited names alone');
+
+// A function read back out of an escaped object still counts as name-observed.
+const ast = (code) => parse(code, { sourceType: 'unambiguous', plugins: ['jsx'] });
+assert.equal(analyzeValueFlow(ast('var o={f:function abc(){}};send(o);console.log(o.f.name)')).nameObservedFunctions().size, 1);
+assert.equal(analyzeValueFlow(ast('function abc(){}console.log(abc.name)')).nameObservedFunctions().size, 1);
+// Past its work budget the analysis trusts nothing.
+assert.equal(analyzeValueFlow(ast('var r={h:1};console.log(r.h)'), { budget: 1 }).keyVerdicts().get('h'), 'analysis_budget');
+console.log('PASS name observation through escaped objects, and the work budget');

@@ -23,6 +23,9 @@ const mapFields = {
   functionProbes: 'function_probes',
   maxClusterUnits: 'max_cluster_units',
   maxRevisits: 'max_revisits',
+  maxRepairs: 'max_repairs',
+  allowTested: 'allow_tested',
+  prior: 'prior',
 };
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
 

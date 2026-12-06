@@ -14,7 +14,12 @@ export function collectFromUrl(pageUrl: string, options?: { fetch?: typeof globa
 export function mapAssets(client: ReturnType<typeof createClient>, assets: AppAsset[], options?: {
   concurrency?: number; options?: Omit<MapInput, 'code' | 'filename' | 'sourcemap'>; page?: { html?: string; url?: string };
   onResult?: (asset: AppAsset, result: MapResult | { ok: false; filename: string; error: string }, index: number) => void;
+  /** An earlier run (`loadPriorOutput`): each script it recovered is sent as `prior`. */
+  prior?: PriorOutput;
 }): Promise<(MapResult | { ok: false; filename: string; error: string })[]>;
+export type PriorOutput = { find(path: string): { code: string; source_map: Record<string, unknown> } | null; size: number };
+/** The recovered maps an earlier `writeMapOutput` run wrote, matched by path (content hashes in file names ignored). */
+export function loadPriorOutput(dir: string): Promise<PriorOutput>;
 /** Writes annotated scripts, `.map` files, `sources/` and `sourcemedic-report.json`. */
 export function writeMapOutput(outDir: string, assets: AppAsset[], results: unknown[], extra?: Record<string, unknown>):
   Promise<{ schema_version: 'sourcemedic.app-map.v1'; assets: Record<string, unknown>[]; summary: Record<string, number> }>;

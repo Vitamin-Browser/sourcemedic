@@ -5,6 +5,11 @@ service URL and Bearer key in your backend configuration. The npm package
 requires Node.js 22+ and includes TypeScript declarations. See
 [deployment](deployment.md) for the service setup.
 
+SourceMedic has one operation: map a shipped JavaScript asset. The answer is a
+Source Map v3 whose generated file is the asset, byte for byte, and whose
+sources (with `sourcesContent`) are the most readable code SourceMedic could
+verify for it.
+
 ## Map a whole app
 
 `@vitamin-browser/sourcemedic/app` collects an app's scripts and writes the
@@ -17,39 +22,58 @@ output that `sourcemedic map` writes:
   preloads, and same-origin literal imports of those scripts, with their maps
   from `sourceMappingURL` comments or `SourceMap` headers. Inline scripts are
   counted, not mapped.
-- `mapAssets(client, assets, { page, concurrency, options })` asks the service
-  for one map per script, two at a time by default. Failures are returned per
-  script rather than thrown.
+- `mapAssets(client, assets, { page, concurrency, options, prior })` asks the
+  service for one map per script, two at a time by default. Failures are
+  returned per script rather than thrown.
 - `writeMapOutput(dir, assets, results)` writes each script with a
   `sourceMappingURL` comment, its `.map`, the map's sources under `sources/` and
   `sourcemedic-report.json`. Paths from URLs and maps cannot escape `dir`.
+- `loadPriorOutput(dir)` reads an earlier `writeMapOutput` directory for
+  `mapAssets({ prior })` (see [the next deploy](#the-next-deploy)).
 
 Pass the page (`{ html, url }`, the rendered DOM if you have it) whenever you
 can: the service links functions to the elements and events that trigger them
 and reads the page's visible text, which improves the recovered names.
 
+## The next deploy
+
+Send the previous build of an asset and the map SourceMedic returned for it as
+`prior: { code, source_map }`. Each unit of the new build (a top-level function,
+class or statement, or a named function inside a bundle wrapper) is matched
+token by token to the previous build, where identifiers may differ and nothing
+else may. The previous recovery of each unchanged unit is verified again like a
+model answer; units it proves skip the model and keep their names. Changed
+units are recovered as usual. Names therefore stay stable across deploys, and
+unchanged code costs no model calls. `stats.prior_units_matched`,
+`prior_units_reused` and `prior_units_changed` report what happened.
+
+`sourcemedic map <target> -o <out> --prior <earlier-out>` does this for a whole
+app, matching scripts by path with content hashes in file names ignored
+(`app.3f9a1c2e.js` matches `app.7b2d9e10.js`).
+
 ## Client API
 
 `createClient({ baseUrl, apiKey, timeoutMs, retries, fetch })` accepts optional
 overrides. The default URL is `http://127.0.0.1:47822` and the default timeout
-is 120 seconds.
+is 120 seconds; whole-bundle recovery of a large asset can take longer.
 
 - `client.health({ signal })` returns the service health payload.
-- `client.map(input, { signal })` maps one script. `input.code` is required;
-  `filename`, `sourcemap` (the map it shipped with), `page`, `screenshotDataUrl`,
-  `mode` and the heal options below are optional. It returns
-  `{ origin, source_map, report, attempts }` or throws. It works against a
-  mock-mode service, where `origin` is `native` or `normalized`.
-- `client.heal(input, { signal })` accepts exactly one nonempty `code` or `html`
-  string and returns a complete verified result or throws. For JavaScript it
-  includes `source_map` for the input.
-
-`mode` is `auto` (default), `native`, `recovered` or `normalized`; any mode
-except `auto` fails instead of falling back. Heal options: `filename` (naming
-context), `page`, `screenshotDataUrl`, `useCsp`, `manifestOnly` (names only, no
-code), `verifyParity` with `functionProbes` or `parityHarness` (runtime checks),
-`pinnedSymbols` and `pinnedVirtualPath` (names fixed by an earlier version),
-and `maxSegments` and `maxSubSlices` (bundle budgets).
+- `client.map(input, { signal })` maps one script and returns the result or
+  throws. `input.code` is required. Optional fields:
+  - `filename` (naming context) and `sourcemap` (the map the script shipped
+    with, as an object or JSON text);
+  - `mode`: `auto` (default), `native`, `recovered` or `normalized`. Any mode
+    except `auto` fails instead of falling back;
+  - `page` and `screenshotDataUrl` (naming evidence);
+  - `prior` (an earlier build and its map, above);
+  - `maxRepairs` (0–3, default 1): repair turns for units whose rewrite was not
+    kept, with the verifier's feedback;
+  - `allowTested` (default true): keep rewrites that are not proven but pass
+    the sandboxed differential test;
+  - `verifyParity` with `functionProbes` or `parityHarness`: run the whole
+    recovered asset against the original in the sandbox and fail on any
+    difference;
+  - `maxClusterUnits` and `maxRevisits` (cluster budgets).
 
 The client retries HTTP 429 and 503 up to `retries` times (default 2), honoring
 `Retry-After` or backing off exponentially; the service sends those before
@@ -59,59 +83,62 @@ can incur another inference charge. The timeout covers all attempts.
 ## Command line
 
 ```sh
-sourcemedic map https://app.example.com/ -o maps/   # a live app
-sourcemedic map dist/ -o maps/ --concurrency 4       # a build directory
-sourcemedic map app.min.js -o maps/ --mode normalized
-sourcemedic heal app.min.js --code -o app.js         # recovered code only
-cat app.min.js | sourcemedic heal - > result.json
-sourcemedic heal lib.js --verify-parity --probes probes.json
+sourcemedic map https://app.example.com/ -o maps/             # a live app
+sourcemedic map dist/ -o maps/ --concurrency 4                 # a build directory
+sourcemedic map dist/ -o maps-next/ --prior maps/              # the next deploy
+sourcemedic map app.min.js -o maps/ --mode normalized          # no model
+sourcemedic map lib.js -o maps/ --verify-parity --probes probes.json
 ```
 
 `map` prints the count of scripts per origin and exits with 2 if any script
-could not be mapped. `heal` exits with 0 for a verified result, 1 for a usage or
-input error, 2 when verification rejected the transformation and 3 for other
-service, transport or response errors, including mock results. The CLI reads
+could not be mapped, and with 1 for a usage error. The CLI reads
 `SOURCEMEDIC_URL`, `SOURCEMEDIC_API_KEY` and `SOURCEMEDIC_TIMEOUT_MS`. Run
 `sourcemedic --help` for every option.
 
 ## HTTP and other languages
 
-`POST /v1/map` and `POST /v1/heal` take a JSON object with snake-case fields
-(`page`, `screenshot_data_url`, `manifest_only`, `verify_parity`, ...) and the
-optional `Authorization: Bearer <key>` header. `GET /v1/health` reports the
-backend and isolation. The [OpenAPI document](openapi.json) describes every
-field. The [Node](../examples/heal.mjs) and [Python](../examples/heal.py)
-examples heal one file.
+`POST /v1/map` takes a JSON object with snake-case fields (`code`, `filename`,
+`sourcemap`, `mode`, `page`, `screenshot_data_url`, `prior`, `max_repairs`,
+`allow_tested`, `verify_parity`, ...) and the optional
+`Authorization: Bearer <key>` header. Unknown fields are refused. `GET
+/v1/health` reports the backend and isolation. The [OpenAPI
+document](openapi.json) describes every field. The [Node](../examples/map.mjs)
+and [Python](../examples/map.py) examples map one file, optionally with its
+previous build.
 
 ## Read the results
 
-A map result has schema `sourcemedic.map.v1` and `ok: true`. Its `source_map`
-has the shipped script as its generated file. `report.coverage` and
-`report.identifier_coverage` are the shares of the script's tokens and
-identifiers that map to the readable code. `attempts` lists the origins that
-were tried first and why they were not used.
+A map result has schema `sourcemedic.map.v1` and `ok: true`. `origin` says where
+the readable code came from:
 
-A heal result is usable when it has schema `sourcemedic.heal.v1`, `ok: true`,
-`status: "verified"`, `complete: true` and
-`verification.static_rename_checks: "passed"`, plus
-`verification.runtime_parity: "passed"` if you asked for it. For JavaScript it
-also carries:
+- `native`: the asset shipped with its own map and the map checked out; it is
+  returned unchanged and points at the authored sources.
+- `recovered`: the model rewrote the asset and every kept rewrite was verified.
+  The sources are the recovered modules; the map's `names` carry the recovered
+  identifiers.
+- `normalized`: recovery was not requested or did not succeed; the map points
+  at deobfuscated and normalized code with the shipped names. No model is
+  involved.
 
-- `source_map`, the map for the input with the recovered files as sources, and
-  `verification.source_map` (`passed`, `failed` or `unavailable`) with
-  `source_map_report`;
-- `sourcemaps`, one map per recovered file back to the input;
-- for bundles (`unbundled: true`), `modules` with a `sourcemap` each and
-  `manifests_by_module`.
+`report.coverage` and `report.identifier_coverage` are the shares of the
+script's tokens and identifiers that map to the readable code. Tokens a
+transformation removed (decoded string-array calls, dead code) are unmapped
+rather than mapped approximately. `attempts` lists the origins that were tried
+first and why they were not used.
 
-Keep the original input on rejection. Store the manifest, provenance and
-verification with the result.
+A recovered result also has `verification` and `stats`. `verification.units`
+counts units by how much of the model's rewrite was kept (see
+[verification](verification.md)): `proven`, `partial`, `tested`, `names_only`
+and `original`. `verification.rename_check` is the whole-file check of the
+renames, `verification.source_map` the map's own check, and
+`verification.runtime_parity` is `passed` when you asked for it (a failed
+parity run fails the request). `stats` counts model calls, repairs, renamed
+and skipped properties, and per-unit outcomes.
 
 | Client error | Meaning |
 | --- | --- |
-| `rejected` | HTTP 422. Inspect the error message and keep the original input. |
-| `http` | Other HTTP failure, such as invalid credentials, oversized input or a busy service. |
-| `mock` | `heal` received a mock result. |
+| `rejected` | HTTP 422: no map met the requested mode. Inspect the error message. |
+| `http` | Other HTTP failure, such as invalid credentials, an invalid field, oversized input or a busy service. |
 | `transport` | The request failed before a response arrived. |
 | `invalid_response` | The response was unreadable or did not meet the client contract. |
 

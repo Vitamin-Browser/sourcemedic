@@ -10,8 +10,9 @@ python3 service/serve.py --mock-mode
 
 In another terminal, run `node cli.js health` or
 `curl --fail-with-body http://127.0.0.1:47822/v1/health`. Health reports
-`mock_mode` and the model status. Mock mode requires no inference credentials
-and returns `status: "mock"` for heal requests. It exercises connectivity only.
+`mock_mode` and the model status. Mock mode requires no inference credentials;
+map requests return `native` or `normalized` maps, never `recovered`. It
+exercises connectivity and the deterministic path only.
 
 ## Use an existing inference server
 
@@ -43,9 +44,10 @@ base URL. Use the server root without the `/v1` suffix:
 
 The upstream needs to support the chat-completions fields used by the service,
 including log probabilities. A compatible endpoint can still propose poor
-names or invalid manifests. Use a small transformation to check the full
-inference and verification path. On a live service, HTTP 200 on the health
-route confirms the server responds. Model `ready` tracks the most recent heal.
+names or invalid code, which verification then refuses. Map a small asset with
+`mode: "recovered"` to check the full inference and verification path. On a
+live service, HTTP 200 on the health route confirms the server responds. Model
+`ready` tracks the most recent recovery.
 
 ## Check runtime isolation
 
@@ -110,11 +112,12 @@ Non-loopback POST requests require a key. Clients send the same key from
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SOURCEMEDIC_API_KEY` | unset | Inbound Bearer key for `POST /v1/heal` and `GET /metrics` |
-| `SOURCEMEDIC_MAX_CONCURRENT_REQUESTS` | 16 | Heals processed at once; others wait up to 2 s, then get 503 `server_busy` |
+| `SOURCEMEDIC_API_KEY` | unset | Inbound Bearer key for `POST /v1/map` and `GET /metrics` |
+| `SOURCEMEDIC_MAX_CONCURRENT_REQUESTS` | 16 | Map requests processed at once; others wait up to 2 s, then get 503 `server_busy` |
 | `SOURCEMEDIC_MAX_CONNECTIONS` | 64 | Connection threads (at least 4 × concurrent requests) |
 | `SOURCEMEDIC_REQUEST_TIMEOUT_S` | 30 | Socket read and write timeout |
-| `SOURCEMEDIC_DRAIN_TIMEOUT_S` | 60 | On SIGTERM or SIGINT, how long in-flight heals may finish |
+| `SOURCEMEDIC_DRAIN_TIMEOUT_S` | 60 | On SIGTERM or SIGINT, how long in-flight requests may finish |
+| `SOURCEMEDIC_MAX_BODY_BYTES` | 16777216 | Largest JSON body accepted (413 beyond it) |
 | `SOURCEMEDIC_CORS_ORIGINS` | unset | Comma-separated extra browser origins |
 | `SOURCEMEDIC_ACCESS_LOG` | 1 | Set to 0 to turn off access logs |
 
@@ -124,14 +127,14 @@ read when the `SOURCEMEDIC_` variable is unset.
 
 For network access, put the service behind a reverse proxy that terminates
 TLS and applies request budgets, per-client rate limits and timeouts for
-headers and bodies. The service caps JSON bodies at 2 MiB and requires a
+headers and bodies. The service caps JSON bodies at 16 MiB (`SOURCEMEDIC_MAX_BODY_BYTES`) and requires a
 `Content-Length` header. The client defaults to a 120-second request timeout.
-A client timeout or disconnect does not stop a heal that is already running
+A client timeout or disconnect does not stop a recovery that is already running
 on the service.
 
 On SIGTERM the service stops accepting connections and answers further
 requests on open connections with 503 `server_draining`. It waits for in-flight
-heals to finish, for up to the drain timeout, and then exits.
+requests to finish, for up to the drain timeout, and then exits.
 
 SourceMedic sends source and optional context to the configured inference
 provider. Choose a provider and retention policy appropriate for that source.

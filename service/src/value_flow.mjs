@@ -41,7 +41,7 @@ const PURE_STATICS = new Set(['Math', 'Number', 'Date', 'String', 'Array.isArray
 const REFLECTING_STATICS = new Set(['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors',
   'getOwnPropertyDescriptor', 'getOwnPropertySymbols', 'hasOwn', 'fromEntries', 'defineProperty', 'defineProperties', 'groupBy']);
 
-export function analyzeValueFlow(ast) {
+export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   let nextNode = 0;
   const pts = [];
   const succ = [];
@@ -57,7 +57,12 @@ export function analyzeValueFlow(ast) {
   const bindingNode = new Map();
   const node = () => { const n = nextNode++; pts[n] = new Set(); return n; };
 
+  const fieldNodes = new Set();
   const add = (n, v) => {
+    if (v !== TOP && fieldNodes.has(n) && (v.fn || v.cls)) v.inField = true;
+    // An escaped object is the outside's to change: from here on it flows as an external value.
+    // (Its functions escape with it; see `nameObservedFunctions` for what that hides.)
+    if (v !== TOP && v.escaped && !v.paramNodes && !v.cls) v = TOP;
     if (pts[n].has(v)) return;
     pts[n].add(v);
     work.push([n, v]);
@@ -71,7 +76,7 @@ export function analyzeValueFlow(ast) {
     for (const v of pts[from]) add(to, v);
   };
   const alloc = (kind, astNode = null, extra = {}) => {
-    const a = { kind, node: astNode, id: allocs.length, fields: new Map(), escaped: false, dynamic: false, protoNode: null, copiesTo: [], ...extra };
+    const a = { kind, node: astNode, id: allocs.length, fields: new Map(), escaped: false, dynamic: false, protoNode: null, copiesTo: [], copiedFrom: [], ...extra };
     allocs.push(a);
     return a;
   };
@@ -79,14 +84,20 @@ export function analyzeValueFlow(ast) {
     let n = a.fields.get(key);
     if (n === undefined) {
       n = node();
+      fieldNodes.add(n);
       a.fields.set(key, n);
       if (key !== '*') edge(n, field(a, '*'));
       for (const dst of a.copiesTo) if (key !== '*') edge(n, field(dst, key));
+      if (key === '?' && a.loadedInto) for (const dst of a.loadedInto) edge(n, dst);
       if (a.escaped) escapeNode(n);
     }
     return n;
   };
+  const registered = new Set(); // `${base} ${key} ${dst}`: each load and store is recorded once
   const load = (base, key, dst) => {
+    const tag = `l${base} ${key} ${dst}`;
+    if (registered.has(tag)) return;
+    registered.add(tag);
     (loads[base] ||= []).push({ key, dst });
     for (const v of pts[base]) applyLoad(v, key, dst);
   };
@@ -94,24 +105,53 @@ export function analyzeValueFlow(ast) {
     if (v === TOP) { add(dst, TOP); return; }
     if (typeof v !== 'object') return;
     edge(field(v, key), dst);
+    // A value stored under a key the analysis could not read may be what any named key holds
+    // (connected when such a store first happens; see `field`).
+    if (key !== '*' && key !== '?') {
+      (v.loadedInto ||= new Set()).add(dst);
+      const unknown = v.fields.get('?');
+      if (unknown !== undefined) edge(unknown, dst);
+    }
     if (v.protoNode !== null && key !== '*') load(v.protoNode, key, dst);
   };
+  // A store may run a setter anywhere in the receiver's prototype chain, which can hand the value
+  // to anyone. Values stored under a key some setter has escape (a setter's parameter is not
+  // followed: merging every store of a key into it would merge points-to sets program-wide).
+  const storedUnder = new Map();
+  const storeFeed = (key) => { let n = storedUnder.get(key); if (n === undefined) { n = node(); storedUnder.set(key, n); } return n; };
+  let computedSetter = false;
   const store = (base, key, src) => {
+    if (key !== '?' && key !== '*') edge(src, storeFeed(key));
+    const tag = `s${base} ${key} ${src}`;
+    if (registered.has(tag)) return;
+    registered.add(tag);
     (stores[base] ||= []).push({ key, src });
     for (const v of pts[base]) applyStore(v, key, src);
   };
+  const hasSetter = (v, seen = new Set()) => {
+    if (typeof v !== 'object' || v === TOP || seen.has(v)) return false;
+    seen.add(v);
+    if (v.setter) return true;
+    return v.protoNode !== null && [...pts[v.protoNode]].some((p) => hasSetter(p, seen));
+  };
   const applyStore = (v, key, src) => {
     if (v === TOP) { escapeNode(src); return; }
-    if (typeof v === 'object') edge(src, field(v, key));
+    if (typeof v !== 'object') return;
+    edge(src, field(v, key));
+    // A store under a computed key may hit any of the object's setters.
+    if ((key === '?' || computedSetter) && hasSetter(v)) escapeNode(src);
   };
   const copyInto = (src, dstAlloc) => {
     (copies[src] ||= []).push(dstAlloc);
     for (const v of pts[src]) applyCopy(v, dstAlloc);
   };
   const applyCopy = (v, dstAlloc) => {
-    if (v === TOP) { add(field(dstAlloc, '*'), TOP); dstAlloc.dynamic = true; return; }
+    if (v === TOP) { add(field(dstAlloc, '?'), TOP); dstAlloc.unknownKeys = true; return; }
     if (typeof v !== 'object' || v.copiesTo.includes(dstAlloc)) return;
     v.copiesTo.push(dstAlloc);
+    // A copy carries the source's keys: whatever the outside does with the copy, it does with them.
+    dstAlloc.copiedFrom.push(v);
+    if (dstAlloc.escaped) escapeValue(v);
     for (const [key, n] of v.fields) if (key !== '*') edge(n, field(dstAlloc, key));
   };
   const whenValue = (n, fn) => { (onValue[n] ||= []).push(fn); for (const v of pts[n]) fn(v); };
@@ -126,6 +166,7 @@ export function analyzeValueFlow(ast) {
     if (v === TOP || typeof v !== 'object' || v.escaped) return;
     v.escaped = true;
     for (const n of v.fields.values()) escapeNode(n);
+    for (const src of v.copiedFrom) escapeValue(src);
     if (v.protoNode !== null) escapeNode(v.protoNode);
     if (v.paramNodes) {
       // The outside may call it with anything (an arrow's `this` is not the caller's to choose).
@@ -142,9 +183,13 @@ export function analyzeValueFlow(ast) {
     }
   }
 
+  let steps = 0;
   const run = () => {
     while (work.length) {
-      const [n, v] = work.pop();
+      let [n, v] = work.pop();
+      if (v !== TOP && v.escaped && !v.paramNodes && !v.cls) { add(n, TOP); v = TOP; }
+      // Propagation is bounded: past the budget nothing is trusted (every key stays as shipped).
+      if (++steps > budget) { hazard ||= 'analysis_budget'; work.length = 0; return; }
       for (const to of succ[n] || []) add(to, v);
       for (const { key, dst } of loads[n] || []) applyLoad(v, key, dst);
       for (const { key, src } of stores[n] || []) applyStore(v, key, src);
@@ -205,8 +250,15 @@ export function analyzeValueFlow(ast) {
     if (!computed) return t.isIdentifier(n) || t.isPrivateName(n) ? (n.name ?? n.id?.name) : t.isStringLiteral(n) ? n.value : t.isNumericLiteral(n) ? '[]' : null;
     if (t.isStringLiteral(n)) return n.value;
     if (t.isNumericLiteral(n)) return '[]';
-    if (t.isTemplateLiteral(n) && !n.expressions.length) return n.quasis[0].value.cooked;
+    // A key written as a template is followed like any key, but never edited.
+    if (t.isTemplateLiteral(n) && !n.expressions.length) { pinned.set(n.quasis[0].value.cooked, 'key_in_template'); return n.quasis[0].value.cooked; }
     return null;
+  };
+  const pinned = new Map(); // key -> why its text must stay (it is written somewhere a rename cannot reach)
+  // `'k' in o`, `o.hasOwnProperty('k')`: a test of one key, written as a string.
+  const testsKey = (keyPath, objNode) => {
+    if (keyPath?.isStringLiteral()) pinned.set(keyPath.node.value, 'key_in_string');
+    else if (objNode != null) reflected.push(objNode);
   };
 
   // Property sites, for the key query.
@@ -222,6 +274,13 @@ export function analyzeValueFlow(ast) {
     if (!path?.node) { const n = node(); return n; }
     const cached = evals.get(path.node);
     if (cached !== undefined) return cached;
+    // A reference reads its variable's node itself (a copy per reference multiplies the work of
+    // every variable by its uses).
+    const e = path.node;
+    let direct;
+    if (t.isIdentifier(e) && e.name !== 'undefined') { const b = bindingOf(path, e.name); if (b) direct = varNode(b); }
+    else if (t.isThisExpression(e)) direct = thisAt(path);
+    if (direct !== undefined) { evals.set(e, direct); return direct; }
     const n = node();
     evals.set(path.node, n);
     evalInto(path, n);
@@ -233,6 +292,7 @@ export function analyzeValueFlow(ast) {
       if (e.name === 'undefined') return;
       const b = bindingOf(path, e.name);
       if (b) edge(varNode(b), out);
+      else if (e.name === 'eval' || e.name === 'Function') { hazard ||= e.name; add(out, TOP); }
       else if (e.name === 'arguments') {
         const fn = path.findParent((p) => p.isFunction() && !p.isArrowFunctionExpression());
         edge(fn ? functionOf(fn).argumentsNode : topNode, out);
@@ -262,6 +322,7 @@ export function analyzeValueFlow(ast) {
       if (key === null) { reflected.push(obj); load(obj, '*', out); ev(path.get('property')); return; }
       if (!t.isPrivateName(e.property)) sites.push({ key, recv: obj });
       if (key === 'name') nameReads.push(obj);
+      if ((key === 'eval' || key === 'Function') && t.isIdentifier(e.object) && !bindingOf(path, e.object.name)) hazard ||= key;
       load(obj, key, out);
       return;
     }
@@ -304,7 +365,7 @@ export function analyzeValueFlow(ast) {
       const l = ev(path.get('left'));
       const r = ev(path.get('right'));
       if (e.operator === '+') { stringified.push(l, r); }
-      if (e.operator === 'in') reflected.push(r);
+      if (e.operator === 'in') testsKey(path.get('left'), r);
       if (e.operator === 'instanceof') { /* reads prototype; no keys */ }
       return;
     }
@@ -318,6 +379,13 @@ export function analyzeValueFlow(ast) {
       Function(p) { p.skip(); },
     });
     add(out, TOP);
+  }
+
+  // A setter's parameter may be anything; what is stored through it escapes (see `store`).
+  function setter(key, f, holder) {
+    if (holder) holder.setter = true;
+    if (f.paramNodes[0] !== undefined) add(f.paramNodes[0], TOP);
+    if (key === null) computedSetter = true; else escapeNode(storeFeed(key));
   }
 
   const generators = new Map();
@@ -334,14 +402,14 @@ export function analyzeValueFlow(ast) {
       const key = keyOf(p.node.key, p.node.computed);
       if (key === null) { ev(p.get('key')); obj.dynamic = true; }
       else sites.push({ key, recv: (() => { const n = node(); add(n, obj); return n; })() });
-      if (p.isObjectProperty()) edge(ev(p.get('value')), field(obj, key ?? '*'));
+      if (p.isObjectProperty()) edge(ev(p.get('value')), field(obj, key ?? '?'));
       else if (p.isObjectMethod()) {
         const f = functionOf(p);
         declareParams(p);
         const self = node(); add(self, obj); edge(self, f.thisNode);
-        if (p.node.kind === 'get') edge(f.retNode, field(obj, key ?? '*'));
-        else if (p.node.kind === 'set') { if (f.paramNodes[0] !== undefined) add(f.paramNodes[0], TOP); }
-        else add(field(obj, key ?? '*'), f);
+        if (p.node.kind === 'get') edge(f.retNode, field(obj, key ?? '?'));
+        else if (p.node.kind === 'set') setter(key, f, obj);
+        else add(field(obj, key ?? '?'), f);
       }
     }
     return obj;
@@ -364,15 +432,33 @@ export function analyzeValueFlow(ast) {
     if (fnPath.node.generator) add(f.retNode, generatorOf(fnPath));
   }
 
+  // JSX hands its attributes, children and components to the framework: all of them are external.
+  // An attribute name is a key of a props object (or a DOM attribute) the outside reads.
   function jsx(path) {
+    const element = (p) => {
+      const name = p.node.openingElement.name;
+      if (t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name)) { const b = bindingOf(p, name.name); if (b) escapeNode(varNode(b)); }
+      else if (t.isJSXMemberExpression(name)) {
+        let root = name;
+        while (t.isJSXMemberExpression(root)) root = root.object;
+        const b = t.isJSXIdentifier(root) ? bindingOf(p, root.name) : null;
+        if (b) escapeNode(varNode(b));
+      }
+    };
+    if (path.isJSXElement()) element(path);
     path.traverse({
-      JSXAttribute(p) { const v = p.get('value'); if (v.isJSXExpressionContainer()) escapeNode(ev(v.get('expression'))); },
+      JSXAttribute(p) {
+        if (t.isJSXIdentifier(p.node.name)) sites.push({ key: p.node.name.name, recv: topNode });
+        const v = p.get('value');
+        if (v.isJSXExpressionContainer()) escapeNode(ev(v.get('expression')));
+      },
       JSXSpreadAttribute(p) { escapeNode(ev(p.get('argument'))); },
       JSXExpressionContainer(p) { if (!p.parentPath.isJSXAttribute() && !p.get('expression').isJSXEmptyExpression()) escapeNode(ev(p.get('expression'))); },
-      JSXElement(p) { const name = p.node.openingElement.name; if (t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name)) { const b = bindingOf(p, name.name); if (b) escapeNode(varNode(b)); } },
+      JSXElement(p) { element(p); },
       Function(p) { p.skip(); },
     });
   }
+
 
   const escapeAll = (paths) => { for (const p of paths) escapeNode(ev(p)); };
   const unknownCall = (_calleeNode, out) => add(out, TOP);
@@ -390,7 +476,12 @@ export function analyzeValueFlow(ast) {
     if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
       const obj = ev(target.get('object'));
       const key = keyOf(n.property, n.computed);
-      if (key === null) { ev(target.get('property')); reflected.push(obj); store(obj, '*', from); return; }
+      if (key === null) { ev(target.get('property')); reflected.push(obj); store(obj, '?', from); return; }
+      // Sloppy-mode `arguments[i] = v` writes the parameter.
+      if (t.isIdentifier(n.object, { name: 'arguments' }) && !bindingOf(target, 'arguments')) {
+        const fn = target.findParent((p) => p.isFunction() && !p.isArrowFunctionExpression());
+        if (fn) for (const p of functionOf(fn).paramNodes) edge(from, p);
+      }
       if (!t.isPrivateName(n.property)) sites.push({ key, recv: obj, write: true });
       store(obj, key, from);
       return;
@@ -453,19 +544,51 @@ export function analyzeValueFlow(ast) {
 
     const memberName = (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) ? keyOf(callee.property, callee.computed) : null;
     const staticOf = (t.isMemberExpression(callee) && t.isIdentifier(callee.object) && !bindingOf(calleePath, callee.object.name)) ? callee.object.name : null;
-    const recv = memberName !== null ? ev(calleePath.get('object')) : null;
+    const isMember = t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee);
+    // The receiver is passed whether or not the method's key can be read (`o[Symbol.iterator]()`).
+    const recv = isMember ? ev(calleePath.get('object')) : null;
+    // `x.constructor('code')` is the Function constructor for any function `x`.
+    if (memberName === 'constructor' && !isNew && args.length) hazard ||= 'Function';
+    if (t.isSuper(callee)) { superCall(path, argNodes, spreads); return; }
     const allArgs = () => { const n = node(); argNodes.forEach((a) => a !== null && edge(a, n)); spreads.forEach((s) => s !== null && load(s, '[]', n)); return n; };
 
     // Static built-ins.
     if (staticOf && !isNew) {
       const qualified = `${staticOf}.${memberName}`;
+      if (staticOf === 'Object' && memberName === 'hasOwn') { testsKey(args[1], argNodes[0]); return; }
       if (staticOf === 'Object' && REFLECTING_STATICS.has(memberName)) {
         for (const a of argNodes) if (a !== null) reflected.push(a);
         if (memberName === 'keys' || memberName === 'getOwnPropertyNames') return;
+        if (memberName === 'defineProperty' && argNodes[0] != null && argNodes[2] != null) {
+          // The descriptor's value, or its getter's result, is what the key then holds; a setter
+          // receives what is stored there.
+          const key = args[1] ? keyOf(args[1].node, true) : null;
+          if (key === null && args[1]) reflected.push(argNodes[0]);
+          else if (key !== null) sites.push({ key, recv: argNodes[0], write: true });
+          const holds = node();
+          whenValue(argNodes[0], (v) => { if (v === TOP) escapeNode(holds); else if (typeof v === 'object') edge(holds, field(v, key ?? '?')); });
+          load(argNodes[2], 'value', holds);
+          const g = node(); load(argNodes[2], 'get', g); callbackOf(g, [], holds); whenValue(g, (v) => { if (typeof v === 'object' && v.thisNode) edge(argNodes[0], v.thisNode); });
+          const st = node(); load(argNodes[2], 'set', st);
+          whenValue(st, (v) => { if (typeof v === 'object' && v !== TOP && v.paramNodes) { setter(key, v); whenValue(argNodes[0], (o) => { if (typeof o === 'object' && o !== TOP) o.setter = true; }); } });
+          edge(argNodes[0], out);
+          return;
+        }
         if (memberName === 'defineProperty' || memberName === 'defineProperties') { escapeAll(args.slice(2)); if (argNodes[0] !== null) edge(argNodes[0], out); return; }
-        // values/entries/fromEntries/groupBy: arrays (of pairs) holding the values.
+        if (memberName === 'fromEntries' || memberName === 'groupBy') {
+          // An object whose keys come from data: every value sits under an unknown key.
+          const o = alloc('object', e); o.dynamic = true;
+          if (argNodes[0] != null) {
+            if (memberName === 'fromEntries') { const pair = node(); load(argNodes[0], '[]', pair); load(pair, '[]', field(o, '?')); }
+            else { const group = alloc('array', e); load(argNodes[0], '[]', field(group, '[]')); add(field(o, '?'), group); }
+          }
+          if (memberName === 'groupBy' && argNodes[1] != null) callbackOf(argNodes[1], [() => { const n = node(); load(argNodes[0] ?? topNode, '[]', n); return n; }], node());
+          add(out, o);
+          return;
+        }
+        // values/entries: arrays (of pairs) holding the values.
         const arr = alloc('array', e);
-        for (const a of argNodes) if (a !== null) { if (memberName === 'fromEntries') { const o = alloc('object', e); o.dynamic = true; load(a, '[]', field(o, '*')); add(out, o); return; } load(a, '*', field(arr, '[]')); }
+        for (const a of argNodes) if (a !== null) load(a, '*', field(arr, '[]'));
         if (memberName === 'entries') { const pair = alloc('array', e); load(argNodes[0] ?? topNode, '*', field(pair, '[]')); add(field(arr, '[]'), pair); }
         add(out, arr);
         return;
@@ -473,7 +596,12 @@ export function analyzeValueFlow(ast) {
       if (staticOf === 'Object' && memberName === 'assign') {
         const target = argNodes[0];
         if (target !== null && target !== undefined) {
-          whenValue(target, (v) => { if (v === TOP) { argNodes.slice(1).forEach((s) => s !== null && escapeNode(s)); } else if (typeof v === 'object') argNodes.slice(1).forEach((s) => s !== null && copyInto(s, v)); });
+          // The sources meet in one summary per call, which is copied into each target (copying
+          // every source into every target multiplies them in shared helpers).
+          const merged = alloc('object', e);
+          argNodes.slice(1).forEach((s) => s !== null && copyInto(s, merged));
+          spreads.slice(1).forEach((s) => { if (s !== null) { const el = node(); load(s, '[]', el); copyInto(el, merged); } });
+          whenValue(target, (v) => { if (v === TOP) escapeValue(merged); else if (typeof v === 'object') applyCopy(merged, v); });
           edge(target, out);
         }
         return;
@@ -499,14 +627,16 @@ export function analyzeValueFlow(ast) {
         if (memberName !== 'all') add(field(arr, '[]'), TOP);
         return;
       }
-      if (staticOf === 'JSON' && memberName === 'parse') { add(out, TOP); return; }
+      if (staticOf === 'JSON' && memberName === 'parse') { if (argNodes[1] != null) escapeNode(argNodes[1]); add(out, TOP); return; }
       if (PURE_STATICS.has(staticOf) || PURE_STATICS.has(qualified)) return;
     }
     // Logging shows values to a person; renamed keys there change what is printed, nothing else.
     if (staticOf === 'console' && !isNew) return;
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && PURE_GLOBALS.has(callee.name)) { argNodes.forEach((a) => a !== null && stringified.push(a)); return; }
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && (callee.name === 'setTimeout' || callee.name === 'setInterval' || callee.name === 'queueMicrotask' || callee.name === 'requestAnimationFrame')) {
-      if (argNodes[0] != null) callbackOf(argNodes[0], [], node());
+      // A string is evaluated as code.
+      if (args[0] && !args[0].isFunction() && !args[0].isIdentifier() && !args[0].isMemberExpression() && !args[0].isCallExpression()) hazard ||= 'eval';
+      if (argNodes[0] != null) callbackOf(argNodes[0], argNodes.slice(2).map((a) => () => a ?? topNode), node());
       return;
     }
     if (isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && ['Map', 'Set', 'WeakMap', 'WeakSet', 'Array'].includes(callee.name)) {
@@ -530,6 +660,32 @@ export function analyzeValueFlow(ast) {
       return;
     }
 
+    // `Object.prototype.hasOwnProperty.call(o, k)`, `Array.prototype.slice.call(a)`: a built-in
+    // method called on the first argument.
+    if (!isNew && (memberName === 'call' || memberName === 'apply')) {
+      const builtin = builtinMethod(calleePath.get('object'));
+      if (builtin) {
+        const self = argNodes[0] ?? null;
+        if (builtin === 'hasOwnProperty' || builtin === 'propertyIsEnumerable') { testsKey(memberName === 'call' ? args[1] : null, self); return; }
+        if (PURE_METHODS.has(builtin) || builtin === 'isPrototypeOf') return;
+        if (self !== null && (ARRAY_COPY.has(builtin) || builtin === 'map' || builtin === 'forEach' || builtin === 'filter')) {
+          const result = alloc('array', e);
+          if (ARRAY_COPY.has(builtin)) load(self, '[]', field(result, '[]'));
+          if (memberName === 'call' && argNodes[1] != null && ARRAY_CALLBACK.has(builtin)) {
+            callbackOf(argNodes[1], [() => { const n = node(); load(self, '[]', n); return n; }], builtin === 'map' ? field(result, '[]') : node());
+          }
+          add(out, result);
+          return;
+        }
+      }
+    }
+
+    if (recv !== null && !isNew && (memberName === 'hasOwnProperty' || memberName === 'propertyIsEnumerable')) {
+      testsKey(args[0], recv);
+      bindUserMethod();
+      return;
+    }
+
     // Methods of arrays, collections and promises (whatever the receiver turns out to be).
     if (recv !== null && !isNew) {
       const m = memberName;
@@ -546,15 +702,24 @@ export function analyzeValueFlow(ast) {
       if (ARRAY_CALLBACK.has(m) || ARRAY_REDUCE.has(m) || ARRAY_COPY.has(m) || ARRAY_ELEMENT.has(m) || ARRAY_ADD.has(m)
           || COLLECTION_ADD.has(m) || COLLECTION_GET.has(m) || PURE_METHODS.has(m) || m === 'forEach' || m === 'call' || m === 'apply' || m === 'bind') {
         if (m === 'call' || m === 'apply' || m === 'bind') { callThrough(m); return; }
+        // On an object from outside the name means nothing (`axios.get(url, {params})`).
+        whenValue(recv, (v) => {
+          if (v !== TOP) return;
+          argNodes.forEach((a) => a !== null && escapeNode(a));
+          spreads.forEach((sp) => sp !== null && escapeNode(sp));
+          add(out, TOP);
+        });
         if (ARRAY_REDUCE.has(m)) {
           const acc = node();
           if (argNodes[1] != null) edge(argNodes[1], acc);
+          edge(elementOf(), acc); // without an initial value the first element is the accumulator
           if (argNodes[0] != null) callbackOf(argNodes[0], [() => acc, elementOf], acc);
           edge(acc, out);
         } else if (ARRAY_CALLBACK.has(m)) {
           const result = alloc('array', e);
           const ret = m === 'map' || m === 'flatMap' ? field(result, '[]') : node();
-          if (argNodes[0] != null) callbackOf(argNodes[0], [elementOf, () => node(), () => recv], ret);
+          const second = m === 'sort' || m === 'toSorted' ? elementOf : () => node();
+          if (argNodes[0] != null) callbackOf(argNodes[0], [elementOf, second, () => recv], ret);
           if (m === 'map' || m === 'flatMap') add(out, result);
           if (m === 'filter' || m === 'sort' || m === 'toSorted') { load(recv, '[]', field(result, '[]')); add(out, result); }
           if (m === 'find' || m === 'findLast') edge(elementOf(), out);
@@ -597,9 +762,26 @@ export function analyzeValueFlow(ast) {
     function callThrough(m) {
       const fnNode = recv;
       if (m === 'bind') {
-        // A bound function: the same function, called later with unknown arguments.
-        whenValue(fnNode, (v) => { if (typeof v === 'object' && v.fn) { if (argNodes[0] != null) edge(argNodes[0], v.thisNode); for (const p of v.paramNodes) add(p, TOP); } });
-        edge(fnNode, out);
+        // A bound function: a new function whose parameters follow the bound arguments.
+        const bound = alloc('function', e, { fn: null, builtin: true, paramNodes: Array.from({ length: 8 }, () => node()),
+          thisNode: node(), retNode: node(), argumentsNode: node() });
+        const boundArgs = argNodes.slice(1);
+        const boundSpread = spreads.slice(1).some((sp) => sp !== null);
+        whenValue(fnNode, (v) => {
+          if (v === TOP) { argNodes.forEach((a) => a !== null && escapeNode(a)); escapeValue(bound); return; }
+          if (typeof v !== 'object' || !(v.fn || v.builtin)) return;
+          if (v.fn && !v.declared) declareParams(v.fn);
+          if (argNodes[0] != null && v.thisNode) edge(argNodes[0], v.thisNode);
+          v.paramNodes.forEach((p, i) => {
+            if (boundSpread) { add(p, TOP); spreads.slice(1).forEach((sp) => sp !== null && load(sp, '[]', p)); }
+            if (i < boundArgs.length) { if (boundArgs[i] !== null) edge(boundArgs[i], p); }
+            else if (bound.paramNodes[i - boundArgs.length]) edge(bound.paramNodes[i - boundArgs.length], p);
+            else add(p, TOP);
+          });
+          if (v.argumentsNode) add(v.argumentsNode, TOP);
+          edge(v.retNode, bound.retNode);
+        });
+        add(out, bound);
         return;
       }
       const thisArg = argNodes[0] ?? null;
@@ -607,6 +789,49 @@ export function analyzeValueFlow(ast) {
       const restSpreads = m === 'call' ? spreads.slice(1) : [argNodes[1] ?? null];
       wireCall(fnNode, { isNew: false, argNodes: m === 'call' ? rest : [], spreads: m === 'call' ? restSpreads : restSpreads, recv: thisArg, out, path });
     }
+  }
+
+  // `Object.prototype.X`, `Array.prototype.X`, `{}.X`, `[].X`: the name of a built-in method.
+  function builtinMethod(path) {
+    const n = path.node;
+    if (!t.isMemberExpression(n) || n.computed || !t.isIdentifier(n.property)) return null;
+    const o = n.object;
+    if (t.isObjectExpression(o) && !o.properties.length) return n.property.name;
+    if (t.isArrayExpression(o) && !o.elements.length) return n.property.name;
+    if (t.isMemberExpression(o) && !o.computed && t.isIdentifier(o.property, { name: 'prototype' }) && t.isIdentifier(o.object)
+        && ['Object', 'Array', 'String', 'Function'].includes(o.object.name) && !bindingOf(path, o.object.name)) return n.property.name;
+    return null;
+  }
+
+  // `super(...)`: the superclass's constructor, on this object.
+  function superCall(path, argNodes, spreads) {
+    const cls = path.findParent((p) => p.isClass());
+    const sup = cls?.get('superClass');
+    if (!sup?.node) { argNodes.forEach((a) => a !== null && escapeNode(a)); return; }
+    const seen = new Set();
+    const construct = (s) => {
+      if (s === TOP) { argNodes.forEach((a) => a !== null && escapeNode(a)); spreads.forEach((sp) => sp !== null && escapeNode(sp)); return; }
+      if (typeof s !== 'object' || seen.has(s)) return;
+      seen.add(s);
+      if (s.cls && s.ctor.implicit) {
+        // No constructor of its own: the arguments go one class further up.
+        const up = s.cls.get('superClass');
+        if (up.node) whenValue(ev(up), construct);
+        return;
+      }
+      const ctor = s.cls ? s.ctor : s.fn ? s : null;
+      if (!ctor) { argNodes.forEach((a) => a !== null && escapeNode(a)); return; }
+      if (ctor.fn && !ctor.declared) declareParams(ctor.fn);
+      ctor.paramNodes.forEach((p, i) => {
+        if (ctor.restIndex === i) { argNodes.slice(i).forEach((a) => a !== null && edge(a, field(ctor.restAlloc, '[]'))); return; }
+        if (argNodes[i] != null) edge(argNodes[i], p);
+        spreads.slice(0, i + 1).forEach((sp) => sp !== null && load(sp, '[]', p));
+      });
+      const argsObj = argumentsOf(ctor);
+      argNodes.forEach((a) => a !== null && edge(a, field(argsObj, '[]')));
+      if (s.fn) edge(thisAt(path), s.thisNode);
+    };
+    whenValue(ev(sup), construct);
   }
 
   function callbackOf(fnNode, argMakers, retInto) {
@@ -619,6 +844,20 @@ export function analyzeValueFlow(ast) {
     });
   }
 
+  const instanceOf = (v) => {
+    if (!v.instanceAlloc) {
+      v.instanceAlloc = alloc('instance', v.node);
+      v.instanceAlloc.protoNode = field(v, 'prototype');
+      v.instanceNode = node();
+      add(v.instanceNode, v.instanceAlloc);
+      edge(v.instanceNode, v.cls ? v.instancesNode : v.thisNode);
+    }
+    return v.instanceAlloc;
+  };
+  const argumentsOf = (f) => {
+    if (!f.argsAlloc) { f.argsAlloc = alloc('array', f.node ?? null); add(f.argumentsNode, f.argsAlloc); }
+    return f.argsAlloc;
+  };
   const callRecords = [];
   function wireCall(calleeNode, c) {
     const rec = { calleeNode, ...c, resolved: false, unknown: false };
@@ -642,23 +881,21 @@ export function analyzeValueFlow(ast) {
     const tag = `${v.id}:${rec.out}`;
     if (wired.has(tag)) return;
     wired.add(tag);
+    // A bundle's module factory is run by the module system: the module, its exports and
+    // `require` come from (and go to) the outside, so modules share nothing the analysis follows.
+    if (v.moduleFactory) { markUnknown(rec); return; }
     let target = v;
     let instance = null;
+    // One abstract instance per class or constructor: keys belong to the class, not the `new` site.
     if (v.cls) {
       if (!rec.isNew) return; // calling a class throws
-      instance = alloc('instance', rec.path.node);
-      instance.protoNode = field(v, 'prototype');
-      const n = node(); add(n, instance);
-      edge(n, v.instancesNode);
-      edge(n, rec.out);
+      instance = instanceOf(v);
+      edge(v.instanceNode, rec.out);
       target = v.ctor;
       superConstruct(v, rec, instance);
     } else if (rec.isNew && v.fn) {
-      instance = alloc('instance', rec.path.node);
-      instance.protoNode = field(v, 'prototype');
-      const n = node(); add(n, instance);
-      edge(n, v.thisNode);
-      edge(n, rec.out);
+      instance = instanceOf(v);
+      edge(v.instanceNode, rec.out);
     }
     if (!target || target.implicit) return;
     if (target.fn && !target.declared) declareParams(target.fn);
@@ -673,11 +910,10 @@ export function analyzeValueFlow(ast) {
       // A spread before or at this position may supply it.
       rec.spreads.slice(0, i + 1).forEach((s) => s !== null && s !== undefined && load(s, '[]', p));
     });
-    // `arguments`
-    const argsObj = alloc('array', rec.path.node);
+    // `arguments`: one object per function for all its calls (one per call floods hot helpers).
+    const argsObj = argumentsOf(target);
     rec.argNodes.forEach((a) => a !== null && edge(a, field(argsObj, '[]')));
     rec.spreads.forEach((s) => s !== null && s !== undefined && load(s, '[]', field(argsObj, '[]')));
-    add(target.argumentsNode, argsObj);
     if (!instance && rec.recv !== null && rec.recv !== undefined) edge(rec.recv, target.thisNode);
     if (!instance) edge(target.retNode, rec.out);
   }
@@ -690,13 +926,43 @@ export function analyzeValueFlow(ast) {
       if (s === TOP) { rec.argNodes.forEach((a) => a !== null && escapeNode(a)); return; }
       if (typeof s === 'object' && s.cls && !s.ctor.implicit) {
         s.ctor.paramNodes.forEach((p, i) => { const a = rec.argNodes[i]; if (a != null) edge(a, p); });
-        const n = node(); add(n, instance); edge(n, s.ctor.thisNode);
+        edge(cls.instanceNode, s.ctor.thisNode);
       }
     });
   }
 
   // ---- statements ----------------------------------------------------------------------------------
   const exported = [];
+  // Module factories of webpack/browserify-style bundles: a map (object with numeric or path keys,
+  // or an array passed to the bundle's bootstrap) of at least three functions of at most three
+  // parameters.
+  const isFactory = (p) => (p.isFunctionExpression() || p.isArrowFunctionExpression()) && p.node.params.length <= 3;
+  const factories = [];
+  traverse(ast, {
+    ObjectExpression(path) {
+      const props = path.get('properties');
+      if (props.length < 3) return;
+      const keyed = props.every((p) => p.isObjectProperty() && (t.isNumericLiteral(p.node.key)
+        || (t.isStringLiteral(p.node.key) && /[./]/.test(p.node.key.value))) && isFactory(p.get('value')));
+      if (keyed) for (const p of props) factories.push(p.get('value'));
+    },
+    ArrayExpression(path) {
+      const els = path.get('elements');
+      if (els.length < 3 || !(path.parentPath.isCallExpression() || path.parentPath.isAssignmentExpression())) return;
+      // Webpack 4 leaves holes or `null` for modules of other chunks.
+      const fns = els.filter((e) => e.node && !e.isNullLiteral());
+      if (fns.length >= 3 && fns.every(isFactory)) factories.push(...fns);
+    },
+  });
+  for (const fp of factories) {
+    const f = functionOf(fp);
+    f.moduleFactory = true;
+    declareParams(fp);
+    for (const p of f.paramNodes) add(p, TOP);
+    add(f.thisNode, TOP);
+    add(f.argumentsNode, TOP);
+  }
+
   traverse(ast, {
     Program(path) { void path; },
     'FunctionDeclaration'(path) {
@@ -729,7 +995,10 @@ export function analyzeValueFlow(ast) {
         const key = m.node.key ? keyOf(m.node.key, m.node.computed) : null;
         if (m.node.computed && key === null) ev(m.get('key'));
         const holder = m.node.static ? (() => { const n = node(); add(n, c); return n; })() : proto;
-        if (key !== null && !t.isPrivateName(m.node.key)) sites.push({ key, recv: m.node.static ? holder : c.instancesNode, write: true });
+        if (key !== null && !t.isPrivateName(m.node.key)) {
+          sites.push({ key, recv: m.node.static ? holder : c.instancesNode, write: true });
+          if (!m.node.static) sites.push({ key, recv: proto, write: true });
+        }
         if (m.isClassMethod() || m.isClassPrivateMethod()) {
           if (m.node.kind === 'constructor') { declareParams(m); continue; }
           const f = functionOf(m);
@@ -738,7 +1007,7 @@ export function analyzeValueFlow(ast) {
           const into = (n) => { if (key === null) return; if (m.node.static) store(holder, key, n); else store(proto, key, n); };
           const fv = node();
           if (m.node.kind === 'get') edge(f.retNode, fv);
-          else if (m.node.kind === 'set') { if (f.paramNodes[0] !== undefined) add(f.paramNodes[0], TOP); continue; }
+          else if (m.node.kind === 'set') { whenValue(m.node.static ? holder : proto, (h) => { if (typeof h === 'object' && h !== TOP) h.setter = true; }); setter(key, f); continue; }
           else add(fv, f);
           into(fv);
         } else if ((m.isClassProperty() || m.isClassPrivateProperty()) && m.node.value) {
@@ -796,7 +1065,12 @@ export function analyzeValueFlow(ast) {
     ExpressionStatement(path) { ev(path.get('expression')); },
     'IfStatement|WhileStatement|DoWhileStatement|SwitchStatement'(path) { ev(path.get(path.isSwitchStatement() ? 'discriminant' : 'test')); },
     SwitchCase(path) { if (path.node.test) ev(path.get('test')); },
-    ForStatement(path) { if (path.node.test) ev(path.get('test')); if (path.node.update) ev(path.get('update')); },
+    ForStatement(path) {
+      const init = path.get('init');
+      if (init.node && init.isExpression()) ev(init);
+      if (path.node.test) ev(path.get('test'));
+      if (path.node.update) ev(path.get('update'));
+    },
     // Parameters, bodies and nested expressions are reached through the statements above.
     Function(path) { functionOf(path); declareParams(path); },
   });
@@ -818,7 +1092,17 @@ export function analyzeValueFlow(ast) {
     run();
     if (!changed) break;
   }
-  for (const r of reflected) for (const v of pts[r]) if (typeof v === 'object' && v !== TOP) v.dynamic = true;
+  // Copying an object of unknown keys gives the copy unknown keys.
+  const unknownKeys = (v) => { if (v.dynamic) return; v.dynamic = true; for (const d of v.copiesTo) unknownKeys(d); };
+  for (const a of allocs) if (a.unknownKeys) unknownKeys(a);
+  // Enumerating an object enumerates the keys it copied and the ones it inherits.
+  const enumerate = (v) => {
+    if (typeof v !== 'object' || v === TOP || v.dynamic) return;
+    v.dynamic = true;
+    for (const src of v.copiedFrom) enumerate(src);
+    if (v.protoNode !== null) for (const p of pts[v.protoNode]) enumerate(p);
+  };
+  for (const r of reflected) for (const v of pts[r]) enumerate(v);
 
   // ---- queries ----------------------------------------------------------------------------------
   const keyVerdicts = () => {
@@ -826,7 +1110,8 @@ export function analyzeValueFlow(ast) {
     for (const s of sites) {
       if (out.get(s.key)) continue;
       let reason = null;
-      if (hazard) reason = `dynamic_code_${hazard}`;
+      if (hazard) reason = hazard === 'analysis_budget' ? hazard : `dynamic_code_${hazard}`;
+      else if (pinned.has(s.key)) reason = pinned.get(s.key);
       else {
         for (const v of pts[s.recv]) {
           if (v === TOP) { reason = 'external_object'; break; }
@@ -840,11 +1125,18 @@ export function analyzeValueFlow(ast) {
     return out;
   };
   const functionsAt = (n) => [...pts[n]].filter((v) => typeof v === 'object' && v !== TOP && (v.fn || v.cls));
+  // An escaped object flows as TOP, so a function read back out of one arrives as TOP: where a
+  // name read or stringification sees TOP, every escaped function that sat in a field may be it.
+  const observed = (reads) => {
+    const out = new Set(reads.flatMap(functionsAt).map((a) => a.node));
+    if (reads.some((n) => pts[n].has(TOP))) for (const a of allocs) if ((a.fn || a.cls) && a.escaped && a.inField) out.add(a.node);
+    return out;
+  };
   return {
     hazard,
     keyVerdicts,
-    nameObservedFunctions: () => new Set(nameReads.flatMap(functionsAt).map((a) => a.node)),
-    stringifiedFunctions: () => new Set(stringified.flatMap(functionsAt).map((a) => a.node)),
-    stats: () => ({ nodes: nextNode, allocations: allocs.length, escaped: allocs.filter((a) => a.escaped).length }),
+    nameObservedFunctions: () => observed(nameReads),
+    stringifiedFunctions: () => observed(stringified),
+    stats: () => ({ nodes: nextNode, allocations: allocs.length, escaped: allocs.filter((a) => a.escaped).length, steps }),
   };
 }

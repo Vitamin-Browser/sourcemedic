@@ -55,9 +55,10 @@ def _env_number(name: str, legacy: str | None, default: float) -> float:
         raise SystemExit(f"SOURCEMEDIC_{name} must be a number, got {raw!r}") from error
 
 
-MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap on HTTP JSON bodies -> 413 on oversize
+# Cap on HTTP JSON bodies (413 beyond it). A request with `prior` carries two builds and a map.
+MAX_BODY_BYTES = max(1 << 20, int(_env_number("MAX_BODY_BYTES", None, 16 * 1024 * 1024)))
 MAX_CONCURRENT_REQUESTS = max(2, int(_env_number("MAX_CONCURRENT_REQUESTS", "MAX_CONCURRENT_REQUESTS", 16)))
-# Connection threads are separate from heal slots so idle keep-alive clients cannot starve health checks.
+# Connection threads are separate from request slots so idle keep-alive clients cannot starve health checks.
 MAX_CONNECTIONS = max(MAX_CONCURRENT_REQUESTS * 4, int(_env_number("MAX_CONNECTIONS", None, 64)))
 REQUEST_SOCKET_TIMEOUT_S = _env_number("REQUEST_TIMEOUT_S", "REQUEST_TIMEOUT_S", 30)
 DRAIN_TIMEOUT_S = _env_number("DRAIN_TIMEOUT_S", None, 60)
@@ -251,7 +252,7 @@ class ModelServerRuntime:
             "# HELP sourcemedic_requests_in_flight Requests currently being served.",
             "# TYPE sourcemedic_requests_in_flight gauge",
             f"sourcemedic_requests_in_flight {in_flight}",
-            "# HELP sourcemedic_model_ready 1 when the most recent heal inference succeeded.",
+            "# HELP sourcemedic_model_ready 1 when the most recent recovery inference succeeded.",
             "# TYPE sourcemedic_model_ready gauge",
             f"sourcemedic_model_ready {int(bool(ready))}",
             "# HELP sourcemedic_runtime_isolation_available 1 when the Bubblewrap self-check passed.",
@@ -450,7 +451,8 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 self._log(499, route)
             except Exception as exc:
                 runtime.record_inference(False)
-                self._send_json(500, {"ok": False, "error": str(exc)}, route)
+                err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                self._send_json(500, {"ok": False, "error": err_msg}, route)
             finally:
                 runtime.end_request()
                 runtime.request_semaphore.release()
@@ -499,7 +501,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Bearer key required on POST routes (default: $SOURCEMEDIC_API_KEY; open only on loopback when unset)",
     )
     ap.add_argument("--effort", type=float, default=0.0, help="Reasoning effort (default: 0.0)")
-    ap.add_argument("--max-tokens", type=int, default=4096, help="Max generation tokens per cluster (default: 4096)")
+    ap.add_argument("--max-tokens", type=int, default=8192, help="Max generation tokens per cluster (default: 8192)")
     ap.add_argument("--release-manifest", default="", help="Optional path to config/release_manifest.json for provenance exposure")
     ap.add_argument("--require-isolation", action="store_true",
                     help="Exit at startup unless the Bubblewrap runtime-isolation self-check passes")
@@ -553,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server.serve_forever(poll_interval=0.25)
     finally:
-        # Stop accepting, then let in-flight heals finish before the inference client closes.
+        # Stop accepting, then let in-flight requests finish before the inference client closes.
         deadline = time.monotonic() + DRAIN_TIMEOUT_S
         while runtime.in_flight > 0 and time.monotonic() < deadline:
             time.sleep(0.1)

@@ -16,38 +16,76 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "ok": { "const": true },
-                    "models": { "type": "object" },
-                    "service": { "const": "sourcemedic" },
-                    "backend": { "type": "string" },
-                    "mock_mode": { "type": "boolean" },
-                    "draining": { "type": "boolean" },
-                    "auth_required": { "type": "boolean" },
+                    "ok": {
+                      "const": true
+                    },
+                    "models": {
+                      "type": "object"
+                    },
+                    "service": {
+                      "const": "sourcemedic"
+                    },
+                    "backend": {
+                      "type": "string"
+                    },
+                    "mock_mode": {
+                      "type": "boolean"
+                    },
+                    "draining": {
+                      "type": "boolean"
+                    },
+                    "auth_required": {
+                      "type": "boolean"
+                    },
                     "capabilities": {
                       "type": "object",
                       "properties": {
-                        "runtime_isolation": { "type": ["boolean", "null"] },
-                        "runtime_isolation_error": { "type": ["string", "null"] }
+                        "runtime_isolation": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "runtime_isolation_error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
                       }
                     }
                   },
-                  "required": ["ok", "models"]
+                  "required": [
+                    "ok",
+                    "models"
+                  ]
                 }
               }
             }
           }
         },
-        "parameters": [{ "$ref": "#/components/parameters/RequestId" }]
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ]
       }
     },
     "/v1/map": {
       "post": {
-        "security": [{}, { "bearer": [] }],
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/MapRequest" }
+              "schema": {
+                "$ref": "#/components/schemas/MapRequest"
+              }
             }
           }
         },
@@ -56,46 +94,99 @@
             "description": "Validated Source Map v3 (native, structurally recovered, or Layer-1 normalized)",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/MapResponse" }
+                "schema": {
+                  "$ref": "#/components/schemas/MapResponse"
+                }
               }
             }
           },
           "400": {
-            "description": "Malformed JSON or invalid field type",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "description": "Malformed JSON, an unknown field or an invalid field value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
             "description": "Missing or invalid Bearer key",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "413": {
-            "description": "Body over 2 MiB or screenshot over 1.5 MiB",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "description": "Body over SOURCEMEDIC_MAX_BODY_BYTES (16 MiB by default) or screenshot over 1.5 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "422": {
             "description": "Requested map mode could not be verified",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "503": {
             "description": "Busy (server_busy) or shutting down (server_draining). Safe to retry.",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
-        "parameters": [{ "$ref": "#/components/parameters/RequestId" }]
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ]
       }
     },
     "/metrics": {
       "get": {
         "summary": "Prometheus metrics",
-        "security": [{}, { "bearer": [] }],
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Prometheus text exposition format",
-            "content": { "text/plain": { "schema": { "type": "string" } } }
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "description": "Missing or invalid Bearer key",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -103,64 +194,244 @@
   },
   "components": {
     "securitySchemes": {
-      "bearer": { "type": "http", "scheme": "bearer" }
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
     },
     "schemas": {
       "MapRequest": {
         "type": "object",
         "properties": {
-          "code": { "type": "string", "pattern": "\\S" },
-          "filename": { "type": "string" },
-          "mode": { "type": "string", "enum": ["auto", "native", "recovered", "normalized"] },
-          "sourcemap": { "type": "string" },
-          "native_min_coverage": { "type": "number" },
+          "code": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "native",
+              "recovered",
+              "normalized"
+            ]
+          },
+          "sourcemap": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "The Source Map v3 the asset shipped with (object or JSON text)."
+          },
+          "native_min_coverage": {
+            "type": "number"
+          },
           "page": {
             "type": "object",
             "properties": {
-              "html": { "type": "string" },
-              "url": { "type": "string" }
+              "html": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
             }
           },
-          "screenshot_data_url": { "type": "string" },
-          "verify_parity": { "type": "boolean" },
-          "parity_harness": { "type": "string" },
+          "screenshot_data_url": {
+            "type": "string"
+          },
+          "verify_parity": {
+            "type": "boolean"
+          },
+          "parity_harness": {
+            "type": "string"
+          },
           "function_probes": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "target": { "type": "string" },
-                "args": { "type": "array" },
-                "resultArgs": { "type": "array" }
+                "target": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "array"
+                },
+                "resultArgs": {
+                  "type": "array"
+                }
               },
-              "required": ["target", "args"]
+              "required": [
+                "target",
+                "args"
+              ]
             }
           },
-          "max_cluster_units": { "type": "integer", "minimum": 1 },
-          "max_revisits": { "type": "integer", "minimum": 1 }
+          "max_cluster_units": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_revisits": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_repairs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "default": 1,
+            "description": "Repair turns for units whose rewrite was not kept, with the verifier's feedback."
+          },
+          "allow_tested": {
+            "type": "boolean",
+            "default": true,
+            "description": "Keep rewrites that are not proven but pass the sandboxed differential test."
+          },
+          "prior": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "source_map"
+            ],
+            "description": "A previous build of this asset and the map returned for it. Units the new build did not change reuse their previous recovery once it verifies again; they skip the model and keep their names.",
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "source_map": {
+                "oneOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          }
         },
-        "required": ["code"]
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
       },
       "MapResponse": {
         "type": "object",
         "properties": {
-          "schema_version": { "const": "sourcemedic.map.v1" },
-          "ok": { "const": true },
-          "filename": { "type": "string" },
-          "origin": { "type": "string", "enum": ["native", "recovered", "normalized"] },
-          "source_map": { "type": "object" },
-          "report": { "type": "object" },
-          "attempts": { "type": "array" }
+          "schema_version": {
+            "const": "sourcemedic.map.v1"
+          },
+          "ok": {
+            "const": true
+          },
+          "filename": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "native",
+              "recovered",
+              "normalized"
+            ]
+          },
+          "source_map": {
+            "type": "object"
+          },
+          "report": {
+            "type": "object"
+          },
+          "attempts": {
+            "type": "array"
+          },
+          "verification": {
+            "type": "object",
+            "description": "For origin recovered: how much of the model's code was kept and what was checked.",
+            "properties": {
+              "units": {
+                "type": "object",
+                "description": "Units per tier: proven, partial, tested, names_only, original.",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "rename_check": {
+                "type": "string"
+              },
+              "source_map": {
+                "type": "string",
+                "enum": [
+                  "passed",
+                  "failed"
+                ]
+              },
+              "runtime_parity": {
+                "type": "string",
+                "enum": [
+                  "passed",
+                  "failed",
+                  "not_run"
+                ]
+              }
+            }
+          },
+          "stats": {
+            "type": "object",
+            "description": "For origin recovered: model calls, repairs, renamed and skipped properties, prior reuse (prior_units_matched, prior_units_reused, prior_units_changed) and per-unit outcomes."
+          },
+          "provenance": {
+            "type": "object",
+            "description": "Model and release that produced a recovered map."
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "virtualPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
         },
-        "required": ["schema_version", "ok", "filename", "origin", "source_map", "report", "attempts"]
+        "required": [
+          "schema_version",
+          "ok",
+          "filename",
+          "origin",
+          "source_map",
+          "report",
+          "attempts"
+        ]
       },
       "Error": {
         "type": "object",
         "properties": {
-          "ok": { "const": false },
-          "error": { "type": "string" }
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          }
         },
-        "required": ["ok", "error"]
+        "required": [
+          "ok",
+          "error"
+        ]
       }
     },
     "parameters": {
@@ -168,7 +439,10 @@
         "name": "X-Request-ID",
         "in": "header",
         "required": false,
-        "schema": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" }
+        "schema": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        }
       }
     }
   }
