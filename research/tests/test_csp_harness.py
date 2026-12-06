@@ -41,6 +41,7 @@ class MockMultimodalClient:
             "user": messages[1]["content"],
             "image_path": image_path,
             "num_samples": num_samples,
+            "temperature": temperature,
         }
         self.calls.append(call_rec)
         return self.handler(call_rec, len(self.calls))
@@ -55,13 +56,15 @@ def main() -> None:
         js_h1 = "function f(a, b) { return a + b; }\nconst r = f(3, 4);\n"
         def handler_h1(call, idx):
             assert call["image_path"] == str(shot), "Screenshot MUST be attached to Stage 1!"
+            # Top-2 is the usual answer (call 1, at the configured temperature) plus one sampled
+            # alternative (call 2). The answer has a collision (`s1:a` and `s1:b` both want `amount`);
+            # the alternative offers `taxAmount` for `s1:b`.
             if idx == 1:
-                assert call["num_samples"] == 2
-                # Candidate 1 has collision (`s1:a` and `s1:b` both want `amount`), Candidate 2 gives `taxAmount` for `s1:b`!
-                return [
-                    {"manifest": {"virtualPath": "src/pricing.js", "bindings": {"s0:f": "sumAmounts", "s0:r": "grandTotal", "s1:a": "amount", "s1:b": "amount"}}, "json_ok": True, "confidences": {"s0:f": 0.94, "s0:r": 0.93, "s1:a": 0.95, "s1:b": 0.80}, "tokens": 60},
-                    {"manifest": {"virtualPath": "src/pricing.js", "bindings": {"s0:f": "sumAmounts", "s0:r": "grandTotal", "s1:a": "baseVal", "s1:b": "taxAmount"}}, "json_ok": True, "confidences": {"s0:f": 0.91, "s0:r": 0.90, "s1:a": 0.60, "s1:b": 0.82}, "tokens": 60},
-                ]
+                assert call["num_samples"] == 1 and call["temperature"] == 0.0
+                return [{"manifest": {"virtualPath": "src/pricing.js", "bindings": {"s0:f": "sumAmounts", "s0:r": "grandTotal", "s1:a": "amount", "s1:b": "amount"}}, "json_ok": True, "confidences": {"s0:f": 0.94, "s0:r": 0.93, "s1:a": 0.95, "s1:b": 0.80}, "tokens": 60}]
+            if idx == 2:
+                assert call["num_samples"] == 1 and call["temperature"] > 0.0
+                return [{"manifest": {"virtualPath": "src/pricing.js", "bindings": {"s0:f": "sumAmounts", "s0:r": "grandTotal", "s1:a": "baseVal", "s1:b": "taxAmount"}}, "json_ok": True, "confidences": {"s0:f": 0.91, "s0:r": 0.90, "s1:a": 0.60, "s1:b": 0.82}, "tokens": 60}]
             return [{"manifest": {}, "json_ok": True, "confidences": {}, "tokens": 10}]
 
         c1 = MockMultimodalClient(handler_h1)
@@ -403,7 +406,9 @@ def main() -> None:
         esc_closure = r8_closure["stats"]["difficulty_escalation"]
         assert esc_closure["triggered"] is True and "closure_mode" in esc_closure["reasons"], f"Closure file must escalate: {esc_closure}"
         assert esc_closure["z3_topk"] >= 2 and esc_closure["retrace_rounds"] >= 1 and esc_closure["csp_rounds"] >= 2, f"Escalated params wrong: {esc_closure}"
-        assert any(c["num_samples"] >= 2 for c in h8_closure_cli.calls), f"Expected topk>=2 sampling on Closure file, got {h8_closure_cli.calls}"
+        # Escalation to top-2 adds a sampled alternatives call next to the usual answer.
+        stage1 = [c for c in h8_closure_cli.calls if c["user"].startswith("Mangled Symbol Inventory")]
+        assert len(stage1) >= 2 and any(c["temperature"] > 0 for c in stage1), f"Expected topk>=2 sampling on Closure file, got {h8_closure_cli.calls}"
         print(f"[PASS] H8: Automatic Difficulty-Triggered CSP Escalation verified (simple=off, closure={esc_closure['reasons']} -> topk={esc_closure['z3_topk']}, retrace={esc_closure['retrace_rounds']})!")
 
         # === H9: `soft_hints` (overridable warm priors, weight <= 0.45) + Layer 5A Thread-Safe Z3 Map-Reduce ===
