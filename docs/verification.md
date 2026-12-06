@@ -61,7 +61,7 @@ Some bindings are never renamed because their names are observable:
 - anything visible where a direct `eval` runs, anything in a `with` scope,
   `arguments` aliasing, and in a classic script the top-level bindings when
   code is compiled from strings in the global scope (`Function`, an indirect
-  `eval`);
+  `eval`).
 
 ## Property keys
 
