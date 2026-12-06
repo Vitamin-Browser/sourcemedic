@@ -117,7 +117,9 @@ function collectNamedFunctions(code) {
         start: node.start,
         end: node.end,
         line: node.loc?.start?.line || 1,
+        startCol: node.loc?.start?.column || 0,
         endLine: node.loc?.end?.line || 1,
+        endCol: node.loc?.end?.column ?? 1e9,
         code: code.slice(node.start, node.end),
       });
     } else if (node.type === 'VariableDeclaration' && node.declarations.length === 1) {
@@ -128,7 +130,9 @@ function collectNamedFunctions(code) {
           start: node.start,
           end: node.end,
           line: node.loc?.start?.line || 1,
+          startCol: node.loc?.start?.column || 0,
           endLine: node.loc?.end?.line || 1,
+          endCol: node.loc?.end?.column ?? 1e9,
           code: code.slice(node.start, node.end),
         });
       }
@@ -194,11 +198,14 @@ function extractPairsFromMap({ code, map, assetName, repo, profile, isObfuscated
 
   for (const cf of compiledFns) {
     if (cf.code.length < 18 || cf.code.length > 12000) continue;
-    // Count mapped source-function votes across generated lines of `cf`
+    // Count mapped source-function votes across generated lines/columns of `cf` (column-accurate for 1-line bundles!)
     const votes = new Map();
     for (let ln = cf.line - 1; ln < Math.min(decoded.length, cf.endLine); ln++) {
       for (const seg of (decoded[ln] || [])) {
         if (seg.length < 4) continue;
+        const col = seg[0];
+        if (ln === cf.line - 1 && col < cf.startCol) continue;
+        if (ln === cf.endLine - 1 && col > cf.endCol) continue;
         const srcIdx = seg[1];
         const srcLine = seg[2] + 1;
         const fns = byFile.get(srcIdx);
@@ -230,7 +237,9 @@ function extractPairsFromMap({ code, map, assetName, repo, profile, isObfuscated
       profile,
       is_obfuscated: isObfuscated,
       source: sf.code,
+      authoredPath: sf.path,
       authored_path: sf.path,
+      suggestedName: sf.name,
       suggested_name: sf.name,
       unit_kind: 'function',
       compiled: [{
@@ -400,7 +409,6 @@ async function runJsConfuser(esbCode, esbPairs, assetName, repo) {
     renameGlobals: false,
     renameVariables: true,
     stringConcealing: true,
-    stringCompression: false,
     opaquePredicates: 0.5,
     dispatcher: 0.5,
     objectExtraction: true,
@@ -424,8 +432,10 @@ async function runJsConfuser(esbCode, esbPairs, assetName, repo) {
       profile: 'js_confuser',
       is_obfuscated: true,
       source: origP.source,
-      authored_path: origP.authored_path,
-      suggested_name: origP.suggested_name,
+      authoredPath: origP.authoredPath || origP.authored_path,
+      authored_path: origP.authored_path || origP.authoredPath,
+      suggestedName: origP.suggestedName || origP.suggested_name,
+      suggested_name: origP.suggested_name || origP.suggestedName,
       unit_kind: 'function',
       compiled: [{
         asset: assetName,
@@ -595,7 +605,7 @@ async function main() {
     for (const fam of Object.keys(byFamily).sort()) {
       for (const d of byFamily[fam].slice(0, 4)) {
         const srcDir = path.join(WEB_APPS_V2, d, 'source');
-        const entry = ['main.ts', 'main.js', 'app.ts', 'app.js'].map(f => path.join(srcDir, f)).find(p => fs.existsSync(p));
+        const entry = ['src/main.ts', 'src/main.js', 'main.ts', 'main.js', 'app.ts', 'app.js'].map(f => path.join(srcDir, f)).find(p => fs.existsSync(p));
         if (entry) {
           items.push({ slug: `mm__${d}`, repo: d, kind: 'multimodal_hard', entryPath: entry, metaDir: path.join(WEB_APPS_V2, d), sourceDir: srcDir });
         }
