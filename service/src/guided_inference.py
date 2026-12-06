@@ -253,6 +253,47 @@ def build_manifest_gbnf(
     return "\n".join(lines) + "\n"
 
 
+def extract_symbol_logprobs(
+    token_texts: list[str],
+    token_logprobs: list[float | None] | None,
+) -> dict[str, dict[str, float]]:
+    """Joint log-probability of each proposed `"key": "value"` name in a JSON manifest output.
+
+    Returns `{key: {"logp": sum of token log-probabilities, "tokens": n, "first": first token's}}`
+    over the tokens that overlap the value. Unlike the length-normalised `confidences`, the sum is
+    the model's probability of the whole name, so names can be compared and combined (a product of
+    probabilities is a sum of log-probabilities). A key is omitted when any of its tokens lacks a
+    log-probability: unknown is never replaced by a made-up value.
+    """
+    if not token_texts or not token_logprobs or len(token_texts) != len(token_logprobs):
+        return {}
+    starts: list[int] = []
+    full = ""
+    for piece in token_texts:
+        starts.append(len(full))
+        full += piece
+    ends = starts[1:] + [len(full)]
+    out: dict[str, dict[str, float]] = {}
+    tok = 0
+    for m in re.finditer(r'"([^"\\]{1,64})"\s*:\s*"([^"\\]{1,80})"', full):
+        key = m.group(1)
+        if key in ("virtualPath", "summary"):
+            continue
+        v_start, v_end = m.start(2), m.end(2)
+        while tok < len(token_texts) and ends[tok] <= v_start:
+            tok += 1
+        lps: list[float] = []
+        i = tok
+        while i < len(token_texts) and starts[i] < v_end:
+            lps.append(token_logprobs[i])  # type: ignore[arg-type]
+            i += 1
+        if not lps or any(lp is None for lp in lps):
+            continue
+        clean = [max(-30.0, min(0.0, float(lp))) for lp in lps]
+        out[key] = {"logp": round(sum(clean), 4), "tokens": len(clean), "first": round(clean[0], 4)}
+    return out
+
+
 def extract_symbol_confidences_from_pieces(
     token_texts: list[str],
     token_logprobs: list[float],
@@ -686,7 +727,9 @@ class UnifiedManifestClient:
                 )
                 obj, ok = parse_manifest_json(txt)
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
-                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "tokens": len(toks), "raw": txt})
+                name_lps = extract_symbol_logprobs(pieces, list(seq.logprobs)) if seq.logprobs is not None else {}
+                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "tokens": len(toks), "raw": txt})
             return out
 
         if self.backend in ("vllm", "sglang", "openai"):
@@ -714,7 +757,9 @@ class UnifiedManifestClient:
                 lps = [float(it.get("logprob", -0.3)) for it in lp_items]
                 obj, ok = parse_manifest_json(txt)
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
-                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "tokens": len(pieces) or len(txt) // 4, "raw": txt})
+                name_lps = extract_symbol_logprobs(pieces, [it.get("logprob") for it in lp_items])
+                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "tokens": len(pieces) or len(txt) // 4, "raw": txt})
             return out
 
         if self.backend == "llamacpp":
@@ -741,7 +786,9 @@ class UnifiedManifestClient:
                 txt = msg_obj.get("content") or msg_obj.get("reasoning_content") or "".join(pieces)
                 obj, ok = parse_manifest_json(txt)
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
-                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "tokens": len(pieces) or len(txt) // 4, "raw": txt})
+                name_lps = extract_symbol_logprobs(pieces, [it.get("logprob") for it in lp_items])
+                out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "tokens": len(pieces) or len(txt) // 4, "raw": txt})
             return out
 
         if self.backend == "ollama":

@@ -24,6 +24,7 @@ Combines LLM semantic intelligence with formal constraint solving:
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 import json
 import sys
@@ -111,6 +112,54 @@ def _build_candidate_pool(
     return pools
 
 
+def candidate_cost(weight: float) -> int:
+    """Integer cost (milli-nats) of choosing a candidate with probability-like weight `weight`.
+
+    Minimising the summed cost maximises the product of the chosen candidates' probabilities,
+    i.e. the joint likelihood of the whole assignment. Summing raw probabilities instead would
+    let the solver trade one confident name for two doubtful ones.
+    """
+    return max(0, int(round(-math.log(min(1.0, max(1e-9, float(weight)))) * 1000)))
+
+
+def _orig_name(sym: dict[str, Any]) -> str:
+    key = str(sym["key"])
+    return str(sym.get("orig_name") or (key.split(":")[-1] if ":" in key else key.split(".")[-1]))
+
+
+def _greedy_assign(
+    syms: list[dict[str, Any]],
+    valid_cands_by_key: dict[str, list[tuple[str, float, bool]]],
+    adj: dict[str, set[str]],
+    preassigned: dict[str, str],
+    allow_keep_original: bool,
+) -> tuple[dict[str, str], list[str]]:
+    """Assign pinned symbols first, then symbols in order of their best candidate's weight,
+    each to its best candidate not already taken by a constrained neighbour."""
+    assignment = dict(preassigned)
+    unassigned: list[str] = []
+    ordered = sorted(
+        syms,
+        key=lambda s: (
+            0 if s.get("pinned") else 1,
+            -max((w for _n, w, _f in valid_cands_by_key.get(str(s["key"])) or []), default=0.0),
+            str(s["key"]),
+        ),
+    )
+    for sym in ordered:
+        key = str(sym["key"])
+        taken = {assignment[nb] for nb in adj.get(key, set()) if nb in assignment}
+        ranked = sorted(valid_cands_by_key.get(key) or [], key=lambda c: -c[1])
+        chosen = next((nm for nm, _w, _fb in ranked if nm not in taken), None)
+        if chosen is None and allow_keep_original and _orig_name(sym) not in taken:
+            chosen = _orig_name(sym)
+        if chosen is None:
+            unassigned.append(key)
+        else:
+            assignment[key] = chosen
+    return assignment, unassigned
+
+
 def solve_maxsmt_assignment(
     *,
     symbols: list[dict[str, Any]],
@@ -118,6 +167,7 @@ def solve_maxsmt_assignment(
     allow_auto_suffix_fallback: bool = True,
     allow_keep_original: bool = True,
     timeout_ms: int = 1500,
+    solver: str = "z3",
 ) -> dict[str, Any]:
     """Solve global weighted formal naming CSP via Z3 `Optimize` (MaxSMT) + minimal UNSAT core.
 
@@ -132,8 +182,14 @@ def solve_maxsmt_assignment(
       }
     `pairwise_neq`: list of `(key_u, key_v)` pairs that MUST NOT receive the same name
       (same scope, ancestor-capture edge, same Closure owner, or same CSS namespace!).
+    `solver`: "z3" finds the assignment with the highest joint likelihood; "greedy" assigns
+      symbols one at a time, most confident first, and is the baseline Z3 is measured against.
+    Results report `coupled_symbols` (symbols whose candidates conflict with a neighbour's) and,
+    for Z3, `greedy_differences`: how many symbols Z3 named differently from the greedy baseline.
     """
-    z3 = _require_z3()
+    if solver not in ("z3", "greedy"):
+        raise ValueError(f"Unknown solver: {solver}")
+    z3 = _require_z3() if solver == "z3" else None
     if not symbols:
         return {"ok": True, "sat": True, "timed_out": False, "assignment": {}, "unsat_core": [], "conflict_keys": [], "used_fallbacks": []}
 
@@ -208,13 +264,48 @@ def solve_maxsmt_assignment(
             "ok": True,
             "sat": True,
             "timed_out": False,
+            "solver": solver,
             "assignment": isolated_assignment,
             "used_fallbacks": isolated_fallbacks,
             "total_weight": round(isolated_weight, 4),
             "unsat_core": [],
             "conflict_keys": [],
             "constraint_count": isolated_constraint_count,
+            "coupled_symbols": 0,
+            "greedy_differences": 0,
         }
+
+    adj: dict[str, set[str]] = defaultdict(set)
+    for u, v, _shared in active_edges:
+        adj[u].add(v)
+        adj[v].add(u)
+    coupled_syms = [s for s in symbols if str(s["key"]) in coupled_keys]
+
+    def _fallbacks_for(assign: dict[str, str]) -> list[dict[str, Any]]:
+        out = list(isolated_fallbacks)
+        for sym in coupled_syms:
+            key = str(sym["key"])
+            chosen = assign.get(key)
+            entry = next((c for c in valid_cands_by_key.get(key) or [] if c[0] == chosen), None)
+            if chosen is not None and (entry is None or entry[2]):
+                out.append({"key": key, "chosen": chosen, "orig_top": (pools[key][0][0] if pools[key] else "")})
+        return out
+
+    greedy_assignment, greedy_unassigned = _greedy_assign(
+        coupled_syms, valid_cands_by_key, adj, isolated_assignment, allow_keep_original)
+    if solver == "greedy":
+        if greedy_unassigned:
+            conflict = set(greedy_unassigned)
+            for key in greedy_unassigned:
+                conflict |= adj.get(key, set())
+            return {"ok": True, "sat": False, "timed_out": False, "solver": solver, "assignment": {},
+                    "used_fallbacks": [], "unsat_core": [f"greedy_unassigned:{k}" for k in greedy_unassigned[:30]],
+                    "conflict_keys": sorted(conflict), "constraint_count": isolated_constraint_count + len(active_edges),
+                    "coupled_symbols": len(coupled_syms), "greedy_differences": 0}
+        return {"ok": True, "sat": True, "timed_out": False, "solver": solver, "assignment": greedy_assignment,
+                "used_fallbacks": _fallbacks_for(greedy_assignment), "unsat_core": [], "conflict_keys": [],
+                "constraint_count": isolated_constraint_count + len(active_edges),
+                "coupled_symbols": len(coupled_syms), "greedy_differences": 0}
 
     # Step 4: Build Z3 Boolean variables on a FRESH per-call z3.Context() ONLY for coupled/empty symbols!
     ctx = z3.Context()
@@ -226,15 +317,16 @@ def solve_maxsmt_assignment(
     tag_to_key: dict[str, str] = {}
     tag_to_pair: dict[str, tuple[str, str]] = {}
 
-    coupled_syms = [s for s in symbols if str(s["key"]) in coupled_keys]
     for sym in coupled_syms:
         key = str(sym["key"])
         valid_vars: list[tuple[Any, str, float, bool]] = []
         for idx, (nm, w, is_fb) in enumerate(valid_cands_by_key[key]):
             bv = z3.Bool(f"pick__{key}__{idx}", ctx=ctx)
             valid_vars.append((bv, nm, w, is_fb))
-            # Soft weighted preference proportional to LLM confidence (scaled to integer millis)
-            opt.add_soft(bv, weight=max(1, int(round(w * 1000))))
+            # Pay -log(weight) for choosing this candidate: the optimum maximises joint likelihood.
+            cost = candidate_cost(w)
+            if cost:
+                opt.add_soft(z3.Not(bv), weight=cost)
         vars_by_key[key] = valid_vars
         if not valid_vars:
             # Immediately unsat for this symbol — record empty domain!
@@ -281,54 +373,32 @@ def solve_maxsmt_assignment(
             "ok": True,
             "sat": True,
             "timed_out": False,
+            "solver": solver,
             "assignment": assignment,
             "used_fallbacks": used_fallbacks,
             "total_weight": round(total_weight, 4),
             "unsat_core": [],
             "conflict_keys": [],
             "constraint_count": total_constraints,
+            "coupled_symbols": len(coupled_syms),
+            "greedy_differences": sum(1 for s in coupled_syms
+                                      if assignment.get(str(s["key"])) != greedy_assignment.get(str(s["key"]))),
         }
 
     if status == z3.unknown:
-        # Timeout / unknown: return safe greedy/original fallback — NEVER fall into UNSAT-core branch!
-        adj: dict[str, set[str]] = defaultdict(set)
-        for u, v, _shared in active_edges:
-            adj[u].add(v)
-            adj[v].add(u)
-        greedy_assignment: dict[str, str] = dict(isolated_assignment)
-        greedy_fallbacks: list[dict[str, Any]] = list(isolated_fallbacks)
-        # Assign pinned symbols first, then highest-weight non-colliding candidates
-        ordered_syms = sorted(
-            coupled_syms,
-            key=lambda s: (0 if s.get("pinned") else 1, -(valid_cands_by_key.get(str(s["key"]), [("", 0.0, True)])[0][1] if valid_cands_by_key.get(str(s["key"])) else 0.0)),
-        )
-        for sym in ordered_syms:
-            key = str(sym["key"])
-            orig_nm = str(sym.get("orig_name") or (key.split(":")[-1] if ":" in key else key.split(".")[-1]))
-            taken_neighbors = {greedy_assignment[nb] for nb in adj.get(key, set()) if nb in greedy_assignment}
-            chosen_nm: str | None = None
-            chosen_fb = False
-            for nm, _w, is_fb in valid_cands_by_key.get(key) or []:
-                if nm not in taken_neighbors:
-                    chosen_nm = nm
-                    chosen_fb = is_fb
-                    break
-            if chosen_nm is None and allow_keep_original and orig_nm:
-                chosen_nm = orig_nm
-                chosen_fb = True
-            if chosen_nm is not None:
-                greedy_assignment[key] = chosen_nm
-                if chosen_fb:
-                    greedy_fallbacks.append({"key": key, "chosen": chosen_nm, "orig_top": (pools[key][0][0] if pools[key] else "")})
+        # Timeout / unknown: return the greedy assignment; never fall into the UNSAT-core branch.
         return {
             "ok": True,
             "sat": False,
             "timed_out": True,
+            "solver": solver,
             "assignment": greedy_assignment,
-            "used_fallbacks": greedy_fallbacks,
+            "used_fallbacks": _fallbacks_for(greedy_assignment),
             "unsat_core": [],
             "conflict_keys": [],
             "constraint_count": total_constraints,
+            "coupled_symbols": len(coupled_syms),
+            "greedy_differences": 0,
         }
 
     # UNSAT: extract exact minimal UNSAT core via tracked Z3 Solver (same isolated ctx!)

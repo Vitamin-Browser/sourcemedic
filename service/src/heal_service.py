@@ -261,17 +261,44 @@ def verified_guard(body: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
     return {**kept, "ok": False, "status": "rejected", "complete": False, "error": f"verification_incomplete: {missing}"}
 
 
+CSP_SOLVERS = ("z3", "greedy")
+# `use_csp` selects one of these presets; the individual fields override it. `use_csp: true` adds
+# LLM repair and re-request rounds, which cost extra model calls.
+CSP_PRESETS = {
+    True: {"solver": "z3", "z3_topk": 1, "csp_rounds": 2, "refine": True, "auto_escalate": True},
+    False: {"solver": "z3", "z3_topk": 1, "csp_rounds": 0, "refine": False, "auto_escalate": False},
+}
+DEFAULT_USE_CSP = True
+
+
+def resolve_csp_options(body: dict[str, Any]) -> dict[str, Any]:
+    """Effective collision-resolution and refinement settings for one request."""
+    use_csp = bool(body.get("use_csp", DEFAULT_USE_CSP))
+    options = {"use_csp": use_csp, **CSP_PRESETS[use_csp]}
+    for field in ("solver", "refine", "auto_escalate"):
+        if field in body:
+            options[field] = body[field]
+    if "csp_rounds" in body:
+        options["csp_rounds"] = min(max(0, int(body["csp_rounds"])), 3)
+    if "z3_topk" in body:
+        options["z3_topk"] = min(max(1, int(body["z3_topk"])), 3)
+    return options
+
+
 def validate_heal_request(body: dict[str, Any]) -> None:
     """Reject wrongly typed fields with `BadRequestError`; unknown fields are ignored."""
     for field in ("code", "html", "filename", "parity_harness", "pinned_virtual_path", "screenshot_data_url"):
         if field in body and not isinstance(body[field], str):
             raise BadRequestError(f"{field}_must_be_string")
-    for field in ("manifest_only", "verify_parity", "rewrite_reflection", "use_csp", "allow_retrace"):
+    for field in ("manifest_only", "verify_parity", "rewrite_reflection", "use_csp", "allow_retrace", "refine",
+                  "auto_escalate"):
         if field in body and not isinstance(body[field], bool):
             raise BadRequestError(f"{field}_must_be_boolean")
     for field in ("max_segments", "max_sub_slices", "csp_rounds", "z3_topk"):
         if field in body and type(body[field]) is not int:
             raise BadRequestError(f"{field}_must_be_integer")
+    if "solver" in body and body["solver"] not in CSP_SOLVERS:
+        raise BadRequestError("solver_must_be_z3_or_greedy")
     for field in ("pinned_v1_symbols", "fuzzy_warm_priors"):
         if field in body and not isinstance(body[field], dict):
             raise BadRequestError(f"{field}_must_be_object")
@@ -336,12 +363,10 @@ class HealService:
             if rewrite_reflection and (html.strip() or len(code) > UNBUNDLE_THRESHOLD_CHARS):
                 return finish({"ok": False, "status": "rejected", "complete": False,
                     "error": "reflection_rewrite_requires_single_js_module_or_browser_workspace"})
-            use_csp = bool(body.get("use_csp", True))
-            csp_rounds = min(max(0, int(body.get("csp_rounds", 2))), 3) if use_csp else 0
-            z3_topk = min(max(1, int(body.get("z3_topk", 1))), 3)
+            csp = resolve_csp_options(body)
             harness = CSPRefinementHarness(client=self.get_client(),
-                max_csp_rounds=csp_rounds, z3_topk=z3_topk, guided=False,
-                auto_escalate=use_csp, refine_low_conf=use_csp,
+                max_csp_rounds=csp["csp_rounds"], z3_topk=csp["z3_topk"], guided=False, solver=csp["solver"],
+                auto_escalate=csp["auto_escalate"], refine_low_conf=csp["refine"],
                 allow_retrace=bool(body.get("allow_retrace", False)),
                 max_retrace_rounds=1 if body.get("allow_retrace") else 0,
                 temperature=0.0, max_tokens=self.max_tokens,
@@ -398,7 +423,7 @@ class HealService:
                     "manifests_by_module": {str(m["id"]): m["manifest"] for m in module_outputs},
                     "multi_chunk_certificate": result["multi_chunk_certificate"],
                     "verification": {"static_rename_checks": "passed", "rebundle": "passed", "runtime_parity": "passed" if bundle_parity else "not_run"},
-                    "provenance": provenance, "fuzzy_warm_used": bool(soft_hints), "tokens": result["total_tokens"]}
+                    "provenance": provenance, "fuzzy_warm_used": bool(soft_hints), "tokens": result["total_tokens"], "csp": csp}
                 if not manifest_only:
                     out["code"] = rebundle["rebundled_code"]
                 return finish(out)
@@ -411,6 +436,7 @@ class HealService:
                 "complete": bool(result.get("ok")), "formal_certificate": stats.get("formal_certificate"),
                 "verification": stats.get("verification"), "z3_maxsmt": stats.get("z3_maxsmt"),
                 "csp_rounds_used": int(stats.get("csp_rounds_used", 0)), "tokens": int(stats.get("total_tokens", 0)),
+                "csp": {**csp, **(stats.get("csp") or {})}, "name_confidence": stats.get("name_confidence"),
                 "fuzzy_warm_used": bool(soft_hints), "provenance": provenance}
             if rewrite_reflection:
                 out["reflection_rewrite"] = (reflection_input or {}).get("reflection")

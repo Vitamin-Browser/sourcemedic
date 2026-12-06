@@ -247,7 +247,9 @@
             "pattern": "\\S"
           },
           "use_csp": {
-            "type": "boolean"
+            "type": "boolean",
+            "default": true,
+            "description": "Preset for collision resolution and LLM repair. true: Z3, two repair rounds, low-confidence re-request and difficulty escalation. false: Z3 collision resolution only, no extra model calls. The fields solver, z3_topk, csp_rounds, refine and auto_escalate override the preset; the response's csp object reports the effective settings and model calls."
           },
           "allow_retrace": {
             "type": "boolean"
@@ -262,10 +264,32 @@
             "type": "boolean"
           },
           "csp_rounds": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "description": "LLM repair rounds after static verification."
           },
           "z3_topk": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "description": "Candidate names per symbol. The first is decoded as usual; the others are sampled for the solver to choose among."
+          },
+          "solver": {
+            "type": "string",
+            "enum": [
+              "z3",
+              "greedy"
+            ],
+            "description": "Collision resolution: z3 maximises the joint likelihood of all names; greedy assigns the most confident names first."
+          },
+          "refine": {
+            "type": "boolean",
+            "description": "Re-request the least confident quarter of names (and names of unknown confidence) with the more confident names as context."
+          },
+          "auto_escalate": {
+            "type": "boolean",
+            "description": "Raise z3_topk and csp_rounds to at least 2 for inputs that look hard (Closure output, ambiguous sites, obfuscation, large modules)."
           },
           "max_segments": {
             "type": "integer"

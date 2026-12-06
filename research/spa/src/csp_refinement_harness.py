@@ -14,28 +14,37 @@ production-grade orchestrator:
          `mangled_props`, `css_inventory` (including CSS-in-JS / Closed Shadow DOM / `css_prefixes`),
          guided JSON Schema / GBNF, and `--z3-topk K` parallel candidate sampling.
 
-  2. Stage 2 — Zero-LLM Global Constraint Satisfaction (`Z3 MaxSMT`):
-       - Solves cross-scope, ancestor-capture, Closure polymorphic owner-bijection, wire-taint,
-         and sticky v1 constraints globally via `z3.Optimize()` maximizing total LLM logprob weight.
+  2. Stage 2 — Collision resolution (no model calls):
+       - Picks one name per symbol so that no two symbols that share a scope (or an ancestor that
+         would capture) receive the same name. With `solver="z3"` it maximises the joint
+         likelihood of the assignment (sum of log-probabilities) via `z3.Optimize()`; with
+         `solver="greedy"` it assigns the most confident symbols first. The result records how
+         many symbols were coupled by a conflict and how many Z3 named differently from greedy.
+         At top-1 most symbols have one candidate, so this stage is mostly collision tie-breaking.
 
-  3. Stage 3 — Subtree-Locked 3-Branch Incremental Refinement:
-       - Runs 3-tier prover (`verify-formal` + `verify-incremental` + optional live `verify-parity`),
-         locking every `verified_unit_ids` subtree (`lockedUnits`) and every `conf >= 0.85` symbol!
-       - Branch A (Hard Formal UNSAT Core Repair): sends ONLY the minimal Z3/static UNSAT core +
-         AppContextHeader to `SYSTEM_CSP_SOLVER`, delta-verifying ONLY mutated units!
-       - Branch B (Monotonic Semantic Refinement): re-queries ONLY `< 0.78` confidence bindings,
-         Closure `ambiguous_sites`, or focused widget targets with all locked neighbor names +
-         screenshot/rendered DOM in context; accepts ONLY monotonic upgrades
-         (`new_conf > old_conf + 0.03` AND `formal_score_new >= formal_score_old`).
-       - Branch C (Counterexample Repair for Non-Isomorphic WASM / Refactored Functions):
-         uses `fast-check` shrunk counterexamples (`verify-behavioral`) or `WebAssembly.instantiate`
-         diffs to repair ONLY the single failing function monotonically!
+  3. Stage 3 — LLM repair and re-prompting (each step costs model calls; off unless requested):
+       - Static verification (`verify-formal` + `verify-incremental` + optional runtime parity).
+       - Repair rounds (`repair_rounds`): re-prompt the model with the collisions, the static
+         check's unsatisfied clauses and the solver's mechanical fallbacks, and keep the result
+         only when the checks do not regress.
+       - Re-request (`refine`): re-prompt the model for the least confident names (a rank-based
+         share, not an absolute threshold, because the confidences are not calibrated) with the
+         more confident names as context; keep a new name only when its joint probability in the
+         new answer beats the old name's and the checks do not regress. The two probabilities
+         come from different prompts, so this acceptance test is a heuristic; measure it before
+         enabling it by default.
+       - Retrace rounds (`retrace_rounds`): optional whole-manifest re-prompting, same gate.
+
+Confidence: a name's confidence is its joint probability under the model, exp(sum of the
+log-probabilities of its tokens). A name whose tokens carry no log-probabilities has unknown
+confidence (`None`), never a made-up default.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -180,6 +189,60 @@ def build_app_context_header(
     return {"ui_context": ctx, "screenshot_path": shot}
 
 
+# Solver weight for a candidate whose confidence is unknown: a neutral, even-odds prior. It only
+# matters when such a candidate competes with another one; it never gates refinement.
+UNKNOWN_CONFIDENCE_WEIGHT = 0.5
+BUNDLE_LOCK_PROBABILITY = 0.85
+
+
+def name_confidence(sample: dict[str, Any], key: str) -> float | None:
+    """Joint probability of the name the sample proposed for `key`, or None when unknown.
+
+    Prefers `name_logprobs` (sum of the name's token log-probabilities). Falls back to a
+    `confidences` entry for clients that only report that, and otherwise returns None.
+    """
+    entry = (sample.get("name_logprobs") or {}).get(key)
+    if isinstance(entry, dict) and entry.get("logp") is not None:
+        return float(math.exp(min(0.0, float(entry["logp"]))))
+    legacy = (sample.get("confidences") or {}).get(key)
+    if legacy is None or (isinstance(legacy, float) and math.isnan(legacy)):
+        return None
+    return min(1.0, max(0.0, float(legacy)))
+
+
+def select_refinement_targets(
+    js_bindings: list[dict[str, Any]],
+    names: dict[str, str],
+    confs: dict[str, float],
+    unknown: set[str],
+    pins: dict[str, str],
+    *,
+    fraction: float,
+    limit: int,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Choose the names to re-request and the names to show as settled context.
+
+    Uncalibrated confidences still rank names within one answer, so the selection is rank-based:
+    the least confident `fraction` of the names with a known confidence, plus every name with an
+    unknown confidence, at most `limit`. Names at or above the median known confidence are the
+    settled context.
+    """
+    candidates = [b for b in js_bindings if b["key"] not in pins and b["key"] in names]
+    known = sorted((b for b in candidates if b["key"] in confs), key=lambda b: (confs[b["key"]], b["key"]))
+    unknown_objs = [b for b in candidates if b["key"] in unknown and b["key"] not in confs]
+    share = int(math.ceil(len(known) * fraction)) if fraction > 0 else 0
+    targets = (unknown_objs + known[:share])[:limit]
+    if known:
+        ordered = sorted(confs[b["key"]] for b in known)
+        median = ordered[len(ordered) // 2]
+    else:
+        median = math.inf
+    chosen = {b["key"] for b in targets}
+    settled = {k: v for k, v in names.items()
+               if k not in chosen and (k in pins or confs.get(k, -math.inf) >= median)}
+    return targets, settled
+
+
 class CSPRefinementHarness:
     """4-stage multimodal, subtree-locked CSP & iterative refinement orchestrator."""
 
@@ -192,9 +255,10 @@ class CSPRefinementHarness:
         z3_topk: int = 1,
         max_csp_rounds: int = 3,
         refine_low_conf: bool = True,
-        low_conf_threshold: float = 0.78,
-        lock_conf_threshold: float = 0.85,
-        upgrade_margin: float = 0.03,
+        refine_fraction: float = 0.25,
+        max_refine_symbols: int = 28,
+        upgrade_margin: float = 0.0,
+        solver: str = "z3",
         allow_retrace: bool = True,
         max_retrace_rounds: int = 0,
         auto_escalate: bool = True,
@@ -210,9 +274,12 @@ class CSPRefinementHarness:
         self.z3_topk = max(1, int(z3_topk))
         self.max_csp_rounds = max(0, int(max_csp_rounds))
         self.refine_low_conf = refine_low_conf
-        self.low_conf_threshold = float(low_conf_threshold)
-        self.lock_conf_threshold = float(lock_conf_threshold)
+        self.refine_fraction = min(1.0, max(0.0, float(refine_fraction)))
+        self.max_refine_symbols = max(0, int(max_refine_symbols))
         self.upgrade_margin = float(upgrade_margin)
+        if solver not in ("z3", "greedy"):
+            raise ValueError(f"Unknown solver: {solver}")
+        self.solver = solver
         self.allow_retrace = bool(allow_retrace)
         self.max_retrace_rounds = max(0, int(max_retrace_rounds))
         self.auto_escalate = bool(auto_escalate)
@@ -298,7 +365,14 @@ class CSPRefinementHarness:
             "keyframes": {},
             "types": {},
         }
-        symbol_confs: dict[str, float] = {k: 0.99 for k in all_pins}
+        # Joint name probability per symbol; pinned names are given, unknown confidences stay absent.
+        symbol_confs: dict[str, float] = {k: 1.0 for k in all_pins}
+        unknown_conf: set[str] = set()
+        model_calls: dict[str, int] = {}
+
+        def _sample(stage: str, **kwargs: Any) -> list[dict[str, Any]]:
+            model_calls[stage] = model_calls.get(stage, 0) + 1
+            return self.client.sample_manifest(**kwargs)
         cand_weights: dict[str, list[dict[str, Any]]] = {
             k: [{"name": v, "weight": 0.99}] for k, v in all_pins.items()
         }
@@ -420,33 +494,37 @@ class CSPRefinementHarness:
                     if (self.guided and not emit_types and not slice_amb and self.client.backend == "llamacpp")
                     else None
                 )
-                eff_temp = self.temperature if eff_z3_topk == 1 else max(0.30, self.temperature)
-                samples = self.client.sample_manifest(
+                stage1_kwargs = dict(
                     messages=[{"role": "system", "content": SYSTEM_MANIFEST}, {"role": "user", "content": u_msg}],
                     json_schema=schema,
                     gbnf_grammar=gbnf,
                     image_path=shot_path,
-                    temperature=eff_temp,
                     max_tokens=self.max_tokens,
-                    num_samples=eff_z3_topk,
                 )
+                # The primary answer is always decoded at the configured temperature, so top-K only
+                # adds alternatives; it never changes the top-1 answer it is compared against.
+                samples = _sample("proposal", temperature=self.temperature, num_samples=1, **stage1_kwargs)[:1]
+                if eff_z3_topk > 1:
+                    samples = samples + _sample("proposal_alternatives", temperature=max(0.7, self.temperature),
+                                                num_samples=eff_z3_topk - 1, **stage1_kwargs)
                 for s_item in samples:
                     total_tokens += int(s_item.get("tokens", 0))
                     pm = s_item.get("manifest")
-                    cf = s_item.get("confidences") or {}
                     if s_item.get("json_ok") and isinstance(pm, dict):
-                        if isinstance(pm.get("bindings"), dict):
-                            for bk, bv in pm["bindings"].items():
-                                w = float(cf.get(bk, 0.78))
-                                cand_weights.setdefault(bk, []).append({"name": str(bv), "weight": w})
-                                if w > symbol_confs.get(bk, -1.0):
-                                    symbol_confs[bk] = w
-                        if isinstance(pm.get("prop_renames"), dict):
-                            for pk, pv in pm["prop_renames"].items():
-                                w = float(cf.get(pk, 0.78))
-                                cand_weights.setdefault(f"prop::{pk}", []).append({"name": str(pv), "weight": w})
-                                if w > symbol_confs.get(pk, -1.0):
-                                    symbol_confs[pk] = w
+                        for bucket, prefix in (("bindings", ""), ("prop_renames", "prop::")):
+                            if not isinstance(pm.get(bucket), dict):
+                                continue
+                            for nk, nv in pm[bucket].items():
+                                conf = name_confidence(s_item, nk)
+                                w = UNKNOWN_CONFIDENCE_WEIGHT if conf is None else conf
+                                cand_weights.setdefault(prefix + nk, []).append({"name": str(nv), "weight": w})
+                                if s_item is samples[0]:
+                                    if conf is None:
+                                        unknown_conf.add(nk)
+                                        symbol_confs.pop(nk, None)
+                                    else:
+                                        unknown_conf.discard(nk)
+                                        symbol_confs[nk] = conf
                 primary = samples[0]
                 pred_obj = primary.get("manifest")
                 if primary.get("json_ok") and isinstance(pred_obj, dict):
@@ -478,6 +556,7 @@ class CSPRefinementHarness:
                 pairwise_neq=z3_neq,
                 allow_auto_suffix_fallback=False,
                 allow_keep_original=False,
+                solver=self.solver,
             )
             if z3_strict.get("sat"):
                 z3_res = z3_strict
@@ -489,9 +568,15 @@ class CSPRefinementHarness:
                     pairwise_neq=z3_neq,
                     allow_auto_suffix_fallback=True,
                     allow_keep_original=True,
+                    solver=self.solver,
                 )
             z3_stats = {
                 "ran": True,
+                "solver": self.solver,
+                "coupled_symbols": int(z3_res.get("coupled_symbols", 0)),
+                "greedy_differences": int(z3_res.get("greedy_differences", 0)),
+                "multi_candidate_symbols": sum(
+                    1 for sym in z3_syms if len({str(c.get("name")) for c in sym.get("candidates") or []}) > 1),
                 "strict_sat": bool(z3_strict.get("sat")),
                 "sat": bool(z3_res.get("sat")),
                 "timed_out": bool(z3_res.get("timed_out")),
@@ -589,7 +674,7 @@ class CSPRefinementHarness:
             cand_mf = {k: (dict(v) if isinstance(v, dict) else v) for k, v in merged_manifest.items()}
             if col_details:
                 rep_prompt = build_collision_repair_prompt(collision_details=col_details, ui_context=app_ui)
-                r_res = self.client.sample_manifest(
+                r_res = _sample("repair_collisions",
                     messages=[{"role": "system", "content": SYSTEM_COLLISION_REPAIR}, {"role": "user", "content": rep_prompt}],
                     image_path=shot_path,
                     temperature=0.0,
@@ -613,7 +698,7 @@ class CSPRefinementHarness:
                                 cand_mf["bindings"][k] = v
             if unsat_clauses:
                 csp_prompt = build_csp_repair_prompt(unsat_clauses=unsat_clauses, current_manifest=cand_mf, ui_context=app_ui)
-                c_res = self.client.sample_manifest(
+                c_res = _sample("repair_clauses",
                     messages=[{"role": "system", "content": SYSTEM_CSP_SOLVER}, {"role": "user", "content": csp_prompt}],
                     image_path=shot_path,
                     temperature=0.0,
@@ -723,16 +808,9 @@ class CSPRefinementHarness:
             return True, "committed", affected, preserved_locked
 
         if self.refine_low_conf and js_bindings:
-            low_objs = [
-                b for b in js_bindings
-                if b["key"] not in all_pins
-                and b["key"] in merged_manifest["bindings"]
-                and symbol_confs.get(b["key"], 1.0) < self.low_conf_threshold
-            ][:28]
-            locked_neighbors = {
-                k: v for k, v in merged_manifest["bindings"].items()
-                if symbol_confs.get(k, 0.0) >= self.lock_conf_threshold
-            }
+            low_objs, locked_neighbors = select_refinement_targets(
+                js_bindings, merged_manifest["bindings"], symbol_confs, unknown_conf, all_pins,
+                fraction=self.refine_fraction, limit=self.max_refine_symbols)
             if low_objs and (locked_neighbors or focus_context):
                 ref_msg = build_manifest_user_prompt(
                     code_excerpt=norm_code,
@@ -742,7 +820,7 @@ class CSPRefinementHarness:
                     pinned_virtual_path=merged_manifest.get("virtualPath"),
                     imported_signatures=imported_signatures,
                 )
-                ref_res = self.client.sample_manifest(
+                ref_res = _sample("rerequest_low_confidence",
                     messages=[{"role": "system", "content": SYSTEM_MANIFEST}, {"role": "user", "content": ref_msg}],
                     image_path=shot_path,
                     temperature=0.0,
@@ -750,7 +828,8 @@ class CSPRefinementHarness:
                 )[0]
                 total_tokens += int(ref_res.get("tokens", 0))
                 rmf = ref_res.get("manifest")
-                rconfs = ref_res.get("confidences") or {}
+                rnames = rmf.get("bindings") if isinstance(rmf, dict) and isinstance(rmf.get("bindings"), dict) else {}
+                rconfs = {k: c for k in rnames if (c := name_confidence(ref_res, k)) is not None}
                 stage3b_status = "no_change"
                 stage3b_retraced = 0
                 if ref_res.get("json_ok") and isinstance(rmf, dict) and isinstance(rmf.get("bindings"), dict):
@@ -761,9 +840,11 @@ class CSPRefinementHarness:
                     for b in low_objs:
                         k = b["key"]
                         cand_n = str(rmf["bindings"].get(k, "")).strip()
-                        new_c = float(rconfs.get(k, 0.0))
-                        old_c = float(symbol_confs.get(k, 0.0))
-                        if cand_n and cand_n != cand_mf["bindings"].get(k) and (new_c > old_c + self.upgrade_margin or self.allow_retrace):
+                        new_c = rconfs.get(k)
+                        old_c = symbol_confs.get(k)
+                        # A known probability beats an unknown one; two unknowns give no evidence.
+                        better = new_c is not None and (old_c is None or new_c > old_c + self.upgrade_margin)
+                        if cand_n and cand_n != cand_mf["bindings"].get(k) and (better or self.allow_retrace):
                             cand_mf["bindings"][k] = cand_n
                             proposed_ups += 1
                             mutated_keys.add(k)
@@ -789,11 +870,13 @@ class CSPRefinementHarness:
                             for k in mutated_keys:
                                 if k in rconfs:
                                     symbol_confs[k] = float(rconfs[k])
+                                    unknown_conf.discard(k)
                             semantic_upgrades = proposed_ups
                             retraced_symbols += stage3b_retraced
                 trace.append({
                     "stage": "stage3b_semantic_refinement",
                     "low_conf_queried": len(low_objs),
+                    "unknown_confidence_queried": sum(1 for b in low_objs if b["key"] in unknown_conf),
                     "settled_neighbors": len(locked_neighbors),
                     "accepted_upgrades": semantic_upgrades,
                     "inline_retraced": stage3b_retraced if stage3b_status == "committed" else 0,
@@ -818,7 +901,7 @@ class CSPRefinementHarness:
                     + f"Current Deminified Code:\n```\n{cur_code[:8000]}\n```\n\n"
                     + "If broader context reveals more accurate domain names for ANY settled symbol, return ONLY the JSON diff to refactor (or `{}` if already optimal):"
                 )
-                rt_res = self.client.sample_manifest(
+                rt_res = _sample("retrace",
                     messages=[{"role": "system", "content": SYSTEM_RETRACE_REFACTOR}, {"role": "user", "content": retrace_prompt}],
                     image_path=shot_path,
                     temperature=0.0,
@@ -897,6 +980,22 @@ class CSPRefinementHarness:
             ),
             "csp_rounds_used": csp_rounds_used,
             "difficulty_escalation": difficulty_escalation,
+            "csp": {
+                "solver": self.solver,
+                "topk": eff_z3_topk,
+                "repair_rounds": eff_csp_rounds,
+                "refine": bool(self.refine_low_conf),
+                "retrace_rounds": eff_retrace_rounds if eff_allow_retrace else 0,
+                "auto_escalate": bool(self.auto_escalate),
+                "escalated": bool(difficulty_escalation["triggered"]),
+                "model_calls": sum(model_calls.values()),
+                "model_calls_by_stage": dict(model_calls),
+            },
+            "name_confidence": {
+                "known": sum(1 for k in symbol_confs if k not in all_pins),
+                "unknown": len(unknown_conf),
+                "by_key": {k: round(v, 4) for k, v in symbol_confs.items() if k not in all_pins},
+            },
             "semantic_upgrades": semantic_upgrades,
             "retraced_symbols": retraced_symbols,
             "retrace_rollbacks": retrace_rollbacks,
@@ -1066,7 +1165,9 @@ class CSPRefinementHarness:
         for m in mods:
             waves.setdefault(depth_by_id[str(m["id"])], []).append(m)
 
-        live_dict = LiveSymbolDictionary(lock_threshold=self.lock_conf_threshold, upgrade_margin=self.upgrade_margin, allow_retrace=self.allow_retrace)
+        # Cross-module names lock at a joint name probability of 0.85. Like the refinement gate, this
+        # threshold is not calibrated; it only applies to multi-module bundles.
+        live_dict = LiveSymbolDictionary(lock_threshold=BUNDLE_LOCK_PROBABILITY, upgrade_margin=self.upgrade_margin, allow_retrace=self.allow_retrace)
         records_by_id: dict[str, dict[str, Any]] = {}
         named_by_id: dict[str, tuple[str, list[str]]] = {}
 
@@ -1291,11 +1392,13 @@ class CSPRefinementHarness:
                 total_tokens += int((seg_res.get("stats") or {}).get("total_tokens", 0))
                 mf = seg_res["manifest"]
                 # Observe discovered bindings into LiveSymbolDictionary
+                seg_confs = ((seg_res.get("stats") or {}).get("name_confidence") or {}).get("by_key") or {}
                 for bk, bv in (mf.get("bindings") or {}).items():
                     cid = local_to_canon.get(bk)
                     if cid and bv:
-                        # Estimate confidence from whether binding survived without fallback
-                        conf = 0.90 if bk in pre_renames else 0.86
+                        # Deterministic pre-renames are certain; model names carry their joint probability,
+                        # and a name of unknown confidence enters as provisional (never locked).
+                        conf = 1.0 if bk in pre_renames else float(seg_confs.get(bk, UNKNOWN_CONFIDENCE_WEIGHT))
                         live_dict.observe(cid, bv, conf, source=mid)
                 s0_exps = [v for k, v in (mf.get("bindings") or {}).items() if k.startswith("s0:")][:10]
                 named_by_id[mid] = (mf.get("virtualPath") or f"src/{mid}.js", s0_exps)
