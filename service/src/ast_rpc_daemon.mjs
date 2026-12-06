@@ -331,6 +331,11 @@ async function dispatch(method, params = {}) {
         const tail = displayCode.slice(at(cursor2));
         if (tail.trim()) entry += tail;
         if (entry.trim() && outModules.length) outModules[outModules.length - 1].code += '\n\n' + entry.trim();
+        // If slicing units out of compound statements or wrappers left any unparseable module,
+        // keep the clean, parseable single-file view so DevTools and map alignment cover 100% of code.
+        if (outModules.some(m => !safeParseAst(m.code))) {
+          outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+        }
       }
       if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
 

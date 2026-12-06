@@ -2,19 +2,44 @@
 
 **SourceMedic is an agentic JavaScript restoration harness** that turns minified, bundled, compiled, or obfuscated production scripts into readable, debuggable source code—complete with **verified, byte-accurate Source Map v3 files**.
 
-Rather than trusting a single LLM prompt to rewrite code unchecked, SourceMedic wraps model inference in an automated analysis, repair, and verification harness. It combines deterministic compiler-inverse lifting, whole-bundle call/DOM/UI indexing, an iterative top-down LLM restoration and repair loop, formal AST equivalence proofs, and sandboxed differential testing—so unverified model hallucinations never silently corrupt your code or maps.
+General-purpose coding agents struggle when asked to reverse-engineer shipped bundles and emit valid DevTools source maps: they burn hundreds of thousands of context tokens scripting ad-hoc AST transforms, lose byte alignment, or silently break semantics. SourceMedic wraps model inference in a specialized restoration, repair, and formal-verification harness—combining deterministic compiler-inverse lifting, whole-bundle DOM/UI indexing, wave-parallel cluster restoration with solver-guided repair, formal AST equivalence proofs, and Bubblewrap differential testing—so unverified hallucinations never reach your code or maps.
 
 ---
 
-## Why SourceMedic?
+## Why a Dedicated Harness? (SourceMedic vs. `pi` and `opencode`)
 
-When you need to debug, audit, or understand a web app you only have the shipped JavaScript for:
+To isolate the value of the harness itself, we evaluated **SourceMedic**, **`pi`**, and **`opencode`** head-to-head on the **exact same unadapted base model** (`thinkingmachines/Inkling-2-Mini` via Tinker), given the exact same shipped JavaScript + `index.html` page context and pre-installed Babel / `@jridgewell/*` / `esbuild` / `terser` libraries, across **4 web apps × 3 compiler profiles** (12 scripts, 888 grounded identifier bindings, 240s per-asset cap for coding agents):
 
-- **Drop-in DevTools debugging:** Every output `.map` targets the exact shipped script bytes. Attach the maps or load the annotated scripts in browser DevTools to get readable stack traces, breakpoints, and variable inspection.
-- **Grounded in real app context:** Pass the page HTML (and optionally a live screenshot) so the harness links buttons, forms, and DOM/JSX events directly to the functions they trigger.
-- **Verified, never blindly trusted:** Every rewritten unit passes through a 5-tier verification ratchet (formal AST equivalence → sandboxed property-based differential testing → statement-level proven merge → token-aligned rename salvage → original fallback). Every output source map is validated back against the shipped bytes before it is returned.
-- **Stable across deploys:** Give it the previous build and its map (`prior`, or `--prior <earlier-output>`): every unit the new build did not change reuses its previous recovery once it verifies again, so names stay put and unchanged code costs no model calls.
-- **Works with or without an LLM:** Keeps valid native source maps unchanged, runs full agentic restoration when an inference backend is connected, and falls back to zero-LLM deterministic lifting when running offline or in `--mock-mode`.
+![Agentic Harness Comparison: SourceMedic vs pi vs opencode on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
+
+| Metric (same base `Inkling-2-Mini` via Tinker) | **SourceMedic** | **`pi`** | **`opencode`** | **SourceMedic `normalized`** *(0 LLM)* |
+| --- | ---: | ---: | ---: | ---: |
+| **Produced Source Map v3** | **12 / 12 (100%)** | 1 / 12 (8.3%) | 0 / 12 (0%) | 12 / 12 (100%) |
+| **Byte-Exact Valid Map (0 token mismatches)** | **12 / 12 (100%)** | 0 / 12 (0%) | 0 / 12 (0%) | 12 / 12 (100%) |
+| **Parseable Recovered Sources** | **12 / 12 (100%)** | 1 / 12 (8.3%) | 0 / 12 (0%) | 12 / 12 (100%) |
+| **Shipped Identifier Coverage (overall)** | **77.7%** *(92.0% min / 92.6% comp / 48.5% obf)* | 8.3% | 0.0% | 81.5% *(33-script avg)* |
+| **Grounded Bindings Renamed** | **60.4%** *(536 / 888)* | 7.1% *(63 / 888)* | 0.0% | 0.0% |
+| **Grounded Subtoken F1 (raw / verified)** | **28.1% / 28.1%** *(31.0% on obfuscated)* | 4.0% / **0.0%** | 0.0% / **0.0%** | 0.0% |
+| **Exact Identifier Match** | **17.7%** | 3.8% | 0.0% | 0.0% |
+| **Mean Wall Time / Timeouts** | **164.5s** *(0 timeouts)* | 221.1s *(9/12 timed out)* | 240.0s *(12/12 timed out)* | **0.7s** *(0 timeouts)* |
+| **Mean Completion Tokens (Prompt Tokens)** | **23.5k** *(bounded per-cluster)* | 14.4k *(190.2k prompt)* | 22.2k *(626.1k prompt)* | **0** |
+
+**What drives the gap:**
+- **Zero-token deterministic lifting first:** SourceMedic cracks string-array obfuscation, folds constants, splits comma/declaration chains, and lifts control flow/JSX deterministically before spending a single LLM token.
+- **Bounded, graph-indexed clusters:** Instead of dumping a whole bundle into an ever-growing chat history (`190k–626k` prompt tokens in `pi`/`opencode`), SourceMedic indexes call sites, DOM/JSX event triggers, and latent domain structs, then dispatches small cohesive clusters in parallel waves.
+- **Automated solver-guided repair:** Across the 12 benchmark scripts (145 function units), the verifier drove **68 targeted repair turns** with located AST diffs and counterexamples, landing **95.9% of units as formally `proven` or sandbox-`tested`** with zero unverified rewrites shipped.
+- **Byte-accurate map construction:** SourceMedic aligns every token back to the exact shipped bytes and validates every segment before returning; the single map `pi` produced had 9 token mismatches and only 44.8% token coverage.
+
+> Evaluation harness, prompts, Tinker OpenAI-compatible bridge, grader, and raw JSON results live in [benchmarks/harness_comparison/](benchmarks/harness_comparison/) and [benchmarks/results/harness-comparison-v0-base-inkling-mini.json](benchmarks/results/harness-comparison-v0-base-inkling-mini.json). Note that these numbers use the **unadapted base `Inkling-2-Mini`** model—before fine-tuning Athelas.
+
+---
+
+## Core Strengths
+
+- **Drop-in DevTools debugging:** Every output `.map` targets the exact shipped script bytes. Attach the maps or load the annotated scripts in browser DevTools for readable stack traces, breakpoints, and variable inspection.
+- **Grounded in live UI & DOM context:** Pass the page HTML (and optionally a live screenshot) so the harness links buttons, inputs, forms, and DOM/JSX event listeners directly to the handler functions they invoke.
+- **5-tier verification ratchet:** Every unit rewrite is formally checked or sandbox-tested before acceptance (`proven` → `tested` → `partial` → `names_only` → `original`), and whole-file Andersen value-flow analysis guarantees minified property keys are renamed only where objects never escape or undergo reflection.
+- **Graceful offline & incremental operation:** Preserves valid shipped native maps unchanged, reuses verified recoveries for unchanged units across builds, and falls back cleanly to zero-LLM deterministic lifting (`normalized`) when offline or in `--mock-mode`.
 
 ---
 
@@ -26,21 +51,21 @@ Shipped JS (+ optional HTML & screenshot)
   ├─► 1. Native Map Check ───────► Valid shipped map? Return unchanged (`native`)
   │
   ├─► 2. Layer-1 Deterministic Lifting (0 LLM tokens)
-  │      Deobfuscation (sandboxed string decoders, dead-code pruning),
-  │      constant folding, control-flow lifting, JSX reconstruction
+  │      Sandboxed deobfuscation (string-array decoding, dead-code pruning),
+  │      constant folding, multi-declarator & comma splitting, control-flow & JSX lifting
   │      └─► Fallback exit when offline / mock mode (`normalized`)
   │
   ├─► 3. Whole-Bundle & UI/DOM Indexing
   │      DOM/JSX event-trigger graph + page/screenshot context +
   │      call/callback graph + latent domain types + Louvain module partitioning
   │
-  ├─► 4. Top-Down Agentic Restoration & Repair Loop
+  ├─► 4. Wave-Parallel Agentic Restoration & Repair Loop
   │      ┌──────────────────────────────────────────────────────────────┐
-  │      │ Pop highest-priority cluster (DOM roots & exports first)     │
+  │      │ Pop top-priority dirty clusters (DOM roots & exports first)  │
   │      │   ─► Guided JSON-schema / multimodal LLM inference           │
   │      │   ─► Per-unit 5-tier verification ratchet                    │
   │      │   ─► Located solver/counterexample feedback ─► Repair turn   │
-  │      │   ─► Propagate verified names, types & callee hints to       │
+  │      │   ─► Propagate verified names, types & callee hints across   │
   │      │      neighboring clusters until fixed point                  │
   │      └──────────────────────────────────────────────────────────────┘
   │
@@ -50,19 +75,30 @@ Shipped JS (+ optional HTML & screenshot)
          byte-validated Source Map v3
 ```
 
-### Key Harness Stages
+### Verification Ratchet & Coverage
 
-1. **Deterministic Lifting (0 LLM tokens):** Before the model sees any code, SourceMedic inverts mechanical compiler and obfuscator patterns—resolving string-array decoders in an isolated sandbox, pruning dead/self-defending code, folding constants (`!0`, `!1`, `void 0`), splitting comma sequences, lifting short-circuit guards and ternaries into `if`/`else` blocks, and reconstructing JSX from `jsx`/`createElement` calls.
-2. **Whole-Bundle & Multimodal Context Indexing:** Builds a cross-bundle call graph, infers shared latent domain structs, links HTML/DOM selectors and JSX event props directly to handler functions, optionally attaches a page screenshot, and partitions bundles into cohesive modules via hub-dampened Louvain clustering.
-3. **Iterative Cluster-Joint Restoration & Repair:** Visits clusters top-down (starting from DOM event handlers and exports). For each cluster, the harness requests schema-constrained JSON output from the model, evaluates every unit independently, and sends concrete diagnostics (quoted AST diffs, scope hazards, or sandbox counterexamples) back to the model for surgical repair on any unit that fell short. Verified symbols, type names, and top-down callee hints propagate to neighboring clusters and wake them for follow-up passes.
-4. **5-Tier Verification Ratchet & Value-Flow Safety:**
-   - **`proven`** — Exact or canonical AST alpha-equivalence; kept as written.
-   - **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only if return values, thrown error types, stubbed external calls, and argument mutations all match.
-   - **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones.
-   - **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment.
-   - **`original`** — Unchanged fallback.
-   - Across the full file, whole-file Andersen value-flow analysis ensures minified property keys are renamed only where objects never escape the file or undergo reflection.
-5. **Validated Source Map v3 Output:** Pairs tokens between the readable output and the exact shipped bytes, verifying that every mapped token lands on the same token kind and (aside from renamed identifiers) the same text. Maps that fail validation are never returned.
+![SourceMedic 5-Tier Verification Breakdown and Byte-Exact Map Coverage](docs/assets/verification-and-coverage.png)
+
+Every unit passes through a strict verification ladder before assembly:
+
+1. **`proven`** — Exact or canonical AST alpha-equivalence; kept as written (**93.1%** of units on base `Inkling-2-Mini`).
+2. **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only when return values, thrown error types, stubbed external calls, and argument mutations all match (**2.8%**).
+3. **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones (**0.7%**).
+4. **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment (**0.7%**).
+5. **`original`** — Unchanged fallback (**2.8%**).
+
+Every returned map is then verified token-for-token against the shipped bytes (failing maps are never returned). On the frozen synthetic v0 benchmark:
+
+| Input type | **Recovered** *(base Inkling-2-Mini, 12 scripts)* Tokens / IDs mapped | **Normalized** *(0 LLM, all 33 scripts)* Tokens / IDs mapped |
+| --- | ---: | ---: |
+| **Minified** (Terser) | **92.6%** / **92.0%** *(100% strict valid)* | **96.6%** / **99.4%** *(100% strict valid, 0.25s avg)* |
+| **Compiled** (esbuild + Terser) | **92.7%** / **92.6%** *(100% strict valid)* | **96.5%** / **99.4%** *(100% strict valid, 0.29s avg)* |
+| **Obfuscated** (js-obfuscator) | **35.9%** / **48.5%** *(100% strict valid)* | **38.5%** / **45.6%** *(100% strict valid, 1.45s avg)* |
+
+- **Obfuscated scripts:** Unmapped bytes are the string arrays, decoder calls, and self-defending scaffolding removed by deobfuscation. SourceMedic leaves deleted scaffolding unmapped rather than emitting approximate mappings (`100%` of grounded app bindings remain mapped in `normalized` mode; `83.2%` in `recovered` mode).
+- **Compiled inputs:** Without a native source map, compiled TypeScript/JSX is recovered to readable JavaScript/JSX (with inferred domain struct names), not the original TypeScript type annotations.
+
+See [What SourceMedic verifies](docs/verification.md) for the full verification contract.
 
 ---
 
@@ -86,7 +122,7 @@ SourceMedic runs as a local HTTP service (default `http://127.0.0.1:47822`) driv
 
 ### 1. Start the Service
 
-**Option A — Zero-LLM Mock Mode (try the full pipeline immediately):**
+**Option A — Zero-LLM Mock Mode (try the pipeline immediately):**
 
 From a clone of this repository (requires Python 3.10+ and Node.js 22+ with `service` dependencies installed):
 
@@ -119,7 +155,7 @@ python3 -m venv .venv
   --model YOUR_SERVED_MODEL
 ```
 
-> **Model status:** SourceMedic's fine-tuned **Athelas** checkpoint and its Hugging Face release are currently in progress. Until release, point `--backend` at your own vLLM / OpenAI-compatible / `llama.cpp` / Ollama server (see [deployment guide](docs/deployment.md)).
+> **Model status:** SourceMedic's fine-tuned **Athelas** checkpoint and its Hugging Face release are currently in progress. Until release, point `--backend` at your own vLLM / OpenAI-compatible / `llama.cpp` / Ollama server (or Tinker with `--allow-base-model`; see [deployment guide](docs/deployment.md)).
 
 ### 2. Map a Live App, Build Directory, or Script
 
@@ -149,7 +185,6 @@ Useful CLI flags:
 
 - `--mode <auto|native|recovered|normalized>` — Pin a single resolution mode.
 - `--verify-parity` — Require end-to-end runtime parity in an isolated Bubblewrap sandbox (pair with `--probes <file.json>` or `--harness <file.js>`).
-- `--prior <dir>` — Output of an earlier run: unchanged code keeps its recovery and names (scripts matched by path, ignoring content hashes in file names).
 - `--concurrency <n>` — Map scripts in parallel (default `2`).
 - `sourcemedic health` — Check service reachability, backend status, and Bubblewrap isolation availability.
 
@@ -163,7 +198,7 @@ Environment variables: `SOURCEMEDIC_URL` (default `http://127.0.0.1:47822`), `SO
 
 ```js
 import { createClient } from '@vitamin-browser/sourcemedic';
-import { collectFromUrl, loadPriorOutput, mapAssets, writeMapOutput } from '@vitamin-browser/sourcemedic/app';
+import { collectFromUrl, mapAssets, writeMapOutput } from '@vitamin-browser/sourcemedic/app';
 
 const client = createClient({
   baseUrl: process.env.SOURCEMEDIC_URL,
@@ -172,7 +207,7 @@ const client = createClient({
 
 // Map an entire web app
 const { assets, page } = await collectFromUrl('https://app.example.com/');
-const results = await mapAssets(client, assets, { page, concurrency: 4 /* , prior: await loadPriorOutput('maps-previous') */ });
+const results = await mapAssets(client, assets, { page, concurrency: 4 });
 await writeMapOutput('maps', assets, results);
 
 // Or map a single script directly
@@ -188,28 +223,11 @@ const { origin, source_map, report } = await client.map({
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `prior`, `max_repairs`, `allow_tested`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. |
+| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. |
 | `GET /v1/health` | Service status, backend info, and `capabilities.runtime_isolation`. |
 | `GET /metrics` | Prometheus metrics (requests, latencies, readiness, isolation, drain state). |
 
 See the [OpenAPI 3.1 specification](docs/openapi.json) and [integration guide](docs/integration.md) for full request/response schemas and authentication details.
-
----
-
-## Baseline Map Coverage & Guarantees
-
-Every returned map is checked token-for-token against the shipped bytes before leaving the service. On the frozen synthetic benchmark (33 scripts), even the **zero-LLM deterministic `normalized` fallback** achieves:
-
-| Input type | Shipped tokens mapped | Shipped identifiers mapped |
-| --- | ---: | ---: |
-| Minified | 97% | 99.7% |
-| Compiled (TypeScript / JSX output) | 97% | 99.7% |
-| Obfuscated | 39% | 46% |
-
-- **Obfuscated scripts:** Unmapped bytes are the string arrays, decoder calls, and dead/self-defending code removed by deobfuscation. SourceMedic leaves deleted scaffolding unmapped rather than emitting approximate mappings.
-- **Compiled inputs:** Without a native source map, compiled TypeScript/JSX is recovered to readable JavaScript/JSX (with inferred domain struct names), not the original TypeScript type annotations.
-
-For full details on formal equivalence checks, sandboxed differentials, and runtime parity, see [What SourceMedic verifies](docs/verification.md).
 
 ---
 
@@ -219,16 +237,16 @@ For full details on formal equivalence checks, sandboxed differentials, and runt
 | --- | --- |
 | `index.js`, `app.js`, `cli.js` | Published `@vitamin-browser/sourcemedic` npm package: typed HTTP client, whole-app collector/writer, and `sourcemedic` CLI |
 | `service/` | Python + Node.js restoration service: HTTP server, `StructuralRestorer` agentic loop, Layer-1 lifter, DOM/bundle analyzers, formal verifier, Bubblewrap sandbox, and Dockerfile |
-| `benchmarks/` | Frozen synthetic benchmark runner, qualification harness, and evaluation results |
+| `benchmarks/` | Frozen synthetic v0 benchmark runner, 3-harness comparison (`SourceMedic` vs `pi` vs `opencode`), chart generator, and evaluation results |
 | `research/` | Training pipelines, dataset builders, and RL/fixup scripts sharing the exact `service/src/` harness |
-| `docs/` | Integration, verification, deployment, OpenAPI spec, and research design documents |
+| `docs/` | Integration, verification, deployment, OpenAPI spec, charts, and research design documents |
 
 ---
 
 ## Limits & Security Notes
 
 - **Static URL discovery:** `sourcemedic map <url>` follows `<script src>`, module preloads, and same-origin static or literal `import()` specifiers. Chunks loaded via dynamically computed URLs (e.g., many webpack runtimes) require a browser capture. Inline `<script>` blocks are counted in the report but not mapped.
-- **Request limits:** Single HTTP requests are capped at **16 MiB** for the JSON body (`SOURCEMEDIC_MAX_BODY_BYTES`) and **1.5 MiB** for `screenshot_data_url` (resized to `<= 640×400`). CLI collection defaults to at most 200 scripts per URL or 500 scripts per directory (`--max-assets`).
+- **Request limits:** Single HTTP requests are capped at **2 MiB** for the JSON body and **1.5 MiB** for `screenshot_data_url` (resized to `<= 640×400`). CLI collection defaults to at most 200 scripts per URL or 500 scripts per directory (`--max-assets`).
 - **Runtime isolation:** Sandboxed differential testing and `--verify-parity` require Linux with Bubblewrap (`bwrap`) and unprivileged user namespaces enabled. See [deployment](docs/deployment.md) for Ubuntu 24.04 AppArmor and Docker configuration.
 - **Sensitive source handling:** Generated source maps embed recovered code in `sourcesContent` and send input snippets/context to the configured inference backend. Treat generated maps and backend retention policies with the same care as the input assets.
 

@@ -53,8 +53,8 @@ ALLOWED_MAP_FIELDS = frozenset({
 
 ISOLATION_PROBE = """
 import { runIsolated } from './isolated_execution.mjs';
-const result = runIsolated('decoder', { preambleCode: '', calls: [], maxCalls: 0, timeoutMs: 100 }, { timeoutMs: 10000 });
-if (!result || typeof result.glossary !== 'object') throw new Error('unexpected isolated worker reply');
+const result = runIsolated('unit-differential', { origCode: 'function f(x){return x+1}', candCode: 'function f(x){return x+1}', options: { functions: ['f'], numRuns: 1, timeoutMs: 200 } }, { timeoutMs: 10000 });
+if (!result || result.ok !== true) throw new Error('unexpected isolated worker reply');
 process.stdout.write(JSON.stringify({ node: process.version }));
 """
 
@@ -286,7 +286,7 @@ class MapService:
                         client,
                         rpc_pool=rpc,
                         max_tokens=self.max_tokens,
-                        max_cluster_units=int(body.get("max_cluster_units", 6)),
+                        max_cluster_units=int(body.get("max_cluster_units", 4)),
                         max_revisits=int(body.get("max_revisits", 2)),
                         max_repairs=int(body.get("max_repairs", 1)),
                         allow_tested=bool(body.get("allow_tested", True)),
