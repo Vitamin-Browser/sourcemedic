@@ -118,6 +118,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   const v2 = 'function q(z){return x(z)}function x(y){var w=y+1;return w*2}var extra=1;';
   const res = transferBindingNames(v1, { 's0:a': 'double', 's0:d': 'run', 's1:b': 'amount', 's1:c': 'next', 's2:e': 'value' }, v2);
   assert.deepEqual(res.pinned_bindings, { 's0:q': 'run', 's0:x': 'double', 's1:z': 'value', 's2:y': 'amount', 's2:w': 'next' });
+  // A parameter spelled like a property elsewhere still pairs with its renamed counterpart.
+  const c1 = 'class Cart {\n  constructor(owner) {\n    this.owner = owner;\n  }\n}';
+  const c2 = 'class Cart {\n  constructor(t) {\n    this.owner = t;\n  }\n}';
+  assert.deepEqual(transferBindingNames(c1, { 's2:owner': 'owner' }, c2).pinned_bindings, { 's2:t': 'owner' });
   console.log('PASS binding names follow functions across reordering and edits');
 }
 

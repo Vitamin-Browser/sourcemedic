@@ -1,11 +1,8 @@
 #!/usr/bin/env node
 /**
- * Persistent Line-Delimited JSON-RPC Daemon for Web-Deminify v7.
- *
- * Eliminates ~180ms Node cold-start subprocess overhead per call -> <5ms per request!
- * Reads newline-delimited JSON requests on stdin, writes newline-delimited JSON responses on stdout:
- *   { "id": 1, "method": "extract-page" | "apply-page" | "extract-js" | "apply-js" |
- *                        "prename" | "unbundle" | "sticky" | "ui-pack" | "rebundle", "params": {...} }
+ * Persistent line-delimited JSON-RPC daemon: the service's Node side, kept warm by
+ * `node_rpc_pool.py`. One request per line on stdin (`{"id", "method", "params"}`), one response
+ * per line on stdout. Methods are the `case` labels of `handle` below.
  */
 import readline from 'node:readline';
 import { normalizeJs } from './js_normalizer.mjs';

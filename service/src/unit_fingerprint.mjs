@@ -616,7 +616,7 @@ export function transferBindingNames(v1Code, v1Bindings = {}, v2Code = '', { min
   const summarize = (s, text) => s.list.map((scope) => {
     const node = scope.path.node;
     const code = text.slice(node.start, node.end);
-    const fp = scope.path.isProgram() ? null : (() => { try { return fingerprint(t.isClassMethod(node) || t.isObjectMethod(node) ? `({${code}})` : code); } catch { return null; } })();
+    const fp = scope.path.isProgram() ? null : (() => { try { return fingerprint(t.isObjectMethod(node) ? `({${code}})` : t.isClassMethod(node) || t.isClassPrivateMethod(node) ? `(class{${code}})` : code); } catch { return null; } })();
     return { scope, node, fp, parent: scope.parent ? s.ids.get(scope.parent) : null, id: s.ids.get(scope), code };
   }).filter((x) => x.scope.path.isProgram() || x.scope.path.isFunction() || x.scope.path.isClass());
   const a = summarize(s1, p1.text);
@@ -684,6 +684,12 @@ export function transferBindingNames(v1Code, v1Bindings = {}, v2Code = '', { min
   }
   const declaredIn1 = new Set();
   for (const y of b) { const hit = pairs.get(y.id); const d1 = hit && declName(hit.x); if (d1 && hit.x.parent) declaredIn1.add(`${hit.x.parent}:${d1}`); }
+  // Methods lex only inside a class body or object literal.
+  const tokensOf = (sc) => {
+    const [pre, n] = t.isObjectMethod(sc.node) ? ['({', 2] : t.isClassMethod(sc.node) || t.isClassPrivateMethod(sc.node) ? ['(class{', 3] : ['', 0];
+    if (!n) return lexJs(sc.code) || [];
+    return (lexJs(`${pre}${sc.code}})`) || []).slice(n, -2).map((tok) => ({ ...tok, start: tok.start - pre.length, end: tok.end - pre.length }));
+  };
   // Then every other binding of a paired scope, by where its occurrences align token by token.
   for (const y of b) {
     const hit = pairs.get(y.id);
@@ -692,7 +698,9 @@ export function transferBindingNames(v1Code, v1Bindings = {}, v2Code = '', { min
     const ox = occurrences(x.scope, p1.text, x.node.start);
     const oy = occurrences(y.scope, p2.text, y.node.start);
     if (!ox.size || !oy.size) continue;
-    const tx = lexJs(x.code) || []; const ty = lexJs(y.code) || [];
+    // Binding occurrences align as wildcards: a parameter `owner` must not anchor on `.owner`.
+    const mask = (toks, occ) => toks.map((tok) => (tok.kind === 'id' && occ.has(tok.start) ? { ...tok, value: '_' } : tok));
+    const tx = mask(tokensOf(x), ox); const ty = mask(tokensOf(y), oy);
     const votes = new Map();
     for (const [i, j] of alignTokens(ty, tx)) {
       const ny = oy.get(ty[i].start); const nx = ox.get(tx[j].start);

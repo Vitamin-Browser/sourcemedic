@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-"""Thread-Safe Persistent Node JSON-RPC Worker Pool for Web-Deminify v7.
-
-Keeps persistent `src/ast_rpc_daemon.mjs` worker processes warm, cutting AST/unbundle/sticky
-latency from ~180ms/subprocess down to <5ms/call (30x faster for RL verifiers, CLI, and evals!).
+"""A thread-safe pool of warm `src/ast_rpc_daemon.mjs` workers: one Node process per worker,
+so a call costs a line of JSON instead of a Node start.
 """
 
 from __future__ import annotations
