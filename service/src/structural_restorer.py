@@ -61,7 +61,9 @@ def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any]
     """The `structural-prepare` request for an asset. Training data is built from the same request."""
     html = str((page or {}).get("html") or "")
     page_url = str((page or {}).get("url") or "")
-    ui_ctx: dict[str, Any] = {"filename": filename}
+    # Keep `ui_context` page-scoped (omit per-file `filename`) so `## Page & UI Context` stays
+    # bit-for-bit identical across every cluster and every file on the page for KV prefix caching.
+    ui_ctx: dict[str, Any] = {}
     if page_url:
         ui_ctx["page_url"] = page_url
     return {

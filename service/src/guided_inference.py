@@ -484,8 +484,9 @@ class UnifiedManifestClient:
         if not p.is_file():
             return messages
         out_msgs = [dict(m) for m in messages]
-        # Find last user message
-        u_idx = next((i for i in range(len(out_msgs) - 1, -1, -1) if out_msgs[i].get("role") == "user"), -1)
+        # Attach to the FIRST user message so multi-turn repairs keep the exact `[system, image + user1, assistant1]`
+        # KV prefix cache hot instead of re-encoding the image and busting the prefix on repair turns!
+        u_idx = next((i for i, m in enumerate(out_msgs) if m.get("role") == "user"), -1)
         if u_idx < 0:
             return out_msgs
         orig_content = out_msgs[u_idx].get("content", "")

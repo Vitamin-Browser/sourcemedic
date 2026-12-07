@@ -394,10 +394,14 @@ export class DomEventGraph {
 
   _buildPageUiContext(jsCode = '') {
     const base = buildDisplayContextPack(this.html, this.refDom, jsCode);
-    const merged = {...base, ...(this._rawUiContext || {})};
+    const { ui_strings: fileUiStrings, ...pageBase } = base;
+    const merged = { ...pageBase, ...(this._rawUiContext || {}) };
     const outline = compactHtmlOutline(this.html);
     if (outline && !merged.rendered_outline) merged.rendered_outline = outline;
     if (this.screenshot.present) merged.has_live_screenshot = true;
+    // Place per-file `ui_strings` last so every page-level field stays bit-for-bit identical
+    // across all files on the page for KV prefix caching.
+    if (fileUiStrings && fileUiStrings.length) merged.ui_strings = fileUiStrings;
     return merged;
   }
 

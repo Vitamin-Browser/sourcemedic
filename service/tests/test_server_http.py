@@ -254,6 +254,47 @@ class ReleaseErgonomicsTests(unittest.TestCase):
         self.assertNotIn("logprobs", seen_payloads[2])
         self.assertEqual(seen_payloads[2]["response_format"]["type"], "json_schema")
 
+    def test_prompt_prefix_caching_order_and_multiturn_image_stability(self):
+        import tempfile
+        from cluster_prompt import build_cluster_messages
+        from guided_inference import UnifiedModelClient
+
+        ui_ctx = {"title": "Planner", "meta_description": "Release tracker", "page_url": "https://example.test/", "has_live_screenshot": True}
+        pack_a = {
+            "app_context_header": {"ui_context": ui_ctx},
+            "entry_context": ["initApp();"],
+            "module": {"path": "src/ui.js", "exports": ["render"]},
+            "units": [{"unit_id": "ui.js::r@0", "emitted_name": "r", "code": "function r(x){return x}"}],
+        }
+        pack_b = {
+            "app_context_header": {"ui_context": ui_ctx},
+            "entry_context": ["initApp();"],
+            "module": {"path": "src/math.js", "exports": ["calc"]},
+            "units": [{"unit_id": "math.js::c@0", "emitted_name": "c", "code": "function c(y){return y*2}"}],
+        }
+        msgs_a = build_cluster_messages(pack_a, mode="rewrite")
+        msgs_b = build_cluster_messages(pack_b, mode="rewrite")
+        self.assertEqual(msgs_a[0], msgs_b[0])
+        self.assertTrue(msgs_a[1]["content"].startswith("## Page & UI Context\n"))
+        self.assertTrue(msgs_b[1]["content"].startswith("## Page & UI Context\n"))
+        # Shared page + entry prefix is bit-for-bit identical before `## Module` diverges.
+        prefix_a = msgs_a[1]["content"].split("## Module\n", 1)[0]
+        prefix_b = msgs_b[1]["content"].split("## Module\n", 1)[0]
+        self.assertEqual(prefix_a, prefix_b)
+
+        # Multi-turn repair keeps the image on the FIRST user message (never busting Pass-1 prefix!).
+        with tempfile.NamedTemporaryFile(suffix=".png") as tmp:
+            import base64
+            tmp.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+            tmp.flush()
+            client = UnifiedModelClient(backend="vllm", model="test", base_url="http://127.0.0.1:9999")
+            pass1 = client._attach_image_to_messages(msgs_a, tmp.name)
+            repair_hist = msgs_a + [{"role": "assistant", "content": "{}"}, {"role": "user", "content": "fix unit"}]
+            pass2 = client._attach_image_to_messages(repair_hist, tmp.name)
+            self.assertEqual(pass2[0], pass1[0])
+            self.assertEqual(pass2[1], pass1[1])
+            self.assertIsInstance(pass2[3]["content"], str)
+
 
 if __name__ == "__main__":
     unittest.main()

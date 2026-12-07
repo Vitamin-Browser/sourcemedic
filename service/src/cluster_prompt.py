@@ -90,8 +90,26 @@ def _compact_json(obj: Any, max_chars: int = 12000) -> str:
 
 
 def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite") -> list[dict[str, Any]]:
-    """Build the canonical [system, user] messages for a `GlobalBeliefPropagator` cluster pack."""
+    """Build the canonical [system, user] messages for a `GlobalBeliefPropagator` cluster pack.
+
+    Sections are strictly ordered from most static -> most dynamic to maximize KV prefix cache
+    hit rates across clusters, multi-file waves, and repair turns on vLLM, SGLang, Tinker,
+    OpenAI, and Gemini:
+      1. Page-level context (`## Page & UI Context`) — identical across every file & cluster on the page
+      2. File-level context (`## Entry / Bootstrap Context`) — identical across clusters in one file
+      3. Module-level context (`## Module`) — identical across clusters in one module
+      4. Cluster-specific static & dynamic propagation context + units to restore
+    """
     sections: list[str] = []
+
+    header = cluster_pack.get("app_context_header") or {}
+    ui_ctx = header.get("ui_context") or {}
+    if ui_ctx:
+        sections.append("## Page & UI Context\n" + _compact_json(ui_ctx, 2600))
+
+    entry_ctx = cluster_pack.get("entry_context") or []
+    if entry_ctx:
+        sections.append("## Entry / Bootstrap Context\n```js\n" + "\n".join(str(s) for s in entry_ctx[:4]) + "\n```")
 
     mod = cluster_pack.get("module") or {}
     sections.append(
@@ -99,11 +117,6 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         f"exports: {json.dumps(mod.get('exports') or [])}\n"
         + (f"summary: {mod['summary']}\n" if mod.get("summary") else "")
     )
-
-    header = cluster_pack.get("app_context_header") or {}
-    ui_ctx = header.get("ui_context") or {}
-    if ui_ctx:
-        sections.append("## Page & UI Context\n" + _compact_json(ui_ctx, 2600))
 
     dom_trigs = cluster_pack.get("dom_event_triggers") or []
     if dom_trigs:
@@ -118,17 +131,9 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         ifaces = [f"// {t['id']} (shared across {t.get('shared_across_units', 1)} units)\n{t['ts_interface']}" for t in latent[:8]]
         sections.append("## Latent Domain Structs\n```ts\n" + "\n".join(ifaces) + "\n```")
 
-    connected = cluster_pack.get("connected_names") or {}
-    if connected:
-        sections.append("## Connected Known Symbols\n" + _compact_json(connected, 2000))
-
     enclosing = cluster_pack.get("enclosing_bindings") or {}
     if enclosing:
         sections.append("## Enclosing State & Module Bindings (non-function declarations referenced by this cluster)\n" + _compact_json(enclosing, 2000))
-
-    entry_ctx = cluster_pack.get("entry_context") or []
-    if entry_ctx:
-        sections.append("## Entry / Bootstrap Context\n```js\n" + "\n".join(str(s) for s in entry_ctx[:4]) + "\n```")
 
     renamable_props = cluster_pack.get("renamable_properties") or []
     if renamable_props:
@@ -142,6 +147,10 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
                 "## Safe Renamable Property Keys (internal to this bundle; rename consistently in code or map family IDs in `property_names`, keep all other keys exact)\n"
                 + _compact_json(compact_props, 2200)
             )
+
+    connected = cluster_pack.get("connected_names") or {}
+    if connected:
+        sections.append("## Connected Known Symbols\n" + _compact_json(connected, 2000))
 
     known_props = cluster_pack.get("known_prop_names") or {}
     if known_props:
