@@ -157,6 +157,30 @@ def extract_renamable_keys_from_row(row: dict[str, Any]) -> set[str]:
         return set()
 
 
+DISAMBIG_IDENT_RE = re.compile(r"\b([a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+)\b")
+
+
+def get_gold_local_renames(row: dict[str, Any], target_units: dict[str, Any], orig_units: dict[str, str], rpc: Any) -> dict[str, dict[str, str]]:
+    """Cache `{unit_id: {orig_local: gold_local}}` for `rewrite` rows using `structural-verify-unit`."""
+    cached = row.get("_gold_local_renames")
+    if isinstance(cached, dict):
+        return cached
+    out: dict[str, dict[str, str]] = {}
+    for uid, tspec in target_units.items():
+        if isinstance(tspec, dict) and isinstance(tspec.get("renames"), dict) and tspec["renames"]:
+            out[uid] = dict(tspec["renames"])
+            continue
+        orig_code = orig_units.get(uid, "")
+        tcode = str((tspec or {}).get("code") or "").strip() if isinstance(tspec, dict) else ""
+        if not orig_code or not tcode:
+            out[uid] = {}
+            continue
+        v = rpc.call("structural-verify-unit", {"unit_id": uid, "orig_code": orig_code, "cand_code": tcode, "allow_tested": False})
+        out[uid] = dict(v.get("local_renames") or {})
+    row["_gold_local_renames"] = out
+    return out
+
+
 def get_gold_prop_proposals(row: dict[str, Any], target_units: dict[str, Any], orig_units: dict[str, str], rpc: Any) -> dict[str, dict[str, str]]:
     """Cache `{unit_id: {mangled_key: gold_prop_name}}` for a row using `structural-verify-unit`."""
     cached = row.get("_gold_prop_proposals")
@@ -382,6 +406,7 @@ def score_cluster_rollout(
     target_family_props: dict[str, str] = target.get("property_names") if isinstance(target.get("property_names"), dict) else {}
     pred_family_props: dict[str, str] = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
     gold_props_by_unit = {} if (mode == "rename_manifest" or target_family_props) else get_gold_prop_proposals(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
+    gold_locals_by_unit = get_gold_local_renames(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
     total = len(target_units)
 
     tier_scores: list[float] = []
@@ -391,6 +416,7 @@ def score_cluster_rollout(
     soft_name_f1s: list[float] = []
     exact_hits: list[float] = []
     verbose_hits = 0
+    disambig_leak_hits = 0
     local_f1s: list[float] = []
     local_soft_f1s: list[float] = []
     local_covs: list[float] = []
@@ -423,11 +449,20 @@ def score_cluster_rollout(
         n_renames = len(local_renames) + len(own_renames)
         n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
 
-        gold_renames = tspec.get("renames") if isinstance(tspec.get("renames"), dict) else {}
+        gold_renames = (tspec.get("renames") if isinstance(tspec.get("renames"), dict) else None) or gold_locals_by_unit.get(uid) or {}
         if mode == "rename_manifest":
             is_lazy_copy = bool(n_renames == 0 and (len(gold_renames) > 0 or (tname and tname != emitted)))
         else:
             is_lazy_copy = bool(orig_code and pcode and _norm_ws(pcode) == _norm_ws(orig_code) and tname and tname != emitted)
+
+        # Penalize leaking raw Layer-1 disambiguation suffixes (`e_1`, `t_2`, `i_1`) into output!
+        orig_disambigs = set(DISAMBIG_IDENT_RE.findall(orig_code))
+        if orig_disambigs:
+            applied_keys = set(own_renames.keys()) | set(local_renames.keys())
+            if any(d not in applied_keys for d in orig_disambigs):
+                disambig_leak_hits += 1
+            elif any(DISAMBIG_IDENT_RE.fullmatch(str(v)) for v in local_renames.values()):
+                disambig_leak_hits += 1
 
         # Score per-binding local/param naming accuracy & coverage when gold `renames` is present (`rename_manifest` mode)
         if gold_renames:
@@ -605,13 +640,14 @@ def score_cluster_rollout(
     empty_prop_penalty = 0.45 if (has_gold_props and not has_any_pred_props) else 0.0
     exact_match_rate = sum(exact_hits) / len(exact_hits) if exact_hits else 0.0
     verbose_rate = min(1.0, verbose_hits / max(1, len(exact_hits)))
+    disambig_leak_rate = disambig_leak_hits / total
     bare_str_prop_bonus = 0.08 * (bare_str_prop_hits / bare_str_prop_total) if bare_str_prop_total else 0.0
 
     reward = (
         1.10 * mean_tier
         + 0.45 * blended_name_f1
         + 0.25 * exact_match_rate
-        + (0.70 * blended_local_f1 + 0.25 * mean_local_cov if has_gold_locals else 0.0)
+        + (0.70 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
         + (0.90 * blended_prop_f1 if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
@@ -621,6 +657,7 @@ def score_cluster_rollout(
         - 0.35 * placeholder_rate
         - 0.15 * local_generic_rate
         - 0.20 * verbose_rate
+        - 0.40 * disambig_leak_rate
         - 0.45 * copy_rate
         - 0.35 * rejected_rate
         - 0.30 * bad_prop_rate
@@ -842,16 +879,21 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
         # Submit all Pass-1 sampling futures in parallel across the batch
         p1_jobs: list[tuple[dict[str, Any], list[dict[str, Any]], Any, Any]] = []
-        for row in batch:
+        for b_idx, row in enumerate(batch):
             base_msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
-            pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
+            if getattr(args, "hybrid_effort", False):
+                row_eff = float(row["train_effort"]) if row.get("train_effort") is not None else (0.5 if (b_idx % 2 == 0) else 0.0)
+            else:
+                row_eff = args.effort
+            pmi = renderer.build_generation_prompt(base_msgs, effort=row_eff)
             if pmi.length > args.max_prompt_tokens:
                 continue
+            eff_max_tok = max(args.max_tokens, 6144) if row_eff > 0.0 else args.max_tokens
             fut = sampler.sample(
                 prompt=pmi,
                 num_samples=args.group_size,
                 sampling_params=types.SamplingParams(
-                    max_tokens=args.max_tokens,
+                    max_tokens=eff_max_tok,
                     temperature=args.temperature,
                     stop=stop_seqs,
                 ),
@@ -988,6 +1030,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=2e-5)
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--effort", type=float, default=0.0)
+    ap.add_argument("--hybrid-effort", action="store_true", help="Sample 50%% effort=0.5 CoT + 50%% effort=0.0 direct rollouts per batch")
     ap.add_argument("--fixup-effort", type=float, default=0.0)
     ap.add_argument("--max-prompt-tokens", type=int, default=9000)
     ap.add_argument("--max-tokens", type=int, default=3072)

@@ -1,5 +1,5 @@
 {
   "checkpoints": {
-    "athelas-26b": "tinker://e0a047a1-73c7-5a41-a93d-5e43786d55d7:train:0/sampler_weights/athelas-26b"
+    "athelas-26b": "tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b"
   }
 }

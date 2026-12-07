@@ -150,7 +150,17 @@ def build_multimodal_messages(row: dict[str, Any]) -> list[dict[str, Any]]:
                 {"type": "image", "image": pil_img},
                 {"type": "text", "text": msgs[u_idx]["content"]},
             ]
-    msgs.append({"role": "assistant", "content": row["assistant_target"]})
+    thinking = str(row.get("thinking") or "").strip()
+    if thinking:
+        msgs.append({
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": thinking},
+                {"type": "text", "text": row["assistant_target"]},
+            ],
+        })
+    else:
+        msgs.append({"role": "assistant", "content": row["assistant_target"]})
     return msgs
 
 
@@ -165,10 +175,15 @@ def _build_datum(
     from tinker_cookbook.supervised.common import datum_from_model_input_weights
 
     msgs = build_multimodal_messages(row)
+    row_effort = (
+        float(row["train_effort"])
+        if row.get("train_effort") is not None
+        else (0.5 if str(row.get("thinking") or "").strip() else effort)
+    )
     model_input, weights = renderer.build_supervised_example(
         msgs,
         train_on_what=train_on_what,
-        effort=effort,
+        effort=row_effort,
     )
     if model_input.length < 4:
         return None
@@ -282,8 +297,8 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
                 prog = (step - args.warmup) / max(1, total_steps - args.warmup)
                 lr = args.lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
-            fwd = tc.forward_backward(datums, loss_fn="cross_entropy").result(timeout=240.0)
-            tc.optim_step(types.AdamParams(learning_rate=lr)).result(timeout=120.0)
+            fwd = tc.forward_backward(datums, loss_fn="cross_entropy").result(timeout=360.0)
+            tc.optim_step(types.AdamParams(learning_rate=lr)).result(timeout=360.0)
             m = fwd.metrics or {}
             w_sum = float(m.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in datums)
             loss_val = float(m.get("loss:sum", 0.0)) / max(1.0, w_sum)
@@ -315,8 +330,8 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
             best_state_path = tc.save_state(name=f"{args.prefix}-ep{epoch+1}-state").result(timeout=180.0).path
             print(json.dumps({"event": "epoch_checkpoint", "epoch": epoch + 1, "dev_nll": dev_ep, "sampler_path": best_sampler_path, "state_path": best_state_path}), flush=True)
 
-    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=180.0).path
-    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=180.0).path
+    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=360.0).path
+    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=360.0).path
     result = {
         "ok": True,
         "prefix": args.prefix,
