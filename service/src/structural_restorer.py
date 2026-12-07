@@ -276,7 +276,7 @@ class StructuralRestorer:
                     known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
                     gain = True
             for orig, new in (a.get("prop_proposals") or {}).items():
-                property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank}
+                property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank, "unit": uid}
             # Names given to other units' functions are top-down evidence for them;
             # names given to non-function module-scope bindings (e.g. DOM refs, state vars)
             # are pooled into whole-file scoped renames (gated by `checkWholeFile`).

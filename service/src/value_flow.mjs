@@ -18,6 +18,7 @@
 //    functions are assumed not to be inspected by name outside the file.
 import traverseMod from '@babel/traverse';
 import * as t from '@babel/types';
+import { possibleTexts, possibleArgumentTexts, compiledReach, GLOBAL_OBJECT_NAMES } from './compiled_code.mjs';
 
 const traverse = traverseMod.default || traverseMod;
 
@@ -41,7 +42,7 @@ const PURE_STATICS = new Set(['Math', 'Number', 'Date', 'String', 'Array.isArray
 const REFLECTING_STATICS = new Set(['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertyDescriptors',
   'getOwnPropertyDescriptor', 'getOwnPropertySymbols', 'hasOwn', 'fromEntries', 'defineProperty', 'defineProperties', 'groupBy']);
 
-export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
+export function analyzeValueFlow(ast, { budget = 40_000_000, cap = 96 } = {}) {
   let nextNode = 0;
   const pts = [];
   const succ = [];
@@ -49,7 +50,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   const stores = [];  // node -> [{key, src}]
   const copies = [];  // node -> [dstAlloc]: copy every field of each value (spread, Object.assign)
   const onValue = []; // node -> [callback(value)] for calls and `new`
-  const escNodes = new Set();
+  const escNodes = []; // node -> true once whatever it holds escapes
   const work = [];
   const allocs = [];
   const fnAlloc = new Map();    // function node -> alloc
@@ -57,16 +58,36 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   const bindingNode = new Map();
   const node = () => { const n = nextNode++; pts[n] = new Set(); return n; };
 
-  const fieldNodes = new Set();
+  const fieldNodes = []; // node -> true for an object's field
+  // Past the work budget the analysis widens: a value still being propagated escapes and arrives
+  // as an external value. That costs precision only for what is still in flight, and the rest of
+  // the propagation is bounded by the size of the graph.
+  let widened = false;
+  // A node that comes to hold more than `cap` values (a helper every class or object passes
+  // through) is widened on its own: what it holds escapes, and from then on it holds TOP. Without
+  // this one context-insensitive helper multiplies its values into every site it reaches.
+  const capped = [];
+  const uncapped = [];
+  let cappedNodes = 0;
   const add = (n, v) => {
-    if (v !== TOP && fieldNodes.has(n) && (v.fn || v.cls)) v.inField = true;
+    if (v !== TOP && typeof v === 'object' && !v.native && !v.moduleFactory) {
+      if (widened || capped[n]) { escapeValue(v); v = TOP; }
+      else if (pts[n].size >= cap && !uncapped[n]) {
+        capped[n] = true;
+        cappedNodes++;
+        for (const x of pts[n]) if (x !== TOP && !x.native && !x.moduleFactory) escapeValue(x);
+        escapeValue(v);
+        v = TOP;
+      }
+    }
+    if (v !== TOP && fieldNodes[n] && (v.fn || v.cls)) v.inField = true;
     // An escaped object is the outside's to change: from here on it flows as an external value.
     // (Its functions escape with it; see `nameObservedFunctions` for what that hides.)
     if (v !== TOP && v.escaped && !v.paramNodes && !v.cls) v = TOP;
     if (pts[n].has(v)) return;
     pts[n].add(v);
-    work.push([n, v]);
-    if (escNodes.has(n)) escapeValue(v);
+    work.push(n, v); // pairs, flat
+    if (escNodes[n]) escapeValue(v);
   };
   const edge = (from, to) => {
     if (from === to) return;
@@ -84,7 +105,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     let n = a.fields.get(key);
     if (n === undefined) {
       n = node();
-      fieldNodes.add(n);
+      fieldNodes[n] = true;
       a.fields.set(key, n);
       if (key !== '*') edge(n, field(a, '*'));
       for (const dst of a.copiesTo) if (key !== '*') edge(n, field(dst, key));
@@ -104,6 +125,10 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   const applyLoad = (v, key, dst) => {
     if (v === TOP) { add(dst, TOP); return; }
     if (typeof v !== 'object') return;
+    // A built-in object: `toString` of `Function.prototype` (or of any function) is the source-text
+    // reader; anything else it holds is the environment's.
+    if (v.native) { add(dst, key === 'toString' && v === functionProto ? functionToString : TOP); return; }
+    if (key === 'toString' && (v.fn || v.cls) && !v.fields.has('toString')) add(dst, functionToString);
     edge(field(v, key), dst);
     // A value stored under a key the analysis could not read may be what any named key holds
     // (connected when such a store first happens; see `field`).
@@ -118,7 +143,8 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   // to anyone. Values stored under a key some setter has escape (a setter's parameter is not
   // followed: merging every store of a key into it would merge points-to sets program-wide).
   const storedUnder = new Map();
-  const storeFeed = (key) => { let n = storedUnder.get(key); if (n === undefined) { n = node(); storedUnder.set(key, n); } return n; };
+  // (A summary, not a place values flow through: it is never capped.)
+  const storeFeed = (key) => { let n = storedUnder.get(key); if (n === undefined) { n = node(); uncapped[n] = true; storedUnder.set(key, n); } return n; };
   let computedSetter = false;
   const store = (base, key, src) => {
     if (key !== '?' && key !== '*') edge(src, storeFeed(key));
@@ -135,7 +161,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     return v.protoNode !== null && [...pts[v.protoNode]].some((p) => hasSetter(p, seen));
   };
   const applyStore = (v, key, src) => {
-    if (v === TOP) { escapeNode(src); return; }
+    if (v === TOP || v.native) { escapeNode(src); return; }
     if (typeof v !== 'object') return;
     edge(src, field(v, key));
     // A store under a computed key may hit any of the object's setters.
@@ -146,7 +172,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     for (const v of pts[src]) applyCopy(v, dstAlloc);
   };
   const applyCopy = (v, dstAlloc) => {
-    if (v === TOP) { add(field(dstAlloc, '?'), TOP); dstAlloc.unknownKeys = true; return; }
+    if (v === TOP || v.native) { add(field(dstAlloc, '?'), TOP); dstAlloc.unknownKeys = true; return; }
     if (typeof v !== 'object' || v.copiesTo.includes(dstAlloc)) return;
     v.copiesTo.push(dstAlloc);
     // A copy carries the source's keys: whatever the outside does with the copy, it does with them.
@@ -158,12 +184,12 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
 
   // Escape.
   function escapeNode(n) {
-    if (escNodes.has(n)) return;
-    escNodes.add(n);
+    if (escNodes[n]) return;
+    escNodes[n] = true;
     for (const v of pts[n]) escapeValue(v);
   }
   function escapeValue(v) {
-    if (v === TOP || typeof v !== 'object' || v.escaped) return;
+    if (v === TOP || typeof v !== 'object' || v.escaped || v.native) return;
     v.escaped = true;
     for (const n of v.fields.values()) escapeNode(n);
     for (const src of v.copiedFrom) escapeValue(src);
@@ -186,10 +212,13 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   let steps = 0;
   const run = () => {
     while (work.length) {
-      let [n, v] = work.pop();
+      let v = work.pop();
+      const n = work.pop();
       if (v !== TOP && v.escaped && !v.paramNodes && !v.cls) { add(n, TOP); v = TOP; }
-      // Propagation is bounded: past the budget nothing is trusted (every key stays as shipped).
-      if (++steps > budget) { hazard ||= 'analysis_budget'; work.length = 0; return; }
+      // Past the budget, widen (what remains is bounded by the size of the graph); should even that
+      // run away, give up.
+      if (++steps > budget) widened = true;
+      if (steps > 4 * budget + 20 * nextNode) { hazard ||= 'analysis_budget'; work.length = 0; return; }
       for (const to of succ[n] || []) add(to, v);
       for (const { key, dst } of loads[n] || []) applyLoad(v, key, dst);
       for (const { key, src } of stores[n] || []) applyStore(v, key, src);
@@ -202,7 +231,14 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   const topNode = node();
   add(topNode, TOP);
   const externalThis = topNode;
-  let hazard = null; // eval / with / Function constructor: nothing can be trusted
+  let hazard = null; // the analysis did not finish: nothing can be trusted
+  // Built-ins the analysis needs by identity: `Function.prototype` and its `toString`, which reads a
+  // function's source text (what it is called on is stringified).
+  const functionProto = alloc('object', null, { native: true });
+  const functionToString = alloc('function', null, { native: true, builtin: 'toString', fn: null, paramNodes: [],
+    thisNode: node(), retNode: node(), argumentsNode: node() });
+  const isScript = ast.program?.sourceType !== 'module';
+  let programPath = null;
 
   const functionOf = (fnPath) => {
     let a = fnAlloc.get(fnPath.node);
@@ -238,6 +274,8 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     const ctorPath = classPath.get('body.body').find((m) => m.isClassMethod({ kind: 'constructor' }));
     c.ctor = ctorPath ? functionOf(ctorPath) : { paramNodes: [], thisNode: node(), retNode: node(), argumentsNode: node(), implicit: true };
     edge(c.instancesNode, c.ctor.thisNode);
+    // Static members are inherited: the class's own prototype is its superclass.
+    if (classPath.node.superClass) c.protoNode = ev(classPath.get('superClass'));
     return c;
   }
   const bindingOf = (path, name) => path.scope.getBinding(name);
@@ -250,29 +288,58 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     if (!computed) return t.isIdentifier(n) || t.isPrivateName(n) ? (n.name ?? n.id?.name) : t.isStringLiteral(n) ? n.value : t.isNumericLiteral(n) ? '[]' : null;
     if (t.isStringLiteral(n)) return n.value;
     if (t.isNumericLiteral(n)) return '[]';
-    // A key written as a template is followed like any key, but never edited.
-    if (t.isTemplateLiteral(n) && !n.expressions.length) { pinned.set(n.quasis[0].value.cooked, 'key_in_template'); return n.quasis[0].value.cooked; }
+    // A key written as a template is followed like any key (its site is never edited).
+    if (t.isTemplateLiteral(n) && !n.expressions.length) return n.quasis[0].value.cooked;
     return null;
   };
-  const pinned = new Map(); // key -> why its text must stay (it is written somewhere a rename cannot reach)
+  const pinned = new Map(); // key -> why its text must stay everywhere (a site of unknown receiver)
+  // A key site: the key's text in the source (an identifier or string literal a rename edits), or
+  // a pin when the text cannot be edited (a template).
+  const site = (key, recv, keyNode, extra = {}) => {
+    const editable = keyNode && (t.isIdentifier(keyNode) || t.isStringLiteral(keyNode)) && keyNode.start != null;
+    const s = { key, recv, node: editable ? keyNode : null, ...extra };
+    if (!editable && keyNode && t.isTemplateLiteral(keyNode)) s.pin = 'key_in_template';
+    sites.push(s);
+    return s;
+  };
   // Code compiled from strings in the global scope (`Function`, indirect `eval`, string timers)
   // sees none of the file's local bindings: it gets what it is handed (which escapes, as it is an
-  // unknown function) and the globals, which in a script include every top-level binding. A
-  // known text also names keys, which keep their names.
+  // unknown function) and the globals, which in a script include the top-level bindings. What
+  // the code can be is traced (see compiled_code.mjs); it then reaches only the names it uses.
   let reachesGlobals = false;
-  const globalCode = (text) => {
-    reachesGlobals = true;
-    if (text) for (const word of text.match(/[A-Za-z_$][\w$]*/g) || []) pinned.set(word, 'key_in_string');
+  const globalNamesReached = new Set();
+  const globalCode = (reach) => {
+    if (!reach || !reach.names || !reach.globalNames) { reachesGlobals = true; return; }
+    for (const n of reach.names) globalNamesReached.add(n);
+    for (const n of reach.globalNames) globalNamesReached.add(n);
   };
-  // `'k' in o`, `o.hasOwnProperty('k')`: a test of one key, written as a string.
+  const textVariants = (argPath) => { const texts = argPath ? possibleTexts(argPath) : ['']; return texts && texts.map((x) => [x]); };
+  // `'k' in o`, `o.hasOwnProperty('k')`: a test of one key, written as a string, on `o`'s objects.
   const testsKey = (keyPath, objNode) => {
-    if (keyPath?.isStringLiteral()) pinned.set(keyPath.node.value, 'key_in_string');
-    else if (objNode != null) reflected.push(objNode);
+    if (keyPath?.isStringLiteral()) {
+      if (objNode != null) site(keyPath.node.value, objNode, keyPath.node);
+      else pinned.set(keyPath.node.value, 'key_in_string');
+    } else if (objNode != null) reflected.push(objNode);
+  };
+  // In a script, `var`/function declarations at the top level are properties of the global object:
+  // `window.x` is the binding `x`.
+  const globalObjectRef = (objPath) => isScript && ((objPath.isIdentifier() && GLOBAL_OBJECT_NAMES.has(objPath.node.name) && !bindingOf(objPath, objPath.node.name))
+    || (objPath.isThisExpression() && !objPath.findParent((p) => (p.isFunction() && !p.isArrowFunctionExpression()) || p.isClass())));
+  const topLevelBinding = (name) => {
+    const b = programPath?.scope.getOwnBinding(name);
+    return b && (b.kind === 'var' || b.kind === 'hoisted') ? b : null;
+  };
+  // The top-level bindings `window[expr]` / `window.k` may name (null: any).
+  const globalObjectKeys = (memberPath) => {
+    const n = memberPath.node;
+    if (!n.computed) return t.isIdentifier(n.property) ? [n.property.name] : null;
+    return possibleTexts(memberPath.get('property'));
   };
 
   // Property sites, for the key query.
   const sites = []; // {key, recv: node}
   const nameReads = [];
+  const nameReadsLocal = []; // reads under an unknown key: only functions the flow brings count
   const stringified = [];
   const reflected = []; // nodes whose objects are enumerated
 
@@ -287,7 +354,11 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     // every variable by its uses).
     const e = path.node;
     let direct;
-    if (t.isIdentifier(e) && e.name !== 'undefined') { const b = bindingOf(path, e.name); if (b) direct = varNode(b); }
+    if (t.isIdentifier(e) && e.name !== 'undefined') {
+      const b = bindingOf(path, e.name);
+      if (b && reqBindings.has(b)) { requireUsed(path); direct = topNode; }
+      else if (b) direct = varNode(b);
+    }
     else if (t.isThisExpression(e)) direct = thisAt(path);
     if (direct !== undefined) { evals.set(e, direct); return direct; }
     const n = node();
@@ -335,12 +406,28 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       return;
     }
     if (t.isMemberExpression(e) || t.isOptionalMemberExpression(e)) {
+      if (t.isIdentifier(e.object, { name: 'Function' }) && !bindingOf(path, 'Function') && keyOf(e.property, e.computed) === 'prototype') { add(out, functionProto); return; }
       const obj = ev(path.get('object'));
       const key = keyOf(e.property, e.computed);
-      if (key === null) { reflected.push(obj); load(obj, '*', out); ev(path.get('property')); return; }
-      if (!t.isPrivateName(e.property)) sites.push({ key, recv: obj });
+      if (globalObjectRef(path.get('object'))) {
+        const names = globalObjectKeys(path);
+        if (names) for (const k of names) { const b = topLevelBinding(k); if (b) edge(varNode(b), out); }
+        else reachesGlobals = true;
+      }
+      if (key === null) {
+        // A computed key may be `name` or `toString` (of a function: its name or source text).
+        const texts = possibleTexts(path.get('property'));
+        if (!texts) { nameReadsLocal.push(obj); stringified.push(obj); }
+        else {
+          if (texts.includes('name')) nameReads.push(obj);
+          if (texts.includes('toString')) stringified.push(obj);
+        }
+        reflected.push(obj); load(obj, '*', out); ev(path.get('property'));
+        return;
+      }
+      if (!t.isPrivateName(e.property)) site(key, obj, e.property);
       if (key === 'name') nameReads.push(obj);
-      // `globalThis.eval` is an indirect eval: global code, like `Function`.
+      // `globalThis.eval` read as a value is an indirect eval of unknown code.
       if ((key === 'eval' || key === 'Function') && t.isIdentifier(e.object) && !bindingOf(path, e.object.name)) globalCode(null);
       load(obj, key, out);
       return;
@@ -420,7 +507,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       if (p.isSpreadElement()) { copyInto(ev(p.get('argument')), obj); continue; }
       const key = keyOf(p.node.key, p.node.computed);
       if (key === null) { ev(p.get('key')); obj.dynamic = true; }
-      else sites.push({ key, recv: (() => { const n = node(); add(n, obj); return n; })() });
+      else site(key, (() => { const n = node(); add(n, obj); return n; })(), p.node.key, { shorthand: Boolean(p.node.shorthand), literal: path.node });
       if (p.isObjectProperty()) edge(ev(p.get('value')), field(obj, key ?? '?'));
       else if (p.isObjectMethod()) {
         const f = functionOf(p);
@@ -467,7 +554,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     if (path.isJSXElement()) element(path);
     path.traverse({
       JSXAttribute(p) {
-        if (t.isJSXIdentifier(p.node.name)) sites.push({ key: p.node.name.name, recv: topNode });
+        if (t.isJSXIdentifier(p.node.name)) sites.push({ key: p.node.name.name, recv: topNode, node: null });
         const v = p.get('value');
         if (v.isJSXExpressionContainer()) escapeNode(ev(v.get('expression')));
       },
@@ -493,15 +580,23 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       return;
     }
     if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
+      // The bundle runtime keeping its module map and cache (`r.m = modules`): modelled below.
+      if (webpack && t.isIdentifier(n.object) && reqBindings.has(bindingOf(target, n.object.name))
+          && ['m', 'c'].includes(keyOf(n.property, n.computed))) return;
       const obj = ev(target.get('object'));
       const key = keyOf(n.property, n.computed);
+      if (globalObjectRef(target.get('object'))) {
+        const names = globalObjectKeys(target);
+        if (names) for (const k of names) { const b = topLevelBinding(k); if (b) edge(from, varNode(b)); }
+        else reachesGlobals = true;
+      }
       if (key === null) { ev(target.get('property')); reflected.push(obj); store(obj, '?', from); return; }
       // Sloppy-mode `arguments[i] = v` writes the parameter.
       if (t.isIdentifier(n.object, { name: 'arguments' }) && !bindingOf(target, 'arguments')) {
         const fn = target.findParent((p) => p.isFunction() && !p.isArrowFunctionExpression());
         if (fn) for (const p of functionOf(fn).paramNodes) edge(from, p);
       }
-      if (!t.isPrivateName(n.property)) sites.push({ key, recv: obj, write: true });
+      if (!t.isPrivateName(n.property)) site(key, obj, n.property, { write: true });
       store(obj, key, from);
       return;
     }
@@ -517,7 +612,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
         const key = keyOf(p.node.key, p.node.computed);
         const v = node();
         if (key === null) { ev(p.get('key')); reflected.push(from); load(from, '*', v); }
-        else { sites.push({ key, recv: from }); load(from, key, v); }
+        else { site(key, from, p.node.key, { shorthand: Boolean(p.node.shorthand) }); load(from, key, v); }
         assign(p.get('value'), v);
       }
       return;
@@ -558,17 +653,24 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     const callee = calleePath.node;
 
     if (t.isImport(callee)) { escapeAll(args); add(out, TOP); return; }
-    // A direct `eval` sees the local scope: give up on the whole file. Other compiled code is global.
-    const literalCode = () => {
-      if (!args.length || !args.every((a) => a.isStringLiteral() || (a.isTemplateLiteral() && !a.node.expressions.length))) return null;
-      return args.map((a) => (a.isStringLiteral() ? a.node.value : a.node.quasis[0].value.cooked)).join(' ');
+    // The runtime running a factory is modelled by `linkWebpackModules`.
+    if (webpack && path.node === webpack.call) { add(out, TOP); return; }
+    if (webpack && webpackCall(path, out)) return;
+    // Compiled code. `Function` (and an indirect eval) compiles global code; a direct `eval` runs in
+    // this scope and reaches the bindings it names (all of them when its text is unknown).
+    const compileGlobal = (kind) => {
+      globalCode(compiledReach(kind === 'function' ? possibleArgumentTexts(args) : textVariants(args[0]), kind));
+      add(out, TOP);
     };
-    const compileGlobal = () => { globalCode(literalCode()); add(out, TOP); };
     const globalObject = (n) => t.isIdentifier(n) && !bindingOf(calleePath, n.name);
-    if (t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && callee.name === 'eval') hazard = 'eval';
+    if (t.isIdentifier(callee, { name: 'eval' }) && !bindingOf(calleePath, 'eval')) { directEval(path, argNodes, out); return; }
     if ((t.isIdentifier(callee, { name: 'Function' }) && !bindingOf(calleePath, 'Function'))
         || (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'Function' }) && globalObject(callee.object))) {
-      compileGlobal();
+      compileGlobal('function');
+      return;
+    }
+    if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'eval' }) && globalObject(callee.object) && !isNew) {
+      compileGlobal('script');
       return;
     }
 
@@ -578,7 +680,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     // The receiver is passed whether or not the method's key can be read (`o[Symbol.iterator]()`).
     const recv = isMember ? ev(calleePath.get('object')) : null;
     // `x.constructor('code')` is the Function constructor for any function `x`.
-    if (memberName === 'constructor' && !isNew && args.length) { compileGlobal(); escapeAll(args); return; }
+    if (memberName === 'constructor' && !isNew && args.length) { compileGlobal('function'); escapeAll(args); return; }
     if (t.isSuper(callee)) { superCall(path, argNodes, spreads); return; }
     const allArgs = () => { const n = node(); argNodes.forEach((a) => a !== null && edge(a, n)); spreads.forEach((s) => s !== null && load(s, '[]', n)); return n; };
 
@@ -594,7 +696,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
           // receives what is stored there.
           const key = args[1] ? keyOf(args[1].node, true) : null;
           if (key === null && args[1]) reflected.push(argNodes[0]);
-          else if (key !== null) sites.push({ key, recv: argNodes[0], write: true });
+          else if (key !== null) site(key, argNodes[0], args[1].node, { write: true });
           const holds = node();
           whenValue(argNodes[0], (v) => { if (v === TOP) escapeNode(holds); else if (typeof v === 'object') edge(holds, field(v, key ?? '?')); });
           load(argNodes[2], 'value', holds);
@@ -664,12 +766,10 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     if (staticOf === 'console' && !isNew) return;
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && PURE_GLOBALS.has(callee.name)) { argNodes.forEach((a) => a !== null && stringified.push(a)); return; }
     if (!isNew && t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && (callee.name === 'setTimeout' || callee.name === 'setInterval' || callee.name === 'queueMicrotask' || callee.name === 'requestAnimationFrame')) {
-      // A string is evaluated as code.
-      if (args[0] && (args[0].isStringLiteral() || args[0].isTemplateLiteral())) {
-        const text = args[0].isStringLiteral() ? args[0].node.value : args[0].node.expressions.length ? null : args[0].node.quasis[0].value.cooked;
-        globalCode(text);
-        return;
-      }
+      // A string is evaluated as global code.
+      const texts = args[0] ? possibleTexts(args[0]) : null;
+      if (texts) { globalCode(compiledReach(texts.map((x) => [x]), 'script')); return; }
+      if (args[0] && (args[0].isStringLiteral() || args[0].isTemplateLiteral() || args[0].isBinaryExpression())) { globalCode(null); return; }
       if (args[0] && !args[0].isFunction() && !args[0].isIdentifier() && !args[0].isMemberExpression() && !args[0].isCallExpression()) globalCode(null);
       if (argNodes[0] != null) callbackOf(argNodes[0], argNodes.slice(2).map((a) => () => a ?? topNode), node());
       return;
@@ -701,6 +801,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       const builtin = builtinMethod(calleePath.get('object'));
       if (builtin) {
         const self = argNodes[0] ?? null;
+        if (builtin === 'toString' && t.isIdentifier(calleePath.node.object.object.object, { name: 'Function' })) { if (self !== null) stringified.push(self); return; }
         if (builtin === 'hasOwnProperty' || builtin === 'propertyIsEnumerable') { testsKey(memberName === 'call' ? args[1] : null, self); return; }
         if (PURE_METHODS.has(builtin) || builtin === 'isPrototypeOf') return;
         if (self !== null && (ARRAY_COPY.has(builtin) || builtin === 'map' || builtin === 'forEach' || builtin === 'filter')) {
@@ -775,6 +876,7 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
           if (m === 'get') edge(elementOf(), out);
           else { const it = alloc('array', e); load(recv, '[]', field(it, '[]')); if (m === 'entries') { const pair = alloc('array', e); load(recv, '[]', field(pair, '[]')); add(field(it, '[]'), pair); } add(out, it); }
         } else if (PURE_METHODS.has(m)) {
+          if (m === 'toString') stringified.push(recv);
           if (m === 'split' || m === 'match' || m === 'matchAll' || m === 'exec') { const arr = alloc('array', e); add(out, arr); }
         }
         if (m === 'forEach' && argNodes[0] != null) callbackOf(argNodes[0], [elementOf, elementOf, () => recv], node());
@@ -836,6 +938,26 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     if (t.isMemberExpression(o) && !o.computed && t.isIdentifier(o.property, { name: 'prototype' }) && t.isIdentifier(o.object)
         && ['Object', 'Array', 'String', 'Function'].includes(o.object.name) && !bindingOf(path, o.object.name)) return n.property.name;
     return null;
+  }
+
+  // A direct `eval` runs its text in this scope: the bindings it names (or, for an unknown text,
+  // every binding visible here) are read and written by code the analysis does not see, as are
+  // `this` and `arguments` when it uses them. A non-string argument is returned as it is.
+  function directEval(path, argNodes, out) {
+    const reach = compiledReach(textVariants(path.get('arguments')[0]), 'eval');
+    const outside = (n) => { escapeNode(n); add(n, TOP); };
+    for (let scope = path.scope; scope; scope = scope.parent) {
+      for (const [name, b] of Object.entries(scope.bindings)) if (!reach.names || reach.names.has(name)) outside(varNode(b));
+    }
+    if (reach.usesThis) outside(thisAt(path));
+    if (reach.usesArguments) {
+      const fn = path.findParent((p) => p.isFunction() && !p.isArrowFunctionExpression());
+      if (fn) outside(functionOf(fn).argumentsNode);
+    }
+    if (!reach.globalNames) reachesGlobals = true;
+    else for (const n of reach.globalNames) globalNamesReached.add(n);
+    if (argNodes[0] != null) edge(argNodes[0], out);
+    add(out, TOP);
   }
 
   // `super(...)`: the superclass's constructor, on this object.
@@ -966,15 +1088,180 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     });
   }
 
+  // ---- webpack modules -----------------------------------------------------------------------------
+  // A webpack bundle's runtime `require(id)` runs module `id`'s factory once with `(module,
+  // exports, require)` and returns `module.exports`. Modelled directly, each module has its own
+  // `module` and `exports` objects, and `require(<literal id>)` is that module's `exports`, so keys
+  // are followed across modules (an export and its imports are one key family). The exports of a
+  // module escape when something the analysis cannot follow may require it: a module no literal
+  // `require` names, any other use of `require` or the module map, or a bundle that loads chunks
+  // (another file may require any module).
+  const reqBindings = new Set();
+  let registryEscapes = false;
+  let webpack = null;
+  {
+    const runtimes = [];
+    let chunked = false;
+    const registryLiteral = (rb) => {
+      if (rb.path.isVariableDeclarator()) { const init = rb.path.get('init'); return init.isObjectExpression() || init.isArrayExpression() ? init : null; }
+      if (rb.kind !== 'param') return null;
+      const fn = rb.path.parentPath;
+      const i = fn?.isFunction() ? fn.node.params.indexOf(rb.path.node) : -1;
+      if (i < 0 || !fn.parentPath.isCallExpression() || fn.parent.callee !== fn.node) return null;
+      const arg = fn.parentPath.get('arguments')[i];
+      return arg && (arg.isObjectExpression() || arg.isArrayExpression()) ? arg : null;
+    };
+    traverse(ast, {
+      'Identifier|StringLiteral'(path) {
+        const v = path.node.name ?? path.node.value;
+        if (typeof v === 'string' && (v.startsWith('webpackChunk') || v.startsWith('webpackJsonp'))) chunked = true;
+      },
+      CallExpression(path) {
+        // `modules[id].call(module.exports, module, module.exports, require)` or `modules[id](...)`
+        // inside `function require(id)`.
+        const c = path.node.callee;
+        const call = t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property, { name: 'call' });
+        const member = call ? c.object : c;
+        if (!t.isMemberExpression(member) || !member.computed || !t.isIdentifier(member.object) || !t.isIdentifier(member.property)) return;
+        const self = path.node.arguments[call ? 3 : 2];
+        if (!t.isIdentifier(self)) return;
+        const fb = path.scope.getBinding(self.name);
+        if (!fb) return;
+        const fn = fb.path.isFunctionDeclaration() ? fb.path : fb.path.isVariableDeclarator() && fb.path.get('init').isFunction() ? fb.path.get('init') : null;
+        if (!fn || !path.isDescendant(fn) || !t.isIdentifier(fn.node.params[0], { name: member.property.name })) return;
+        const rb = path.scope.getBinding(member.object.name);
+        const registry = rb && registryLiteral(rb);
+        if (registry) runtimes.push({ requireBinding: fb, registry, registryBinding: rb, call: path.node });
+      },
+    });
+    if (runtimes.length === 1) {
+      const { requireBinding, registry, registryBinding, call } = runtimes[0];
+      const factoriesById = new Map();
+      if (registry.isObjectExpression()) {
+        for (const p of registry.get('properties')) {
+          if (!p.isObjectProperty() || p.node.computed && !t.isStringLiteral(p.node.key) && !t.isNumericLiteral(p.node.key)) continue;
+          const k = p.node.key;
+          const id = t.isNumericLiteral(k) ? String(k.value) : t.isStringLiteral(k) ? k.value : k.name;
+          if (p.get('value').isFunction()) factoriesById.set(id, p.get('value'));
+        }
+      } else registry.get('elements').forEach((el, i) => { if (el.node && el.isFunction()) factoriesById.set(String(i), el); });
+      webpack = { requireBinding, registryBinding, call, factoriesById, chunked, modules: new Map(), factoryNodes: new Set([...factoriesById.values()].map((p) => p.node)) };
+      reqBindings.add(requireBinding);
+      for (const fp of factoriesById.values()) {
+        const r = fp.node.params[2];
+        if (t.isIdentifier(r)) { const b = fp.scope.getOwnBinding(r.name); if (b) reqBindings.add(b); }
+      }
+    }
+  }
+  function linkWebpackModules() {
+    for (const [id, fp] of webpack.factoriesById) {
+      const f = functionOf(fp);
+      f.moduleFactory = true; // the runtime's own call of it is not followed
+      declareParams(fp);
+      const m = alloc('object', fp.node, { module: id });
+      const ex = alloc('object', fp.node, { exportsOf: id });
+      const mNode = node(); add(mNode, m);
+      const eNode = node(); add(eNode, ex);
+      add(field(m, 'exports'), ex);
+      if (f.paramNodes[0] !== undefined) edge(mNode, f.paramNodes[0]);
+      if (f.paramNodes[1] !== undefined) edge(eNode, f.paramNodes[1]);
+      if (!f.arrow) edge(eNode, f.thisNode);
+      const argsObj = argumentsOf(f);
+      edge(mNode, field(argsObj, '[]'));
+      edge(eNode, field(argsObj, '[]'));
+      webpack.modules.set(id, { mNode, eNode, required: false });
+    }
+  }
+  const moduleIdOf = (p) => {
+    if (!p?.node) return null;
+    if (p.isNumericLiteral()) return String(p.node.value);
+    if (p.isStringLiteral()) return p.node.value;
+    if (p.isAssignmentExpression({ operator: '=' })) return moduleIdOf(p.get('right')); // `require(require.s = 12)`
+    return null;
+  };
+  // A read of `require` that is not one of the calls modelled in `webpackCall`.
+  function requireUsed(path) {
+    const parent = path.parentPath;
+    if (parent.isMemberExpression({ object: path.node })) {
+      const k = keyOf(parent.node.property, parent.node.computed);
+      if (k === 'm' || k === 'c' || k === null) registryEscapes = true;
+      return;
+    }
+    // The runtime handing itself to a factory.
+    if (parent.node === webpack?.call) return;
+    registryEscapes = true;
+  }
+  // `require(id)` and the runtime's helpers: `require.d(exports, {key: getter})` (webpack 5) or
+  // `require.d(exports, 'key', getter)` (webpack 4) define exports; `.r` marks a module ES; `.o`
+  // is `hasOwnProperty`; `.n` wraps a CommonJS module for default import; `.t` makes a namespace.
+  function webpackCall(path, out) {
+    const callee = path.get('callee');
+    const args = path.get('arguments');
+    const isRequire = (p) => p.isIdentifier() && reqBindings.has(bindingOf(p, p.node.name));
+    if (isRequire(callee)) {
+      const id = moduleIdOf(args[0]);
+      args.forEach((a) => ev(a));
+      const m = id !== null ? webpack.modules.get(id) : null;
+      if (m) { m.required = true; load(m.mNode, 'exports', out); }
+      else { if (id === null) registryEscapes = true; add(out, TOP); }
+      return true;
+    }
+    if (!callee.isMemberExpression() || callee.node.computed || !isRequire(callee.get('object')) || !t.isIdentifier(callee.node.property)) return false;
+    const argNodes = args.map((a) => (a.isSpreadElement() ? null : ev(a)));
+    switch (callee.node.property.name) {
+      case 'd': {
+        const [target, keys, getter] = argNodes;
+        if (target == null || keys == null) { argNodes.forEach((a) => a !== null && escapeNode(a)); return true; }
+        const define = (key, getterNode) => { const holds = node(); store(target, key, holds); callbackOf(getterNode, [], holds); };
+        if (args[1].isObjectExpression()) {
+          // The getters' keys are the exports' keys: one key site each, on both objects.
+          for (const st of sites) if (st.literal === args[1].node) edge(target, st.recv);
+          for (const p of args[1].get('properties')) {
+            const key = p.isObjectProperty() || p.isObjectMethod() ? keyOf(p.node.key, p.node.computed) : null;
+            if (key === null) { escapeNode(target); continue; }
+            const g = node(); load(keys, key, g); define(key, g);
+          }
+        } else if (args[1].isStringLiteral() && getter != null) {
+          site(args[1].node.value, target, args[1].node, { write: true });
+          define(args[1].node.value, getter);
+        } else argNodes.forEach((a) => a !== null && escapeNode(a));
+        return true;
+      }
+      case 'r': return true;
+      case 'o': testsKey(args[1], argNodes[0]); return true;
+      case 'n': {
+        // A getter for the module (or its `default`), itself carrying the runtime's key `a`.
+        const g = alloc('function', path.node, { builtin: 'interop', fn: null, paramNodes: [], thisNode: node(), retNode: node(), argumentsNode: node() });
+        g.dynamic = true;
+        if (argNodes[0] != null) { edge(argNodes[0], g.retNode); load(argNodes[0], 'default', g.retNode); }
+        add(field(g, 'a'), g);
+        add(out, g);
+        return true;
+      }
+      case 'nmd': case 'hmd': if (argNodes[0] != null) edge(argNodes[0], out); return true;
+      case 't': {
+        const id = moduleIdOf(args[0]);
+        const m = id !== null ? webpack.modules.get(id) : null;
+        if (m) escapeNode(m.mNode); else if (id === null) registryEscapes = true;
+        add(out, TOP);
+        return true;
+      }
+      default:
+        argNodes.forEach((a) => a !== null && escapeNode(a));
+        add(out, TOP);
+        return true;
+    }
+  }
+
   // ---- statements ----------------------------------------------------------------------------------
   const exported = [];
-  let programPath = null;
   // Module factories of webpack/browserify-style bundles: a map (object with numeric or path keys,
   // or an array passed to the bundle's bootstrap) of at least three functions of at most three
   // parameters.
   const isFactory = (p) => (p.isFunctionExpression() || p.isArrowFunctionExpression()) && p.node.params.length <= 3;
   const factories = [];
   traverse(ast, {
+    Program(path) { programPath = path; },
     ObjectExpression(path) {
       const props = path.get('properties');
       if (props.length < 3) return;
@@ -990,7 +1277,9 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
       if (fns.length >= 3 && fns.every(isFactory)) factories.push(...fns);
     },
   });
+  if (webpack) linkWebpackModules();
   for (const fp of factories) {
+    if (webpack?.factoryNodes.has(fp.node)) continue;
     const f = functionOf(fp);
     f.moduleFactory = true;
     declareParams(fp);
@@ -1000,7 +1289,6 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   }
 
   traverse(ast, {
-    Program(path) { programPath = path; },
     'FunctionDeclaration'(path) {
       const f = functionOf(path);
       declareParams(path);
@@ -1032,8 +1320,8 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
         if (m.node.computed && key === null) ev(m.get('key'));
         const holder = m.node.static ? (() => { const n = node(); add(n, c); return n; })() : proto;
         if (key !== null && !t.isPrivateName(m.node.key)) {
-          sites.push({ key, recv: m.node.static ? holder : c.instancesNode, write: true });
-          if (!m.node.static) sites.push({ key, recv: proto, write: true });
+          site(key, m.node.static ? holder : c.instancesNode, m.node.key, { write: true });
+          if (!m.node.static) site(key, proto, m.node.key, { write: true });
         }
         if (m.isClassMethod() || m.isClassPrivateMethod()) {
           if (m.node.kind === 'constructor') { declareParams(m); continue; }
@@ -1097,7 +1385,19 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
     ImportDeclaration(path) {
       for (const s of path.get('specifiers')) { const b = path.scope.getBinding(s.node.local.name); if (b) add(varNode(b), TOP); }
     },
-    WithStatement() { hazard = 'with'; },
+    // `with (o)`: a name inside the body may be a key of `o` instead of the binding it names, so
+    // `o` and every binding the body names from outside are the outside's.
+    WithStatement(path) {
+      escapeNode(ev(path.get('object')));
+      const body = path.get('body');
+      body.traverse({
+        Identifier(p) {
+          if (!p.isReferencedIdentifier() && !p.parentPath.isAssignmentExpression({ left: p.node }) && !p.parentPath.isUpdateExpression()) return;
+          const b = bindingOf(p, p.node.name);
+          if (b && !(b.scope.path === body || b.scope.path.isDescendant(body))) { escapeNode(varNode(b)); add(varNode(b), TOP); }
+        },
+      });
+    },
     ExpressionStatement(path) { ev(path.get('expression')); },
     'IfStatement|WhileStatement|DoWhileStatement|SwitchStatement'(path) { ev(path.get(path.isSwitchStatement() ? 'discriminant' : 'test')); },
     SwitchCase(path) { if (path.node.test) ev(path.get('test')); },
@@ -1113,8 +1413,11 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   // Bindings never assigned in a way the analysis saw (e.g. `var x;` then `x = ...` handled by
   // assign) are fine; hoisted function declarations were added above.
   for (const n of exported) escapeNode(n);
-  if (reachesGlobals && programPath && ast.program?.sourceType !== 'module') {
-    for (const b of Object.values(programPath.scope.bindings)) escapeNode(varNode(b));
+  if (webpack) for (const m of webpack.modules.values()) if (webpack.chunked || registryEscapes || !m.required) escapeNode(m.mNode);
+  if (programPath && isScript && (reachesGlobals || globalNamesReached.size)) {
+    for (const [name, b] of Object.entries(programPath.scope.bindings)) {
+      if (reachesGlobals || globalNamesReached.has(name)) { escapeNode(varNode(b)); add(varNode(b), TOP); }
+    }
   }
   // Program-level `this` and CommonJS `module`/`exports` are external by construction (globals).
   run();
@@ -1144,38 +1447,108 @@ export function analyzeValueFlow(ast, { budget = 30_000_000 } = {}) {
   for (const r of reflected) for (const v of pts[r]) enumerate(v);
 
   // ---- queries ----------------------------------------------------------------------------------
-  const keyVerdicts = () => {
-    const out = new Map(); // key -> reason it is pinned, or null when renamable so far
-    for (const s of sites) {
-      if (out.get(s.key)) continue;
-      let reason = null;
-      if (hazard) reason = hazard === 'analysis_budget' ? hazard : `dynamic_code_${hazard}`;
-      else if (pinned.has(s.key)) reason = pinned.get(s.key);
-      else {
-        for (const v of pts[s.recv]) {
-          if (v === TOP) { reason = 'external_object'; break; }
-          if (typeof v !== 'object') continue;
-          if (v.escaped) { reason = 'object_escapes'; break; }
-          if (v.dynamic) { reason = 'keys_enumerated'; break; }
-        }
-      }
-      out.set(s.key, reason);
+  const functionsAt = (n) => [...pts[n]].filter((v) => typeof v === 'object' && v !== TOP && (v.fn || v.cls));
+  // An escaped object flows as TOP, so a function read back out of one arrives as TOP: where a
+  // `.name` read sees TOP, every escaped function that sat in a field may be it. (Widened values
+  // all arrive as TOP.) Source text is followed only through the flow: a function the outside
+  // hands back is assumed not to be converted to text here.
+  const observed = (reads, topRule) => {
+    const out = new Set(reads.flatMap(functionsAt).map((a) => a.node));
+    if ((topRule || widened) && reads.some((n) => pts[n].has(TOP))) {
+      for (const a of allocs) if ((a.fn || a.cls) && a.escaped && (a.inField || widened) && a.node) out.add(a.node);
     }
     return out;
   };
-  const functionsAt = (n) => [...pts[n]].filter((v) => typeof v === 'object' && v !== TOP && (v.fn || v.cls));
-  // An escaped object flows as TOP, so a function read back out of one arrives as TOP: where a
-  // name read or stringification sees TOP, every escaped function that sat in a field may be it.
-  const observed = (reads) => {
-    const out = new Set(reads.flatMap(functionsAt).map((a) => a.node));
-    if (reads.some((n) => pts[n].has(TOP))) for (const a of allocs) if ((a.fn || a.cls) && a.escaped && a.inField) out.add(a.node);
+  const stringifiedNodes = () => observed([...stringified, functionToString.thisNode], false);
+  // The source ranges whose text is observed (stringified functions and classes).
+  const sourceRegions = () => [...stringifiedNodes()].filter((n) => n.start != null).map((n) => [n.start, n.end]).sort((a, b) => a[0] - b[0]);
+
+  const siteReason = (s) => {
+    if (s.pin) return s.pin;
+    for (const v of pts[s.recv]) {
+      if (v === TOP) return 'external_object';
+      if (typeof v !== 'object') continue;
+      if (v.native) return 'external_object';
+      if (v.escaped) return 'object_escapes';
+      if (v.dynamic) return 'keys_enumerated';
+    }
+    return null;
+  };
+  const globalReason = (key) => (hazard ? (hazard === 'analysis_budget' ? hazard : `dynamic_code_${hazard}`) : pinned.get(key) || null);
+  /**
+   * Key families: the sites of one key that may touch the same objects (sharing an allocation,
+   * through prototypes or copies). Each family can be renamed on its own. A family is pinned when
+   * any of its sites may see an object from outside, an escaped or enumerated object, or cannot
+   * be edited, or when its text lies in source that is observed.
+   * Returns `[{key, reason, sites: [{start, end, quoted, shorthand}]}]`, and `unattached`: sites
+   * that see no object at all (left as they are).
+   */
+  const keyFamilies = () => {
+    const regions = sourceRegions();
+    const inRegion = (pos) => regions.some(([a, b]) => pos >= a && pos < b);
+    // Objects a key may live on together: an object, its prototypes and the objects it was copied
+    // from or to (one component, over all keys).
+    const up = new Int32Array(allocs.length).map((_, i) => i);
+    const root = (x) => { while (up[x] !== x) { up[x] = up[up[x]]; x = up[x]; } return x; };
+    const join = (a, b) => { const ra = root(a); const rb = root(b); if (ra !== rb) up[ra] = rb; };
+    for (const v of allocs) {
+      for (const y of v.copiedFrom) join(v.id, y.id);
+      if (v.protoNode !== null) for (const p of pts[v.protoNode]) if (typeof p === 'object' && p !== TOP) join(v.id, p.id);
+    }
+    // Sites of one key that may see an object of the same component are one family.
+    const parent = new Map();
+    const find = (x) => { while (parent.get(x) !== x) { const p = parent.get(parent.get(x)); parent.set(x, p); x = p; } return x; };
+    const union = (a, b) => { const ra = find(a); const rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+    const mk = (x) => { if (!parent.has(x)) parent.set(x, x); return x; };
+    const siteIds = [];
+    const unattached = [];
+    sites.forEach((s, i) => {
+      const id = mk(`s${i}`);
+      siteIds.push(id);
+      let any = false;
+      const roots = new Set();
+      for (const v of pts[s.recv]) {
+        if (typeof v !== 'object') continue;
+        any = true;
+        if (v === TOP) roots.add(-1); else roots.add(root(v.id));
+      }
+      for (const r of roots) union(id, mk(`${s.key}\u0000${r}`));
+      if (!any && !s.pin) unattached.push(i);
+    });
+    const families = new Map();
+    const unattachedSet = new Set(unattached);
+    sites.forEach((s, i) => {
+      if (unattachedSet.has(i)) return;
+      const root = find(siteIds[i]);
+      let f = families.get(root);
+      if (!f) families.set(root, (f = { key: s.key, reason: globalReason(s.key), sites: [], seen: new Set() }));
+      f.reason ||= siteReason(s);
+      if (!s.node) { f.reason ||= 'key_not_editable'; return; }
+      const start = t.isStringLiteral(s.node) ? s.node.start + 1 : s.node.start;
+      if (inRegion(start)) f.reason ||= 'source_text_observed';
+      if (f.seen.has(start)) return;
+      f.seen.add(start);
+      f.sites.push({ start, end: t.isStringLiteral(s.node) ? s.node.end - 1 : s.node.end, quoted: t.isStringLiteral(s.node), shorthand: Boolean(s.shorthand) });
+    });
+    const out = [...families.values()].map(({ seen, ...f }) => ({ ...f, sites: f.sites.sort((a, b) => a.start - b.start) }));
+    out.unattached = unattached.map((i) => sites[i]).filter((s) => s.node).map((s) => ({ key: s.key, start: t.isStringLiteral(s.node) ? s.node.start + 1 : s.node.start }));
+    return out;
+  };
+  // Per key: why it is pinned in at least one family, or null when every site of it may be renamed.
+  const keyVerdicts = () => {
+    const out = new Map();
+    for (const f of keyFamilies()) if (!out.get(f.key)) out.set(f.key, f.reason);
+    for (const s of sites) if (!out.has(s.key)) out.set(s.key, globalReason(s.key));
     return out;
   };
   return {
     hazard,
     keyVerdicts,
-    nameObservedFunctions: () => observed(nameReads),
-    stringifiedFunctions: () => observed(stringified),
-    stats: () => ({ nodes: nextNode, allocations: allocs.length, escaped: allocs.filter((a) => a.escaped).length, steps }),
+    keyFamilies,
+    sourceRegions,
+    nameObservedFunctions: () => new Set([...observed(nameReads, true), ...observed(nameReadsLocal, false)]),
+    stringifiedFunctions: stringifiedNodes,
+    stats: () => ({ nodes: nextNode, allocations: allocs.length, escaped: allocs.filter((a) => a.escaped).length, steps, widened, cappedNodes,
+      webpackModules: webpack ? webpack.modules.size : 0, webpackLinked: Boolean(webpack && !webpack.chunked && !registryEscapes) }),
   };
 }

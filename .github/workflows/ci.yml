@@ -66,7 +66,7 @@ jobs:
           for _ in $(seq 50); do curl -sf http://127.0.0.1:47823/v1/health >/dev/null && break; sleep 0.2; done
           mkdir -p ci-app && printf 'function a(b){return b+1}console.log(a(2));\n' > ci-app/app.js
           SOURCEMEDIC_URL=http://127.0.0.1:47823 node cli.js map ci-app -o ci-maps
-          node -e "const m=require('./ci-maps/app.js.map'); if (m.version!==3||!m.sourcesContent?.length) process.exit(1)"
+          node -e "const m=JSON.parse(require('fs').readFileSync('ci-maps/app.js.map','utf8')); if (m.version!==3||!m.sourcesContent?.length) process.exit(1)"
       - name: Smoke test the CLI against a mock-mode service
         run: |
           python service/serve.py --mock-mode --require-isolation --port 47822 &

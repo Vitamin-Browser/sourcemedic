@@ -17,7 +17,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, applyPropertyRenames, propertyNamesIn } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import remapping from '@jridgewell/remapping';
@@ -260,20 +260,21 @@ async function dispatch(method, params = {}) {
       const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
       const renamed = renameCheck.ok && rd.ok;
       const renames = renamed ? rv.applied : {};
-      // Property names: pooled across units, applied file-wide to the named verified file and
-      // checked there (owners, escapes, reflection, wire formats); the display file follows.
-      const namedVerified = renamed ? rv.code : verified.code;
+      // Property names: each proposal votes for the key families (sites that may touch the same
+      // objects, across modules) with a site in the unit that proposed it; families are renamed
+      // in the output file where the whole-file value flow keeps their objects inside the file,
+      // and the edit is checked to rename keys and nothing else.
       let displayCode = renamed ? rd.code : display.code;
       const bindingMap = renamed ? rd.map : (o) => o;
-      let props = { applied: {}, skipped: {} };
-      if ((params.property_renames || []).length) {
-        props = renameFileProperties(namedVerified, params.property_renames, { reserved: propertyNamesIn(displayCode) });
-      }
+      let props = { applied: {}, families: [], skipped: {} };
       let propertyMap = (o) => o;
-      if (Object.keys(props.applied).length) {
-        const pd = applyPropertyRenames(displayCode, props.applied);
-        displayCode = pd.code;
-        propertyMap = pd.map;
+      if ((params.property_renames || []).length) {
+        const anchored = params.property_renames.map((p) => {
+          const w = p?.unit ? display.where[p.unit] : null;
+          return w ? { ...p, start: bindingMap(w.start), end: bindingMap(w.end) } : p;
+        });
+        props = renameFileProperties(displayCode, anchored);
+        if (props.families.length) { displayCode = props.code; propertyMap = props.map; }
       }
       const at = (o) => propertyMap(bindingMap(o));
       const pretty = (code) => {
@@ -289,6 +290,7 @@ async function dispatch(method, params = {}) {
         renames_skipped: rv.skipped || {},
         locals_moved: rv.locals_moved || 0,
         properties_renamed: props.applied,
+        property_families_renamed: props.families.length,
         properties_skipped: props.skipped,
         rename_check: renameCheck.ok ? 'passed' : `failed: ${renameCheck.error}`,
       };

@@ -2,6 +2,7 @@ import traverseMod from '@babel/traverse';
 import * as t from '@babel/types';
 const traverse = traverseMod.default || traverseMod;
 import { analyzeValueFlow } from './value_flow.mjs';
+import { possibleTexts, possibleArgumentTexts, compiledReach, GLOBAL_OBJECT_NAMES } from './compiled_code.mjs';
 
 const memo = new WeakMap();
 
@@ -19,19 +20,15 @@ function computeProtectedBindings(ast) {
   let constructorNameReflection = false;
   const observedNames = new Set();
   let sourceReflection = false;
+  const isScript = ast.program?.sourceType !== 'module';
+  let programScope = null;
   const compiledSees = new Set(); // bindings code compiled from strings can name
-  const globalCode = [];          // texts compiled in the global scope (null: unknown text)
-  const isCallableBinding = (binding, seen = new Set()) => {
-    if (!binding || seen.has(binding)) return false;
-    if (inferredNameBindings.has(binding)) return true;
-    seen.add(binding);
-    const node = binding.path.node;
-    if (t.isFunction(node) || t.isClass(node)) return true;
-    if (!t.isVariableDeclarator(node)) return false;
-    if (t.isFunction(node.init) || t.isClass(node.init)) return true;
-    return t.isIdentifier(node.init) && isCallableBinding(binding.path.scope.getBinding(node.init.name), seen);
-  };
+  const compiledNames = new Set(); // names code compiled from strings uses (no binding may take one)
+  // Top-level names of a script reached by global code or through the global object (null: all).
+  let globalNames = new Set();
+  const reachGlobals = (names) => { if (!names) globalNames = null; else if (globalNames) for (const n of names) globalNames.add(n); };
   traverse(ast, {
+    Program(p) { programScope = p.scope; },
     enter(p) {
       if (p.scope && !seenScopes.has(p.scope)) {
         seenScopes.add(p.scope);
@@ -47,8 +44,6 @@ function computeProtectedBindings(ast) {
       }
       if (t.isMemberExpression(p.node) || t.isOptionalMemberExpression(p.node)) {
         const prop = p.node.computed ? p.node.property.value : p.node.property.name;
-        // `globalThis.eval`, `window.Function`: global code (an indirect eval sees only globals).
-        if ((prop === 'eval' || prop === 'Function') && t.isIdentifier(p.node.object) && !p.scope.getBinding(p.node.object.name)) globalCode.push(null);
         // A function's name is observed when `.name` is read on that function (or an alias), on a
         // function or class expression, or through `.constructor`/`new.target`. Reads on values of
         // unknown type are treated as data (assumption: names are not observed through them).
@@ -62,39 +57,43 @@ function computeProtectedBindings(ast) {
             nameReflection = constructorNameReflection = true;
           }
         }
-        if (prop === 'toString') {
-          const object = p.node.object;
-          if ((t.isIdentifier(object) && isCallableBinding(p.scope.getBinding(object.name)))
-              || t.isFunction(object) || t.isClass(object)
-              || ((t.isMemberExpression(object) || t.isOptionalMemberExpression(object))
-                && ((!object.computed && object.property.name === 'constructor')
-                  || (!object.computed && object.property.name === 'prototype' && t.isIdentifier(object.object, { name: 'Function' }))))) sourceReflection = true;
+        // `window.x`, `this.x` at the top of a script: the top-level binding `x`.
+        const object = p.get('object');
+        if (isScript && ((object.isIdentifier() && GLOBAL_OBJECT_NAMES.has(object.node.name) && !p.scope.getBinding(object.node.name))
+            || (object.isThisExpression() && !p.findParent((q) => (q.isFunction() && !q.isArrowFunctionExpression()) || q.isClass())))) {
+          reachGlobals(p.node.computed ? possibleTexts(p.get('property')) : t.isIdentifier(p.node.property) ? [p.node.property.name] : null);
         }
-        if (p.node.computed && !t.isStringLiteral(p.node.property) && !t.isNumericLiteral(p.node.property)
-            && t.isIdentifier(p.node.object)) {
-          const target = p.scope.getBinding(p.node.object.name);
-          if (isCallableBinding(target)) sourceReflection = true;
+        // `globalThis.eval(code)`, `window.Function(...)`: global code; read as a value, unknown code.
+        if ((prop === 'eval' || prop === 'Function') && t.isIdentifier(p.node.object) && !p.scope.getBinding(p.node.object.name)) {
+          const called = (p.parentPath.isCallExpression() || p.parentPath.isNewExpression()) && p.parent.callee === p.node;
+          reachGlobals(called ? compiledText(p.parentPath, prop === 'eval' ? 'script' : 'function', compiledNames).globalReach : null);
         }
       }
-      // Code compiled by `Function` (or an indirect `eval`) runs in the global scope: it observes no
-      // source text and sees only the file's top-level bindings (globals of a script). A direct
-      // `eval` sees every binding visible where it is called.
+      // Code compiled by `Function` (or an indirect `eval`) runs in the global scope: it sees only the
+      // file's top-level bindings (globals of a script), and of them only the names its text uses. A
+      // direct `eval` runs in its caller's scope and reaches the bindings its text names there
+      // (every visible one when the text is unknown). See compiled_code.mjs.
       if (t.isIdentifier(p.node) && (p.node.name === 'Function' || p.node.name === 'eval') && t.isReferenced(p.node, p.parent)
           && !p.scope.getBinding(p.node.name)) {
         const called = (p.parentPath.isCallExpression() || p.parentPath.isNewExpression()) && p.parent.callee === p.node;
         const harmless = (p.parentPath.isMemberExpression({ object: p.node }) && !p.parent.computed && p.parent.property.name === 'prototype')
           || p.parentPath.isBinaryExpression({ operator: 'instanceof', right: p.node }) || p.parentPath.isUnaryExpression({ operator: 'typeof' });
         if (called && p.node.name === 'eval' && t.isCallExpression(p.parent)) {
-          for (let scope = p.scope; scope; scope = scope.parent) for (const b of Object.values(scope.bindings)) compiledSees.add(b);
-        } else if (!harmless) {
-          const args = called ? p.parent.arguments : null;
-          const literal = args && args.length && args.every((a) => t.isStringLiteral(a) || (t.isTemplateLiteral(a) && !a.expressions.length));
-          const text = literal ? args.map((a) => (t.isStringLiteral(a) ? a.value : a.quasis[0].value.cooked)).join(' ') : null;
-          globalCode.push(text);
-        }
+          const reach = compiledText(p.parentPath, 'eval', compiledNames).reach;
+          for (let scope = p.scope; scope; scope = scope.parent) {
+            for (const [name, b] of Object.entries(scope.bindings)) if (!reach.names || reach.names.has(name)) compiledSees.add(b);
+          }
+          if (!reach.globalNames) reachGlobals(null); else reachGlobals(reach.globalNames);
+        } else if (called) {
+          reachGlobals(compiledText(p.parentPath, 'function', compiledNames).globalReach);
+        } else if (!harmless) reachGlobals(null);
       }
     },
   });
+  // A script's top-level bindings named by global code or through the global object.
+  if (isScript && programScope && (globalNames === null || globalNames.size)) {
+    for (const [name, b] of Object.entries(programScope.bindings)) if (globalNames === null || globalNames.has(name)) compiledSees.add(b);
+  }
   const callable = (binding) => t.isFunction(binding.path.node) || t.isClass(binding.path.node)
     || (t.isVariableDeclarator(binding.path.node)
       && (t.isFunction(binding.path.node.init) || t.isClass(binding.path.node.init)));
@@ -102,9 +101,19 @@ function computeProtectedBindings(ast) {
     && b.path.scope.getBinding(b.path.node.init.name) === binding);
   // Which functions reach a `.name` read or a stringification, over the whole file.
   const flow = analyzeValueFlow(ast);
-  const observedNodes = new Set([...flow.nameObservedFunctions(), ...flow.stringifiedFunctions()]);
-  // An analysis cut short by its budget saw only part of the flow: any name may be observed.
+  const observedNodes = new Set(flow.nameObservedFunctions());
+  // An analysis that did not finish saw only part of the flow: any name or text may be observed.
   if (flow.hazard === 'analysis_budget') sourceReflection = true;
+  // Source text that is observed: every binding declared or named inside it keeps its name.
+  const regions = flow.sourceRegions();
+  const sourceObserved = new Set();
+  if (regions.length) {
+    const inRegion = (pos) => pos != null && regions.some(([a, b]) => pos >= a && pos < b);
+    for (const b of bindings) {
+      if (inRegion(b.identifier.start) || b.referencePaths.some((r) => inRegion(r.node.start))
+          || b.constantViolations.some((v) => inRegion(v.node.start))) sourceObserved.add(b);
+    }
+  }
   if (observedNodes.size) {
     // The binding that names each observed function or class (its declaration, or the variable,
     // parameter default or assignment an anonymous one takes its name from).
@@ -137,14 +146,27 @@ function computeProtectedBindings(ast) {
   }
   const nameObserved = (binding) => observedNames.has(binding)
     || (constructorNameReflection && (callable(binding) || inferredNameBindings.has(binding)));
-  if (globalCode.length && ast.program?.sourceType !== 'module') {
-    const words = globalCode.includes(null) ? null : new Set(globalCode.flatMap((text) => text.match(/[A-Za-z_$][\w$]*/g) || []));
-    for (const b of bindings) if (b.scope.path.isProgram() && (!words || words.has(b.identifier.name))) compiledSees.add(b);
-  }
-  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || nameObserved(binding) || compiledSees.has(binding)));
-  protectedBindings.sourceSensitive = sourceReflection;
+  const protectedBindings = new Set([...bindings].filter((binding) => sourceReflection || nameObserved(binding)
+    || compiledSees.has(binding) || sourceObserved.has(binding)));
+  // `sourceRegions`: the ranges whose text must stay as it is; `sourceSensitive`: there are some
+  // (or, when the analysis did not finish, the whole file is).
+  protectedBindings.sourceRegions = sourceReflection ? [[0, Infinity]] : regions;
+  protectedBindings.sourceSensitive = sourceReflection || regions.length > 0;
+  protectedBindings.sourceObserved = sourceObserved;
+  protectedBindings.compiledNames = compiledNames;
   protectedBindings.nameSensitive = nameReflection;
   return protectedBindings;
+}
+
+// The reach of the code a `Function`/`eval` call compiles: for a direct eval, `reach`; for global
+// code, `globalReach` (the top-level names it may use, or null).
+function compiledText(callPath, kind, names) {
+  const args = callPath.get('arguments');
+  const variants = kind === 'function' ? possibleArgumentTexts(args) : (() => { const x = args[0] ? possibleTexts(args[0]) : ['']; return x && x.map((s) => [s]); })();
+  const reach = compiledReach(variants, kind);
+  for (const n of [...(reach.names || []), ...(reach.globalNames || [])]) names.add(n);
+  const globalReach = reach.names && reach.globalNames ? [...reach.names, ...reach.globalNames] : null;
+  return { reach, globalReach };
 }
 
 /** Reflective keys and unresolved object access have no closed receiver proof. */

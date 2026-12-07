@@ -24,8 +24,13 @@ assert.equal(checkJsFormalEquivalence('function a(){};console.log(a.name)', 'fun
 const dynamic = 'function a(b){this.h=b;}a.prototype.c=function(){var k="h";return this[k];};console.log(new a(3).c());';
 assert.equal(checkJsFormalEquivalence(dynamic, dynamic.replace('this.h=b', 'this.value=b'), { propRenames: { h: 'value' } }).formally_equivalent, false);
 const reflectiveSource = 'function a( b ){return b+1}console.log(a.toString())';
-assert.equal(normalizeJs(reflectiveSource).code, reflectiveSource);
+// The stringified function keeps its exact text; the code around it is still normalized.
+assert.equal(normalizeJs(reflectiveSource).code, 'function a( b ){return b+1}\nconsole.log(a.toString());');
+assert.equal(normalizeJs('var z=1e3;' + reflectiveSource).code, 'var z = 1000;\nfunction a( b ){return b+1}\nconsole.log(a.toString());');
 assert.equal(checkJsFormalEquivalence(reflectiveSource, reflectiveSource.replace(' b ', 'b')).formally_equivalent, false);
+// Only the observed text is held: renaming inside another function is still allowed.
+const oneObserved = 'function a( b ){return b+1}function c(d){return d}console.log(a.toString(), c(2))';
+assert.equal(checkJsFormalEquivalence(oneObserved, oneObserved.replace('(d){return d}', '(value){return value}')).formally_equivalent, true);
 console.log('PASS reflection and unresolved dynamic property guards');
 
 assert.equal(checkRuntimeParity('console.log(1)', 'console.log(1)').identical, true);

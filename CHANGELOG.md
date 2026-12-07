@@ -27,10 +27,20 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   checked as a whole. Shorthand properties and exports keep their external
   names; names a program can observe (`.name`, function source) are found by
   whole-file value flow and kept.
-- Minified property keys are restored file-wide where a whole-file value-flow
-  analysis shows that every object carrying the key stays inside the file.
-  Bundles are analyzed module by module (each factory is an entry point), and
-  the analysis is bounded by a work budget, past which nothing is renamed.
+- Minified property keys are restored family by family: the sites of a key
+  that may touch the same objects are renamed together where a whole-file
+  value-flow analysis shows those objects stay inside the file, whatever other
+  objects with the key do. Webpack 4 and 5 modules are linked (`require(id)` is
+  that module's exports), so a name given where an export is imported renames
+  it where it is defined. Keys tested as strings (`'h' in o`) are edited with
+  their family. The analysis widens instead of giving up: past 96 values a
+  point's values escape, past its work budget the whole analysis does.
+- Code compiled from strings is traced (literals, constants, single-caller
+  parameters, concatenation, templates, `join`) and parsed: a direct `eval`,
+  `Function` or a string timer protects only the bindings its text can name.
+  Source text read with `toString` protects the stringified functions, not
+  the file, and normalization prints them exactly as shipped. Top-level
+  bindings read off the global object in a classic script are protected.
 - `prior: {code, source_map}`: a previous build and its map. Units the new build
   did not change reuse their previous recovery once it verifies again, keeping
   names stable across deploys and skipping the model. `sourcemedic map --prior

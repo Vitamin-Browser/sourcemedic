@@ -108,5 +108,23 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.deepEqual(renameFileProperties('var r={h:2};console.log(r);', wanted).applied, { h: 'height' });
   assert.equal(renameFileProperties('var r={h:2};for (var k in r) send(k);', wanted).skipped.h, 'keys_enumerated');
   assert.equal(renameFileProperties('function f(e){return e.x+e.y}window.onclick=f;', [{ from: 'x', to: 'left' }]).skipped.x, 'external_object');
-  console.log('PASS property keys are restored where objects stay inside the file');
+  // Families: objects that stay inside are renamed even when other objects with the key leave;
+  // a proposal names the families with a site in its unit, so one key may take several names.
+  assert.equal(renameFileProperties('var r={a:1};console.log(r.a);send({a:2});', [{ from: 'a', to: 'alpha' }]).code,
+    'var r={alpha:1};console.log(r.alpha);send({a:2});');
+  const two = 'var r={a:1};console.log(r.a);var s={a:2};console.log(s.a);';
+  assert.equal(renameFileProperties(two, [{ from: 'a', to: 'alpha', start: 0, end: 29 }, { from: 'a', to: 'beta', start: 29, end: two.length }]).code,
+    'var r={alpha:1};console.log(r.alpha);var s={beta:2};console.log(s.beta);');
+  // A key tested as a string is edited with it.
+  assert.equal(renameFileProperties('var o={h:1};console.log("h" in o, o.hasOwnProperty("h"), o.h)', wanted).code,
+    'var o={height:1};console.log("height" in o, o.hasOwnProperty("height"), o.height)');
+  // Across webpack modules: named where it is imported, renamed where it is exported too.
+  const bundle = '(()=>{var e={1:(e,t,n)=>{n.d(t,{A:()=>r});var r=function(x){return x.q}},2:(e,t,n)=>{var o=n(1);console.log((0,o.A)({q:1}))}},t={};function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);n(2)})();';
+  const importer = bundle.indexOf('2:(e,t,n)');
+  const linked = renameFileProperties(bundle, [{ from: 'A', to: 'getQuery', start: importer, end: importer + 60 }, { from: 'q', to: 'query', start: importer, end: importer + 60 }]);
+  assert.deepEqual(linked.applied, { A: 'getQuery', q: 'query' });
+  assert.ok(linked.code.includes('n.d(t,{getQuery:()=>r});var r=function(x){return x.query}') && linked.code.includes('(0,o.getQuery)({query:1})'));
+  const wp4 = '!function(e){var t={};function n(r){if(t[r])return t[r].exports;var o=t[r]={i:r,l:!1,exports:{}};return e[r].call(o.exports,o,o.exports,n),o.l=!0,o.exports}n.m=e,n.c=t,n.d=function(e,t,r){n.o(e,t)||Object.defineProperty(e,t,{enumerable:!0,get:r})},n.o=function(e,t){return Object.prototype.hasOwnProperty.call(e,t)},n(n.s=1)}([function(e,t,n){"use strict";n.d(t,"a",function(){return r});var r={z:1}},function(e,t,n){var o=n(0);console.log(o.a.z)}]);';
+  assert.ok(renameFileProperties(wp4, [{ from: 'a', to: 'config' }, { from: 'z', to: 'zoom' }]).code.includes('n.d(t,"config",function(){return r});var r={zoom:1}},function(e,t,n){var o=n(0);console.log(o.config.zoom)}'));
+  console.log('PASS property keys are restored where objects stay inside the file, family by family and across modules');
 }

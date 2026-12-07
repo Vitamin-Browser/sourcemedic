@@ -53,23 +53,39 @@ properties and exports keep their external names (`{a}` becomes `{a: total}`,
 name is moved aside, and collisions get a suffix. The renamed file is then
 checked against the original as a whole (`verification.rename_check`).
 
-Some bindings are never renamed because their names are observable:
+Some bindings are never renamed because their names or text are observable:
 
-- names of functions or classes that reach a `.name` read or are turned into
-  text (`String(f)`, `f + ''`, template literals, `.toString()`), found by
-  following values through the whole file (below);
-- anything visible where a direct `eval` runs, anything in a `with` scope,
-  `arguments` aliasing, and in a classic script the top-level bindings when
-  code is compiled from strings in the global scope (`Function`, an indirect
-  `eval`).
+- names of functions or classes that reach a `.name` read (also `f[k]` where `k`
+  may be `"name"`), found by following values through the whole file (below);
+- everything written inside a function or class whose source text is read
+  (`String(f)`, `f + ''`, template literals, `f.toString()`,
+  `Function.prototype.toString.call(f)` or an alias of it), and every binding
+  that text names. Only the functions that reach a stringification through the
+  flow count; the rest of the file is renamed and normalized as usual, and the
+  observed text is printed exactly as shipped. A value from outside that is
+  converted to text is assumed not to be one of the file's own functions
+  returning from the outside;
+- for code compiled from strings, the bindings it can name. Its text is traced:
+  string literals, constant variables, the arguments of functions only ever
+  called directly, concatenation, templates, conditionals and `[...].join()`
+  (`service/src/compiled_code.mjs`). Each possible text is parsed as the engine
+  would compile it. A direct `eval` reaches the bindings its text uses or declares
+  (`var`, functions) where it runs, plus `this` and `arguments` when it uses
+  them. `Function`, an indirect `eval` and string timers run global code: in a
+  classic script they reach the top-level bindings their text names, or the
+  ones it reads off the global object. When a text cannot be traced, everything
+  visible where it runs counts. No binding is renamed to a name compiled code uses;
+- in a classic script, top-level `var` and function bindings read as properties
+  of the global object (`window.x`, `self[k]`, `this.x` at the top level);
+- anything in a `with` body, and `arguments` aliasing.
 
 ## Property keys
 
 Minifiers that mangle property keys (`o.h` for `o.height`) leave names a model
 can restore. A unit's rewrite may rename such keys; the assessment reverts
 them, proves the rest of the rewrite, and turns the key renames into file-wide
-proposals. A key is renamed only where every object that carries it stays
-inside the file. That is decided by a whole-file value-flow analysis
+proposals. A key's sites are renamed only where every object they may touch
+stays inside the file. That is decided by a whole-file value-flow analysis
 (`service/src/value_flow.mjs`): a field-sensitive points-to analysis over the
 file's objects, functions, classes, instances and prototypes, with `this`,
 prototype chains, getters, spread, destructuring, iteration and the callbacks
@@ -78,25 +94,46 @@ of common built-ins, bound functions, setters, `Object.defineProperty` and
 when it reaches an unknown call (including a known method name such as `get`
 called on an external object), a global, an export, a thrown value, an external
 object, a setter or a function the outside can call; a copy (`{...o}`,
-`Object.assign`) escaping or being enumerated takes its sources along. Each
-module factory of a bundle (webpack, browserify) is an entry point: its
-`module`, `exports` and `require` come from outside, so keys are followed within
-a module and pinned where they cross modules. A key stays as shipped when any
-object carrying it escapes (`JSON.stringify(o)` and `fetch(url, o)` are calls to
-the outside, a JSX prop object belongs to the framework), when the object's keys
-are enumerated (`for...in`, `Object.keys`, a computed `in` or `hasOwnProperty`,
-also through its prototypes), when the key is written as a string the edit
-cannot reach (`'h' in o`, a template key), or when the file uses a direct
-`eval` or `with`. Code compiled from strings in the global scope (`Function`,
-an indirect `eval`, a string timer) sees only what it is handed and the
-globals, so in a classic script the top-level bindings escape and any key its
-text names stays; locals are unaffected. Logging (`console.*`) is not an escape: a
-renamed key only changes what a log line shows. The analysis has a work budget
-(about a minute on a large bundle); past it no key or observed name is trusted
-(`analysis_budget`). Readable keys are never renamed,
-and a new key name must not already be in use. The checker then confirms the
-edit renamed keys and nothing else. `stats.properties_renamed` and `properties_skipped` (by
-reason) report the outcome.
+`Object.assign`) escaping or being enumerated takes its sources along. A webpack
+bundle's modules are linked (webpack 4 and 5): each module has its own `module`
+and `exports` objects, `require(<id>)` is that module's exports, and the
+runtime's `require.d` getters define them, so keys are followed across modules.
+A module's exports escape when something the analysis cannot follow may require
+it: a module that no `require` with a literal id names, any other use of
+`require` or its module map and cache, or a bundle that loads other chunks
+(their modules may require any module of this one). Other bundle formats
+(browserify) keep each module factory as an entry point whose `module`,
+`exports` and `require` come from outside.
+
+Keys are decided family by family. A key family is the set of sites of one key
+that may touch the same objects (one object, its prototypes, subclasses, and the
+objects it was copied from or to). A family stays as shipped when any of its
+objects escapes (`JSON.stringify(o)` and `fetch(url, o)` are calls to the
+outside, a JSX prop object belongs to the framework), when its keys are
+enumerated (`for...in`, `Object.keys`, a computed `in` or `hasOwnProperty`, also
+through prototypes and copies), when one of its sites cannot be edited (a
+template key) or when a site lies in source text that is read. Keys tested as
+strings on known objects (`'h' in o`, `o.hasOwnProperty('h')`,
+`Object.defineProperty(o, 'h', ...)`, webpack 4's `require.d(exports, 'h',
+...)`) are sites like any other and are edited with the family. Other families
+of the same key are unaffected, so one escaping object no longer pins a key
+across the file. A rename proposal votes for the families with a site in the
+unit that made it, so a name given to an import (`r.A(...)`) renames the export
+where it is defined, and the same minified key on unrelated objects may get
+different names. Code compiled from strings reaches only what its traced text
+names (above). Logging (`console.*`) is not an escape: a renamed key only
+changes what a log line shows.
+
+The analysis is bounded without giving up. A point that comes to hold more than
+96 values (typically a helper every class or object passes through) is widened
+on its own: what it holds escapes, and from then on it holds only external
+values. Past a work budget of 40 million steps the whole analysis widens the
+same way, so the rest of the propagation is bounded by the size of the graph.
+Widening only pins more keys; it never trusts less. A 1.5 MB webpack bundle
+takes about 15 seconds. Readable keys are never renamed, and a new key name must
+not already be in use. The checker then confirms the edit renamed exactly the
+family sites and nothing else. `stats.properties_renamed` and
+`properties_skipped` (by reason) report the outcome.
 
 ## A previous build
 

@@ -622,7 +622,7 @@ export function applyScopedRenames(code, proposals = []) {
   const observed = protectedRenameBindings(ast);
   const fresh = (base) => {
     let i = 2;
-    while (everyName.has(`${base}${i}`) || RESERVED.has(`${base}${i}`)) i++;
+    while (everyName.has(`${base}${i}`) || RESERVED.has(`${base}${i}`) || observed.compiledNames?.has(`${base}${i}`)) i++;
     everyName.add(`${base}${i}`);
     return `${base}${i}`;
   };
@@ -663,7 +663,8 @@ export function applyScopedRenames(code, proposals = []) {
   };
   const leaving = new Set(pools.keys());
   const taken = (b, name) => {
-    if (free.has(name) || RESERVED.has(name)) return true;
+    // A name code compiled from strings uses would resolve to the renamed binding.
+    if (free.has(name) || RESERVED.has(name) || observed.compiledNames?.has(name)) return true;
     const own = namesIn(b.scope).get(name);
     if (own && own !== b && !leaving.has(own)) return true;
     // Anything of that name visible from here (outer bindings, globals) that is not itself moving.
@@ -833,40 +834,6 @@ function propertySites(ast) {
   return { sites, jsxAttributes, otherStrings, names: new Set(sites.map((s) => s.name)) };
 }
 
-/** Property and string names used in `code` (to keep a rename from colliding with them). */
-export function propertyNamesIn(code) {
-  const ast = parse(code);
-  if (!ast) return new Set();
-  const info = propertySites(ast);
-  return new Set([...info.names, ...info.otherStrings, ...info.jsxAttributes]);
-}
-
-/** Rename property keys file-wide by text edits. `renames`: `{from: to}`. */
-export function applyPropertyRenames(code, renames = {}) {
-  const ast = parse(code);
-  if (!ast) return { ok: false, error: 'unparseable', code, map: (o) => o };
-  const edits = [];
-  for (const s of propertySites(ast).sites) {
-    const to = Object.hasOwn(renames, s.name) ? renames[s.name] : undefined;
-    if (!to || to === s.name) continue;
-    // `{h}` keeps its binding: `{height: h}`; `{h = 1}` -> `{height: h = 1}`.
-    edits.push({ start: s.start, end: s.end, text: s.shorthand ? `${to}: ${s.name}` : to });
-  }
-  edits.sort((a, b) => a.start - b.start);
-  let out = '';
-  let at = 0;
-  const shifts = [];
-  for (const e of edits) {
-    if (e.start < at) continue;
-    out += code.slice(at, e.start) + e.text;
-    shifts.push([e.end, e.text.length - (e.end - e.start)]);
-    at = e.end;
-  }
-  out += code.slice(at);
-  const map = (offset) => { let d = 0; for (const [end, x] of shifts) { if (end > offset) break; d += x; } return offset + d; };
-  return { ok: true, code: out, map, sites: edits.length };
-}
-
 /**
  * The property names a rewrite gives the unit's keys, by token alignment: `{h: 'height'}` where
  * a clear majority of the aligned sites agree, the original name looks minified, and the new
@@ -913,59 +880,118 @@ function propertyPairs(origCode, candCode) {
   return { pairs, code: out + candCode.slice(at) };
 }
 
+/** Apply text edits `[{start, end, text}]` to `code`; returns the code and an offset map. */
+function applyEdits(code, edits) {
+  edits = [...edits].sort((a, b) => a.start - b.start);
+  let out = '';
+  let at = 0;
+  const shifts = [];
+  for (const e of edits) {
+    if (e.start < at) continue;
+    out += code.slice(at, e.start) + e.text;
+    shifts.push([e.end, e.text.length - (e.end - e.start)]);
+    at = e.end;
+  }
+  out += code.slice(at);
+  const map = (offset) => { let d = 0; for (const [end, x] of shifts) { if (end > offset) break; d += x; } return offset + d; };
+  return { code: out, map };
+}
+
 /**
- * Pool property proposals (`[{from, to, rank}]`) and apply what the checker accepts to `code`.
- * Returns `{code, map, applied: {from: to}, skipped: {from: reason}}`.
+ * Rename property keys family by family. A proposal `{from, to, rank, start?, end?}` names a key
+ * as the model saw it in a unit (`start`/`end`: the unit's range in `code`); it votes for the key
+ * families (sites that may touch the same objects, from the whole-file value flow) with a site in
+ * that range, wherever their other sites are: an export renamed from the module that imports it
+ * is renamed where it is defined too. Without a range a proposal votes for every family of the
+ * key. Each family takes its best-voted name when the value flow lets it (its objects stay inside
+ * the file and are never enumerated) and the checker confirms the edit renamed keys and nothing
+ * else. Returns `{code, map, applied: {from: to}, families: [{from, to, sites}], skipped: {from: reason}}`
+ * (`applied` lists one name per key; `families` every renamed family).
  */
 export function renameFileProperties(code, proposals = [], { rounds = 4, reserved = new Set() } = {}) {
   const ast = parse(code);
-  const none = { ok: true, code, map: (o) => o, applied: {}, skipped: {} };
+  const none = { ok: true, code, map: (o) => o, applied: {}, families: [], skipped: {} };
   if (!ast || !proposals.length) return none;
   const info = propertySites(ast);
-  // Whether objects carrying each key stay inside the file: the whole-file value flow decides.
   const flow = analyzeValueFlow(ast);
-  const verdicts = flow.keyVerdicts();
-  const pools = new Map();
+  const families = flow.keyFamilies();
+  // A key written somewhere the value flow did not attribute to objects keeps its name everywhere.
+  const covered = new Set([...families.flatMap((f) => f.sites.map((x) => x.start)), ...families.unattached.map((x) => x.start)]);
+  const uncovered = new Set(info.sites.filter((x) => !covered.has(x.start)).map((x) => x.name));
+  const byKey = new Map();
+  families.forEach((f, i) => { if (!byKey.has(f.key)) byKey.set(f.key, []); byKey.get(f.key).push(i); });
+  const votes = new Map(); // family index -> Map(to -> {rank, count})
+  const skipped = {};
   for (const p of proposals) {
     if (!p || p.from === p.to) continue;
-    if (!pools.has(p.from)) pools.set(p.from, new Map());
-    const v = pools.get(p.from).get(p.to) || { rank: -1, count: 0 };
-    v.rank = Math.max(v.rank, p.rank ?? 0);
-    v.count++;
-    pools.get(p.from).set(p.to, v);
+    const of = (byKey.get(p.from) || []).filter((i) => p.start == null || families[i].sites.some((x) => x.start >= p.start && x.start < p.end));
+    if (!of.length) { skipped[p.from] ||= info.names.has(p.from) ? 'no_site_in_unit' : 'not_a_property'; continue; }
+    for (const i of of) {
+      if (!votes.has(i)) votes.set(i, new Map());
+      const v = votes.get(i).get(p.to) || { rank: -1, count: 0 };
+      v.rank = Math.max(v.rank, p.rank ?? 0);
+      v.count++;
+      votes.get(i).set(p.to, v);
+    }
   }
-  const skipped = {};
-  let wanted = {};
-  const targets = new Set();
-  for (const [from, votes] of pools) {
-    const [to] = [...votes].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+  let wanted = new Map(); // family index -> to
+  const targetOf = new Map(); // new name -> the key it is given to
+  const order = [...votes].sort((a, b) => Math.max(...[...b[1].values()].map((v) => v.rank)) - Math.max(...[...a[1].values()].map((v) => v.rank)));
+  for (const [i, vs] of order) {
+    const f = families[i];
+    const from = f.key;
+    const [to] = [...vs].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
     let reason = null;
     if (!looksMangledProp(from)) reason = 'not_minified';
-    else if (!info.names.has(from)) reason = 'not_a_property';
     else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
-    else if (info.names.has(to) || info.otherStrings.has(to) || targets.has(to) || reserved.has(to)) reason = 'name_in_use';
-    else if (flow.hazard) reason = flow.hazard === 'analysis_budget' ? flow.hazard : `dynamic_code_${flow.hazard}`;
-    else if (verdicts.get(from)) reason = verdicts.get(from);
-    if (reason) { skipped[from] = reason; continue; }
-    wanted[from] = to;
-    targets.add(to);
+    else if (info.names.has(to) || info.otherStrings.has(to) || info.jsxAttributes.has(to) || reserved.has(to)
+      || (targetOf.has(to) && targetOf.get(to) !== from)) reason = 'name_in_use';
+    else if (uncovered.has(from)) reason = 'unresolved_site';
+    else if (f.reason) reason = f.reason;
+    else if (!f.sites.length) reason = 'no_site';
+    if (reason) { skipped[from] ||= reason; continue; }
+    wanted.set(i, to);
+    targetOf.set(to, from);
   }
-  for (let round = 0; round < rounds && Object.keys(wanted).length; round++) {
-    const renamed = applyPropertyRenames(code, wanted);
-    // The checker confirms the edit renamed keys and nothing else; escape is the value flow's call.
-    const check = checkJsFormalEquivalence(code, renamed.code, { propRenames: wanted });
-    const clauses = (check.unsat_clauses || []).filter((c) => !ESCAPE_CLAUSES.has(c.kind));
-    if (check.formally_equivalent || !clauses.length) return { ok: true, code: renamed.code, map: renamed.map, applied: wanted, skipped };
-    const blamed = new Set();
-    for (const c of clauses) {
-      for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name && Object.hasOwn(wanted, name)) { blamed.add(name); skipped[name] = c.kind; }
+  const plan = () => {
+    const edits = [];
+    const siteRenames = new Map(); // key node start (string literals: the quote) -> new name
+    for (const [i, to] of wanted) {
+      const f = families[i];
+      for (const x of f.sites) {
+        edits.push({ start: x.start, end: x.end, text: x.shorthand ? `${to}: ${f.key}` : to });
+        siteRenames.set(x.quoted ? x.start - 1 : x.start, to);
+      }
     }
-    if (!blamed.size) {
-      // Not attributable to a property: give them all up rather than guess.
-      for (const name of Object.keys(wanted)) skipped[name] = clauses[0]?.kind || firstUnsat(check);
+    return { edits, siteRenames };
+  };
+  for (let round = 0; round < rounds && wanted.size; round++) {
+    const { edits, siteRenames } = plan();
+    const renamed = applyEdits(code, edits);
+    // The checker confirms the edit renamed keys and nothing else; escape is the value flow's call.
+    const check = checkJsFormalEquivalence(code, renamed.code, { propSiteRenames: siteRenames });
+    const clauses = (check.unsat_clauses || []).filter((c) => !ESCAPE_CLAUSES.has(c.kind));
+    if (check.formally_equivalent || !clauses.length) {
+      const applied = {};
+      const renamedFamilies = [];
+      for (const [i, to] of wanted) {
+        applied[families[i].key] ??= to;
+        renamedFamilies.push({ from: families[i].key, to, sites: families[i].sites.length });
+        delete skipped[families[i].key];
+      }
+      return { ok: true, code: renamed.code, map: renamed.map, applied, families: renamedFamilies, skipped };
+    }
+    const blamed = new Set();
+    for (const c of clauses) for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name) blamed.add(name);
+    const keys = new Set([...wanted].map(([i]) => families[i].key));
+    const hit = [...blamed].filter((k) => keys.has(k));
+    if (!hit.length) {
+      // Not attributable to a key: give them all up rather than guess.
+      for (const k of keys) skipped[k] = clauses[0]?.kind || firstUnsat(check);
       break;
     }
-    wanted = Object.fromEntries(Object.entries(wanted).filter(([name]) => !blamed.has(name)));
+    for (const k of hit) skipped[k] = clauses.find((c) => c.orig_prop === k || (c.orig_props || []).includes(k))?.kind || 'checker';
+    wanted = new Map([...wanted].filter(([i]) => !hit.includes(families[i].key)));
   }
   return { ...none, skipped };
 }

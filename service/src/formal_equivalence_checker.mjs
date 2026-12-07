@@ -170,12 +170,8 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
         const binding = p.parentPath.scope.getOwnBinding(p.node.id.name);
         if (binding) annexBFunctions.add(binding);
       }
-      // Direct `eval(...)`: taints its own scope AND ALL enclosing ancestor scopes!
-      if (t.isCallExpression(p.node) && t.isIdentifier(p.node.callee, { name: 'eval' })) {
-        for (let s = p.scope; s; s = s.parent) {
-          unsafeScopes.add(s);
-        }
-      }
+      // A direct `eval` reaches the bindings its (traced) text names, which `protectedRenameBindings`
+      // protects; renaming another binding to a name the text uses is refused below.
       // `with (obj) ...`: taints its body AND ALL nested descendant scopes inside the body!
       if (t.isWithStatement(p.node)) {
         const bodyPath = p.get('body');
@@ -286,6 +282,7 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
             const litIdx = stringLiterals.length;
             stringLiterals.push({
               kind: 'string',
+              start: n.start,
               value: String(n.value),
               context: classifyStringLiteralContext(p),
               line: n.loc?.start?.line || 0,
@@ -409,7 +406,7 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
 /**
  * Static Closed-World Escape & Bijection Checker for Property Renames.
  */
-function checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames = {}) {
+function checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames = {}, siteRenames = null) {
   const unsat = [];
   const escapeWarnings = [];
   const origShapes = analyzeClosureShapes(origAst, origCode, { forceClosureMode: true });
@@ -559,6 +556,14 @@ function checkPropertyConformance(origAst, renAst, origCode, renCode, propRename
       const gKey = origShapes.siteToGroupKey.get(os) || os.propName;
       const renamed = os.propName !== rs.propName;
       if (renamed && dynamicPropertyHazard) unsat.push({ kind: "unresolved_dynamic_receiver", orig_prop: os.propName, ren_prop: rs.propName, line: os.line });
+      // A rename authorized site by site (key families from the value flow) is held to exactly
+      // those sites; families of one key may take different names.
+      if (siteRenames) {
+        const want = siteRenames.get(os.start);
+        if (renamed ? want === rs.propName : want === undefined) { passedPropChecks++; totalPropChecks++; }
+        else { totalPropChecks++; unsat.push({ kind: 'unauthorized_prop_mutation', orig_prop: os.propName, ren_prop: rs.propName, line: os.line }); }
+        continue;
+      }
 
       let tm = groupTargets.get(gKey);
       if (!tm) { tm = new Map(); groupTargets.set(gKey, tm); }
@@ -825,7 +830,23 @@ function attachSnippets(unsat, origCode, renCode) {
   }
 }
 
-export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, allowedGlobalBijection = null, allowedCssMap = null, ignoreImportSources = false, observableProgramBindings = false, bindingsOnly = false } = {}) {
+// Whether the text of any observed source region (a stringified function or class) differs. The
+// two files are matched function by function, in source order.
+function observedSourceChanged(origAst, renAst, origCode, renCode, regions) {
+  if (regions.some(([, end]) => end === Infinity)) return true;
+  const fns = (a) => { const out = []; traverse(a, { 'Function|Class'(p) { out.push(p.node); } }); return out; };
+  const o = fns(origAst);
+  const r = fns(renAst);
+  if (o.length !== r.length) return true;
+  const wanted = new Set(regions.map(([a, b]) => `${a}:${b}`));
+  for (let i = 0; i < o.length; i++) {
+    if (!wanted.has(`${o[i].start}:${o[i].end}`)) continue;
+    if (origCode.slice(o[i].start, o[i].end) !== renCode.slice(r[i].start, r[i].end)) return true;
+  }
+  return false;
+}
+
+export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, propSiteRenames = null, allowedGlobalBijection = null, allowedCssMap = null, ignoreImportSources = false, observableProgramBindings = false, bindingsOnly = false } = {}) {
   let origAst;
   let renAst;
   try {
@@ -849,7 +870,8 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     };
   }
 
-  const sourceTextChanged = origCode !== renCode && protectedRenameBindings(origAst).sourceSensitive;
+  const hazards = protectedRenameBindings(origAst);
+  const sourceTextChanged = origCode !== renCode && hazards.sourceSensitive && observedSourceChanged(origAst, renAst, origCode, renCode, hazards.sourceRegions);
   // Directed `oldProp -> Set<newProp>` map for exact prop-key string literal correspondence (NEVER cross-swap!)
   const directedPropStrMap = new Map();
   for (const [k, v] of Object.entries(propRenames || {})) {
@@ -865,6 +887,12 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
   const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources, hazards: false });
   const unsat = [];
   if (sourceTextChanged) unsat.push({ kind: "observed_source_text_changed" });
+  // No binding may take a name that code compiled from strings uses: the code would resolve to it.
+  if (hazards.compiledNames?.size) {
+    const declared = (a) => { const out = new Set(); traverse(a, { Scopable(p) { for (const n of Object.keys(p.scope.bindings)) out.add(n); } }); return out; };
+    const before = declared(origAst);
+    for (const n of declared(renAst)) if (hazards.compiledNames.has(n) && !before.has(n)) unsat.push({ kind: 'compiled_code_name_capture', name: n });
+  }
 
   // Theorem 1: AST Skeleton & Directed String/Template Literal Isomorphism
   let astIsomorphic = (
@@ -887,7 +915,9 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
       const rLit = gRen.stringLiterals[i];
       if (oLit.value === rLit.value) continue;
       let allowed = false;
-      if (oLit.kind === 'string' && oLit.context === 'prop_key') {
+      if (propSiteRenames && oLit.kind === 'string') {
+        allowed = propSiteRenames.get(oLit.start) === rLit.value;
+      } else if (oLit.kind === 'string' && oLit.context === 'prop_key') {
         const targets = directedPropStrMap.get(oLit.value);
         if (targets && targets.has(rLit.value)) allowed = true;
       } else if (allowedCssMap && oLit.context === 'css') {
@@ -987,7 +1017,7 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
   // Theorem 3: Property Bijection & Escape Analysis
   // `bindingsOnly`: the caller only renamed bindings (property keys untouched by construction).
   const propRes = bindingsOnly ? { unsat_clauses: [], escape_warnings: [], prop_conformance: 1 }
-    : checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames);
+    : checkPropertyConformance(origAst, renAst, origCode, renCode, propRenames, propSiteRenames);
   for (const u of propRes.unsat_clauses) {
     if (unsat.length < 50) unsat.push(u);
   }
