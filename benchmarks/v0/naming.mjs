@@ -81,13 +81,51 @@ export function createNamingGrader(adapterUrl) {
     };
   }
 
+  function matchMultiSource(generated, sourceInventories, map) {
+    const indexes = sourceInventories.map(inv => indexPositions(inv));
+    const matches = new Map();
+    for (const binding of generated) {
+      const candidates = new Set();
+      for (const [line, column] of binding.positions) {
+        const segment = traceSegment(map, line, column);
+        if (segment?.length >= 4 && segment[0] === column && segment[1] >= 0 && segment[1] < indexes.length) {
+          for (const sourceBinding of indexes[segment[1]].get(`${segment[2]}:${segment[3]}`) ?? []) {
+            candidates.add({ srcIdx: segment[1], binding: sourceBinding });
+          }
+        }
+      }
+      // Deduplicate by (srcIdx, binding.id)
+      const uniq = new Map([...candidates].map(c => [`${c.srcIdx}:${c.binding.id}`, c]));
+      if (uniq.size === 1) matches.set(binding.id, [...uniq.values()][0]);
+    }
+    return matches;
+  }
+
   function grade(reference, input, result) {
     const scores = [];
     let outputBindings = new Map();
+    let outputCodeBySrc = [result?.code ?? ''];
     let outputAlignment = 'rejected';
-    if (result?.code === input) {
+    if (result?.source_map?.version === 3 && Array.isArray(result.source_map.sourcesContent)) {
+      outputAlignment = 'unavailable';
+      try {
+        const map = new TraceMap(result.source_map);
+        outputCodeBySrc = result.source_map.sourcesContent.map(c => (typeof c === 'string' ? c : ''));
+        const sourceInventories = outputCodeBySrc.map(code => {
+          try { return code ? bindings(code) : []; } catch { return []; }
+        });
+        const matched = matchMultiSource(reference.inputBindings, sourceInventories, map);
+        outputAlignment = 'exact-positions';
+        for (const [inputId, rec] of matched) {
+          outputBindings.set(inputId, { ...rec.binding, _srcIdx: rec.srcIdx });
+        }
+      } catch {
+        outputAlignment = 'unavailable';
+        outputBindings.clear();
+      }
+    } else if (result?.code === input) {
       outputAlignment = 'identity';
-      outputBindings = new Map(reference.inputBindings.map(binding => [binding.id, binding]));
+      outputBindings = new Map(reference.inputBindings.map(binding => [binding.id, { ...binding, _srcIdx: 0 }]));
     } else if (typeof result?.code === 'string') {
       outputAlignment = 'unavailable';
       const maps = result.sourcemaps ?? [];
@@ -100,7 +138,7 @@ export function createNamingGrader(adapterUrl) {
             const ambiguous = new Set();
             for (const [output, from] of match(bindings(result.code), reference.inputBindings, map)) {
               if (outputBindings.has(from.id)) ambiguous.add(from.id);
-              outputBindings.set(from.id, output);
+              outputBindings.set(from.id, { ...output, _srcIdx: 0 });
             }
             for (const id of ambiguous) outputBindings.delete(id);
           }
@@ -111,9 +149,12 @@ export function createNamingGrader(adapterUrl) {
       }
     }
     const located = reference.labels.filter(label => outputBindings.has(label.id));
-    const outputChunks = excerpts(result?.code ?? '',
-      located.map(label => outputBindings.get(label.id).positions[0]));
-    const chunksById = new Map(located.map((label, index) => [label.id, outputChunks[index]]));
+    const chunksById = new Map();
+    for (const label of located) {
+      const ob = outputBindings.get(label.id);
+      const srcCode = outputCodeBySrc[ob._srcIdx ?? 0] ?? '';
+      chunksById.set(label.id, excerpts(srcCode, [ob.positions[0]])[0] ?? null);
+    }
     for (const label of reference.labels) {
       const output = outputBindings.get(label.id)?.name ?? null;
       const renamed = output !== null && output !== label.input;
