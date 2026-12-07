@@ -103,7 +103,7 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
     header = cluster_pack.get("app_context_header") or {}
     ui_ctx = header.get("ui_context") or {}
     if ui_ctx:
-        sections.append("## Page & UI Context\n" + _compact_json(ui_ctx, 2200))
+        sections.append("## Page & UI Context\n" + _compact_json(ui_ctx, 2600))
 
     dom_trigs = cluster_pack.get("dom_event_triggers") or []
     if dom_trigs:

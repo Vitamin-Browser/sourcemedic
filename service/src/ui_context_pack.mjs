@@ -15,10 +15,19 @@
 
 import fs from 'node:fs';
 
-const STRIP_STYLE_SCRIPT_RE = /<(?:style|script)\b[^>]*>[\s\S]*?<\/(?:style|script)>/gi;
+const STRIP_STYLE_SCRIPT_RE = /<(?:style|script|noscript|svg)\b[^>]*>[\s\S]*?<\/(?:style|script|noscript|svg)>/gi;
 
 function cleanText(s) {
-  return String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return String(s || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function dedupeCap(arr, maxItems, maxItemLen = 60) {
@@ -38,13 +47,26 @@ function dedupeCap(arr, maxItems, maxItemLen = 60) {
 
 export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   const pack = {};
-  const markup = String(html || '').replace(STRIP_STYLE_SCRIPT_RE, '');
+  const rawHtml = String(html || '');
+  const markup = rawHtml.replace(STRIP_STYLE_SCRIPT_RE, '');
 
-  // 1. Page title
+  // 1. Page title & meta description
   const titleM = markup.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
   if (titleM) {
     const t = cleanText(titleM[1]).slice(0, 80);
     if (t && !/^(?:document|untitled|app|vite|react app)$/i.test(t)) pack.title = t;
+  }
+  for (const m of markup.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/\b(?:name|property)\s*=\s*(["'])(?:description|og:description)\1/i.test(tag)) continue;
+    const cm = tag.match(/\bcontent\s*=\s*(["'])([\s\S]*?)\1/i);
+    if (cm) {
+      const desc = cleanText(cm[2]).slice(0, 160);
+      if (desc && desc.length >= 6) {
+        pack.meta_description = desc;
+        break;
+      }
+    }
   }
 
   // 2. Headings h1-h3
@@ -65,6 +87,48 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   }
   const cleanControls = dedupeCap(controls, 10, 45);
   if (cleanControls.length) pack.controls = cleanControls;
+
+  // 3b. Off-screen semantic structure: table headers, form fields/enums, nav/tabs/subheadings, and body text excerpt
+  const tableCols = [];
+  for (const m of markup.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)) tableCols.push(m[1]);
+  const cleanTableCols = dedupeCap(tableCols, 12, 36);
+  if (cleanTableCols.length) pack.table_columns = cleanTableCols;
+
+  const formFields = [];
+  for (const m of markup.matchAll(/<(?:input|select|textarea)\b[^>]*\bname\s*=\s*(["'])([^"']{2,40})\1/gi)) {
+    formFields.push(m[2]);
+  }
+  for (const m of markup.matchAll(/<legend\b[^>]*>([\s\S]*?)<\/legend>/gi)) formFields.push(m[1]);
+  const cleanFormFields = dedupeCap(formFields, 12, 36);
+  if (cleanFormFields.length) pack.form_fields = cleanFormFields;
+
+  const selectOpts = [];
+  for (const m of markup.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/gi)) selectOpts.push(m[1]);
+  const cleanSelectOpts = dedupeCap(selectOpts, 12, 32);
+  if (cleanSelectOpts.length) pack.select_options = cleanSelectOpts;
+
+  const navItems = [];
+  for (const m of markup.matchAll(/<nav\b[^>]*>([\s\S]*?)<\/nav>/gi)) {
+    for (const a of m[1].matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) navItems.push(a[1]);
+  }
+  for (const m of markup.matchAll(/<[a-z0-9-]+\b[^>]*\brole\s*=\s*(["'])(?:tab|menuitem)\1[^>]*>([\s\S]*?)<\/[a-z0-9-]+>/gi)) {
+    navItems.push(m[2]);
+  }
+  for (const m of markup.matchAll(/<h[4-6]\b[^>]*>([\s\S]*?)<\/h[4-6]>/gi)) navItems.push(m[1]);
+  const cleanNav = dedupeCap(navItems, 10, 45);
+  if (cleanNav.length) pack.nav_and_sections = cleanNav;
+
+  if (!refDom?.text) {
+    const bodyM = markup.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    const bodyRaw = (bodyM ? bodyM[1] : markup).replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, ' ');
+    const proseChunks = [];
+    for (const m of bodyRaw.matchAll(/<(?:p|figcaption|summary|dt|dd|caption|li)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption|summary|dt|dd|caption|li)>/gi)) {
+      proseChunks.push(m[1]);
+    }
+    const cleanProse = dedupeCap(proseChunks, 8, 90);
+    const excerpt = (cleanProse.length ? cleanProse.join(' · ') : cleanText(bodyRaw)).slice(0, 280).trim();
+    if (excerpt && excerpt.length >= 12) pack.page_text_excerpt = excerpt;
+  }
 
   // 4. Live Chrome CDP telemetry (rendered text, Accessibility Tree, API JSON schemas, component hints)
   if (refDom && typeof refDom === 'object') {

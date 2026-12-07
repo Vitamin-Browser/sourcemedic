@@ -322,7 +322,7 @@ function extractHandlerTargets(handlerNode) {
   return [];
 }
 
-function compactHtmlOutline(html, maxChars = 900) {
+function compactHtmlOutline(html, maxChars = 650) {
   if (!html) return '';
   const clean = String(html).replace(STRIP_STYLE_SCRIPT_RE, '');
   const tags = [];
