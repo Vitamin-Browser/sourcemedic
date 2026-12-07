@@ -28,6 +28,18 @@ const mapFields = {
   prior: 'prior',
 };
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
+// Options of one asset in an app request; the rest are shared by all of them.
+const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verifyParity', 'parityHarness', 'functionProbes']);
+const mapResultOk = (result) => result?.schema_version === 'sourcemedic.map.v1' && result.ok === true &&
+  MAP_ORIGINS.has(result.origin) && object(result.source_map) && result.source_map.version === 3;
+const toBody = (input, allowed) => {
+  const body = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (!Object.hasOwn(mapFields, key) || !allowed(key)) throw new TypeError('Unknown map option: ' + key);
+    if (value !== undefined) body[mapFields[key]] = value;
+  }
+  return body;
+};
 
 // 429 and 503 are refused before inference starts (rate limit, busy or draining service), so a retry
 // cannot repeat an inference charge. Other failures are never retried automatically.
@@ -86,16 +98,24 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeo
     async map(input, { signal } = {}) {
       if (!object(input) || typeof input.code !== 'string' || !input.code.trim())
         throw new TypeError('Supply a nonempty code string');
-      const body = {};
-      for (const [key, value] of Object.entries(input)) {
-        if (!Object.hasOwn(mapFields, key)) throw new TypeError('Unknown map option: ' + key);
-        if (value !== undefined) body[mapFields[key]] = value;
-      }
-      const result = await request('/v1/map', body, signal);
-      if (result?.schema_version !== 'sourcemedic.map.v1' || result.ok !== true || !MAP_ORIGINS.has(result.origin) ||
-          !object(result.source_map) || result.source_map.version !== 3)
-        throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic map result');
+      const result = await request('/v1/map', toBody(input, () => true), signal);
+      if (!mapResultOk(result)) throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic map result');
       return result;
+    },
+    /**
+     * Map an app's scripts together (`{assets: [{code, filename, ...}], page, mode, ...}`): keys and
+     * exports are renamed in every file that touches them. One result per asset, in order; a
+     * failed asset's result has `ok: false` and its `error`.
+     */
+    async mapApp({ assets, ...shared } = {}, { signal } = {}) {
+      if (!Array.isArray(assets) || !assets.length || !assets.every((a) => object(a) && typeof a.code === 'string' && a.code.trim()))
+        throw new TypeError('Supply a nonempty array of assets with code');
+      const body = { ...toBody(shared, (k) => !ASSET_FIELDS.has(k)), assets: assets.map((a) => toBody(a, (k) => ASSET_FIELDS.has(k))) };
+      const result = await request('/v1/map', body, signal);
+      if (!Array.isArray(result?.results) || result.results.length !== assets.length ||
+          !result.results.every((r) => mapResultOk(r) || (object(r) && r.ok === false)))
+        throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic app map result');
+      return result.results;
     },
   };
 }

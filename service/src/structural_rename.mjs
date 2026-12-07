@@ -560,22 +560,6 @@ export function unitFeedback(unitId, assessment) {
   return `### ${unitId} (${label})\n${lines.join('\n')}`;
 }
 
-function exportedLocals(ast) {
-  const names = new Set();
-  traverse(ast, {
-    ExportNamedDeclaration(path) {
-      for (const name of Object.keys(path.getOuterBindingIdentifiers())) names.add(name);
-      for (const spec of path.node.specifiers || []) if (spec.local?.name) names.add(spec.local.name);
-    },
-    ExportDefaultDeclaration(path) {
-      const decl = path.node.declaration;
-      const id = decl?.id?.name || (decl?.type === 'Identifier' && decl.name);
-      if (id) names.add(id);
-    },
-  });
-  return names;
-}
-
 /**
  * Rename bindings anywhere in a file. Each proposal names an identifier as it is seen from an
  * anchor (an offset where a unit starts, or the program scope when there is none); it is resolved
@@ -586,8 +570,11 @@ function exportedLocals(ast) {
  * get a numeric suffix, and name- or source-observed bindings stay.
  *
  * proposals: [{ key, from, to, anchor?: number, rank?: number }]
+ * `foreignGlobals`: names the page's other scripts declare or use as globals. In a classic script
+ * a top-level binding of such a name keeps it (another script uses it), and no top-level binding
+ * is renamed to one (it would become theirs).
  */
-export function applyScopedRenames(code, proposals = []) {
+export function applyScopedRenames(code, proposals = [], { foreignGlobals = null } = {}) {
   const ast = parse(code);
   const empty = { code, applied: {}, skipped: {}, adjusted: {}, locals_moved: 0, map: (o) => o };
   if (!ast) return { ok: false, error: 'unparseable', ...empty };
@@ -624,9 +611,11 @@ export function applyScopedRenames(code, proposals = []) {
     return best;
   };
   const observed = protectedRenameBindings(ast);
+  const script = ast.program.sourceType !== 'module';
+  const sharedGlobal = (b) => Boolean(foreignGlobals && script && b.scope === program.scope);
   const fresh = (base) => {
     let i = 2;
-    while (everyName.has(`${base}${i}`) || RESERVED.has(`${base}${i}`) || observed.compiledNames?.has(`${base}${i}`)) i++;
+    while (everyName.has(`${base}${i}`) || RESERVED.has(`${base}${i}`) || observed.compiledNames?.has(`${base}${i}`) || foreignGlobals?.has(`${base}${i}`)) i++;
     everyName.add(`${base}${i}`);
     return `${base}${i}`;
   };
@@ -641,6 +630,7 @@ export function applyScopedRenames(code, proposals = []) {
     if (!binding) { skipped[p.key] = p.anchor == null ? 'not_a_program_binding' : 'not_a_binding'; continue; }
     if (!isUsableName(p.to)) { skipped[p.key] = 'unusable_name'; continue; }
     if (observed.has(binding)) { skipped[p.key] = observed.sourceSensitive ? 'source_text_observed' : 'name_observed'; continue; }
+    if (sharedGlobal(binding) && foreignGlobals.has(binding.identifier.name)) { skipped[p.key] = 'used_by_another_script'; continue; }
     let pool = pools.get(binding);
     if (!pool) pools.set(binding, (pool = { keys: [], votes: new Map() }));
     pool.keys.push(p);
@@ -669,6 +659,7 @@ export function applyScopedRenames(code, proposals = []) {
   const taken = (b, name) => {
     // A name code compiled from strings uses would resolve to the renamed binding.
     if (free.has(name) || RESERVED.has(name) || observed.compiledNames?.has(name)) return true;
+    if (sharedGlobal(b) && foreignGlobals.has(name)) return true;
     const own = namesIn(b.scope).get(name);
     if (own && own !== b && !leaving.has(own)) return true;
     // Anything of that name visible from here (outer bindings, globals) that is not itself moving.
@@ -885,7 +876,8 @@ function propertyPairs(origCode, candCode) {
 }
 
 /** Apply text edits `[{start, end, text}]` to `code`; returns the code and an offset map. */
-function applyEdits(code, edits) {
+/** Apply `[{start, end, text}]` to `code`; `map` takes an offset of `code` to the result. */
+export function applyEdits(code, edits) {
   edits = [...edits].sort((a, b) => a.start - b.start);
   let out = '';
   let at = 0;
@@ -902,88 +894,138 @@ function applyEdits(code, edits) {
 }
 
 /**
- * Rename property keys family by family. A proposal `{from, to, rank, start?, end?}` names a key
- * as the model saw it in a unit (`start`/`end`: the unit's range in `code`); it votes for the key
- * families (sites that may touch the same objects, from the whole-file value flow) with a site in
- * that range, wherever their other sites are: an export renamed from the module that imports it
- * is renamed where it is defined too. Without a range a proposal votes for every family of the
- * key. Each family takes its best-voted name when the value flow lets it (its objects stay inside
- * the file and are never enumerated) and the checker confirms the edit renamed keys and nothing
- * else. Returns `{code, map, applied: {from: to}, families: [{from, to, sites}], skipped: {from: reason}}`
- * (`applied` lists one name per key; `families` every renamed family).
+ * Rename property keys family by family, in one file. See `renameAppProperties`; a lone file is
+ * not closed (whatever imports its modules or loads its chunks is outside).
  */
 export function renameFileProperties(code, proposals = [], { rounds = 4, reserved = new Set() } = {}) {
-  const ast = parse(code);
-  const none = { ok: true, code, map: (o) => o, applied: {}, families: [], skipped: {} };
-  if (!ast || !proposals.length) return none;
-  const info = propertySites(ast);
-  const flow = analyzeValueFlow(ast);
-  const families = flow.keyFamilies();
+  const r = renameAppProperties([{ code }], proposals.map((p) => ({ ...p, file: 0 })), { rounds, reserved, closed: false });
+  const f = r.files[0];
+  return { ok: true, code: f.code, map: f.map, edits: f.edits, applied: r.applied, families: r.families, skipped: r.skipped };
+}
+
+const parseAt = (code, startIndex) => { try { return babelParse(code, { ...PARSE_OPTIONS, startIndex }); } catch { return null; } };
+
+/**
+ * Rename property keys family by family across the scripts of one app.
+ * `files`: `[{code, path?, editable?}]` (read-only files, such as a page's inline scripts, are
+ * analysed but never edited: a family with a site in one keeps its name). `proposals`:
+ * `[{file, from, to, rank, start?, end?}]` name a key as the model saw it in a unit of `file`
+ * (`start`/`end`: the unit's range there); a proposal votes for the key families (sites that may
+ * touch the same objects, from the value flow over all files) with a site in that range, wherever
+ * their other sites are: an export renamed from the module that imports it is renamed where it is
+ * defined too. Without a range a proposal votes for every family of the key. A key site next to a
+ * readable name (`{h: height}`, `o.h = height`, `export {height as h}`, a webpack export getter)
+ * votes for that name, below any model proposal. Each family takes its best-voted name when the
+ * value flow lets it (its objects stay inside the app and are never enumerated) and the checker
+ * confirms each edited file renamed keys and nothing else.
+ * Returns `{files: [{code, map}], applied: {from: to}, families: [{from, to, sites}], skipped: {from: reason}}`.
+ */
+export function renameAppProperties(files, proposals = [], { rounds = 4, reserved = new Set(), closed = true } = {}) {
+  const asts = files.map((f) => parse(f.code));
+  const same = () => ({ files: files.map((f) => ({ code: f.code, map: (o) => o, edits: [] })), applied: {}, families: [], skipped: {} });
+  if (!asts[0] && files.length === 1) return same();
+  // One offset space: file i starts at bases[i].
+  const bases = [];
+  let total = 0;
+  for (const f of files) { bases.push(total); total += f.code.length + 1; }
+  const fileAt = (pos) => { let lo = 0; let hi = files.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (bases[mid] <= pos) lo = mid; else hi = mid - 1; } return lo; };
+  const programs = [];
+  files.forEach((f, i) => { const ast = asts[i] ? parseAt(f.code, bases[i]) : null; if (ast) programs.push({ ast, path: f.path ?? null }); });
+  if (!programs.length) return same();
+  const flow = analyzeValueFlow(programs, { closed: closed && files.length > 1 });
+  const editable = (i) => files[i].editable !== false && asts[i];
+  const found = flow.keyFamilies();
+  const families = found.map((f) => ({ ...f, sites: f.sites.map((x) => { const i = fileAt(x.start); return { ...x, file: i, start: x.start - bases[i], end: x.end - bases[i] }; }) }));
+  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), jsxAttributes: new Set() }));
   // A key written somewhere the value flow did not attribute to objects keeps its name everywhere.
-  const covered = new Set([...families.flatMap((f) => f.sites.map((x) => x.start)), ...families.unattached.map((x) => x.start)]);
-  const uncovered = new Set(info.sites.filter((x) => !covered.has(x.start)).map((x) => x.name));
+  const covered = new Set([...families.flatMap((f) => f.sites.map((x) => `${x.file}:${x.start}`)),
+    ...found.unattached.map((x) => { const i = fileAt(x.start); return `${i}:${x.start - bases[i]}`; })]);
+  const uncovered = new Set();
+  const taken = new Set();
+  infos.forEach((info, i) => {
+    for (const x of info.sites) if (!covered.has(`${i}:${x.start}`)) uncovered.add(x.name);
+    for (const set of [info.names, info.otherStrings, info.jsxAttributes]) for (const n of set) taken.add(n);
+  });
   const byKey = new Map();
-  families.forEach((f, i) => { if (!byKey.has(f.key)) byKey.set(f.key, []); byKey.get(f.key).push(i); });
+  const bySite = new Map(); // `${file}:${start}` -> family index
+  families.forEach((f, i) => {
+    if (!byKey.has(f.key)) byKey.set(f.key, []);
+    byKey.get(f.key).push(i);
+    for (const x of f.sites) bySite.set(`${x.file}:${x.start}`, i);
+  });
   const votes = new Map(); // family index -> Map(to -> {rank, count})
   const skipped = {};
+  const vote = (i, to, rank) => {
+    if (!votes.has(i)) votes.set(i, new Map());
+    const v = votes.get(i).get(to) || { rank: -Infinity, count: 0 };
+    v.rank = Math.max(v.rank, rank);
+    v.count++;
+    votes.get(i).set(to, v);
+  };
   for (const p of proposals) {
     if (!p || p.from === p.to) continue;
-    const of = (byKey.get(p.from) || []).filter((i) => p.start == null || families[i].sites.some((x) => x.start >= p.start && x.start < p.end));
-    if (!of.length) { skipped[p.from] ||= info.names.has(p.from) ? 'no_site_in_unit' : 'not_a_property'; continue; }
-    for (const i of of) {
-      if (!votes.has(i)) votes.set(i, new Map());
-      const v = votes.get(i).get(p.to) || { rank: -1, count: 0 };
-      v.rank = Math.max(v.rank, p.rank ?? 0);
-      v.count++;
-      votes.get(i).set(p.to, v);
-    }
+    const file = p.file ?? 0;
+    const of = (byKey.get(p.from) || []).filter((i) => p.start == null || families[i].sites.some((x) => x.file === file && x.start >= p.start && x.start < p.end));
+    if (!of.length) { skipped[p.from] ||= infos.some((info) => info.names.has(p.from)) ? 'no_site_in_unit' : 'not_a_property'; continue; }
+    for (const i of of) vote(i, p.to, p.rank ?? 0);
   }
+  // Names a key site holds or is held by, below any model proposal.
+  for (const a of flow.aliases()) {
+    const fi = fileAt(a.start);
+    const i = bySite.get(`${fi}:${a.start - bases[fi]}`);
+    if (i !== undefined && isUsableName(a.name) && !looksMangledProp(a.name) && a.name.length > 2) vote(i, a.name, -1);
+  }
+  if (!votes.size) return same();
   let wanted = new Map(); // family index -> to
   const targetOf = new Map(); // new name -> the key it is given to
-  const order = [...votes].sort((a, b) => Math.max(...[...b[1].values()].map((v) => v.rank)) - Math.max(...[...a[1].values()].map((v) => v.rank)));
+  const best = (vs) => [...vs].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+  const order = [...votes].sort((a, b) => best(b[1])[1].rank - best(a[1])[1].rank || best(b[1])[1].count - best(a[1])[1].count);
   for (const [i, vs] of order) {
     const f = families[i];
     const from = f.key;
-    const [to] = [...vs].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+    const [to] = best(vs);
     let reason = null;
     if (!looksMangledProp(from)) reason = 'not_minified';
     else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
-    else if (info.names.has(to) || info.otherStrings.has(to) || info.jsxAttributes.has(to) || reserved.has(to)
-      || (targetOf.has(to) && targetOf.get(to) !== from)) reason = 'name_in_use';
+    else if (taken.has(to) || reserved.has(to) || (targetOf.has(to) && targetOf.get(to) !== from)) reason = 'name_in_use';
     else if (uncovered.has(from)) reason = 'unresolved_site';
     else if (f.reason) reason = f.reason;
     else if (!f.sites.length) reason = 'no_site';
-    if (reason) { skipped[from] ||= reason; continue; }
+    else if (f.sites.some((x) => !editable(x.file))) reason = 'site_in_read_only_file';
+    if (reason) { if (vs.size && [...vs.values()].some((v) => v.rank >= 0)) skipped[from] ||= reason; continue; }
     wanted.set(i, to);
     targetOf.set(to, from);
   }
-  const plan = () => {
-    const edits = [];
-    const siteRenames = new Map(); // key node start (string literals: the quote) -> new name
+  const textFor = (x, key, to) => (x.shorthand ? `${to}: ${key}` : x.spec === 'export' ? `${key} as ${to}` : x.spec === 'import' ? `${to} as ${key}` : to);
+  for (let round = 0; round < rounds && wanted.size; round++) {
+    const edits = files.map(() => []);
+    const siteRenames = files.map(() => new Map()); // key node start (string literals: the quote) -> new name
     for (const [i, to] of wanted) {
       const f = families[i];
       for (const x of f.sites) {
-        edits.push({ start: x.start, end: x.end, text: x.shorthand ? `${to}: ${f.key}` : to });
-        siteRenames.set(x.quoted ? x.start - 1 : x.start, to);
+        edits[x.file].push({ start: x.start, end: x.end, text: textFor(x, f.key, to) });
+        siteRenames[x.file].set(x.quoted ? x.start - 1 : x.start, to);
       }
     }
-    return { edits, siteRenames };
-  };
-  for (let round = 0; round < rounds && wanted.size; round++) {
-    const { edits, siteRenames } = plan();
-    const renamed = applyEdits(code, edits);
-    // The checker confirms the edit renamed keys and nothing else; escape is the value flow's call.
-    const check = checkJsFormalEquivalence(code, renamed.code, { propSiteRenames: siteRenames });
-    const clauses = (check.unsat_clauses || []).filter((c) => !ESCAPE_CLAUSES.has(c.kind));
-    if (check.formally_equivalent || !clauses.length) {
+    const out = files.map((f, i) => ({ ...(edits[i].length ? applyEdits(f.code, edits[i]) : { code: f.code, map: (o) => o }), edits: edits[i] }));
+    // The checker confirms each edit renamed keys and nothing else; escape is the value flow's call.
+    const clauses = [];
+    files.forEach((f, i) => {
+      if (!edits[i].length) return;
+      const check = checkJsFormalEquivalence(f.code, out[i].code, { propSiteRenames: siteRenames[i] });
+      const own = (check.unsat_clauses || []).filter((c) => !ESCAPE_CLAUSES.has(c.kind));
+      if (!check.formally_equivalent && !own.length && !(check.unsat_clauses || []).length) own.push({ kind: firstUnsat(check) });
+      clauses.push(...own);
+    });
+    if (!clauses.length) {
       const applied = {};
       const renamedFamilies = [];
       for (const [i, to] of wanted) {
         applied[families[i].key] ??= to;
-        renamedFamilies.push({ from: families[i].key, to, sites: families[i].sites.length });
+        renamedFamilies.push({ from: families[i].key, to, sites: families[i].sites.length, files: [...new Set(families[i].sites.map((x) => x.file))] });
         delete skipped[families[i].key];
       }
-      return { ok: true, code: renamed.code, map: renamed.map, applied, families: renamedFamilies, skipped };
+      return { files: out, applied, families: renamedFamilies, skipped };
     }
     const blamed = new Set();
     for (const c of clauses) for (const name of [c.orig_prop, ...(c.orig_props || [])]) if (name) blamed.add(name);
@@ -991,11 +1033,29 @@ export function renameFileProperties(code, proposals = [], { rounds = 4, reserve
     const hit = [...blamed].filter((k) => keys.has(k));
     if (!hit.length) {
       // Not attributable to a key: give them all up rather than guess.
-      for (const k of keys) skipped[k] = clauses[0]?.kind || firstUnsat(check);
+      for (const k of keys) skipped[k] = clauses[0]?.kind || 'checker';
       break;
     }
     for (const k of hit) skipped[k] = clauses.find((c) => c.orig_prop === k || (c.orig_props || []).includes(k))?.kind || 'checker';
     wanted = new Map([...wanted].filter(([i]) => !hit.includes(families[i].key)));
   }
-  return { ...none, skipped };
+  return { ...same(), skipped };
+}
+
+/**
+ * The names a classic script shares with the page's other scripts: its top-level `var`, function
+ * and lexical bindings, and the free names it reads or writes (a module: only the latter).
+ */
+export function scriptGlobals(code) {
+  const ast = parse(code);
+  if (!ast) return { declared: [], free: [] };
+  const free = new Set();
+  let declared = [];
+  traverse(ast, {
+    Program(path) { if (path.node.sourceType !== 'module') declared = Object.keys(path.scope.bindings); },
+    Identifier(path) {
+      if ((path.isReferencedIdentifier() || path.parentPath.isAssignmentExpression({ left: path.node })) && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
+    },
+  });
+  return { declared, free: [...free] };
 }

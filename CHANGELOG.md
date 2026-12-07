@@ -35,6 +35,23 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   it where it is defined. Keys tested as strings (`'h' in o`) are edited with
   their family. The analysis widens instead of giving up: past 96 values a
   point's values escape, past its work budget the whole analysis does.
+- Apps are mapped together: `POST /v1/map` with `assets: [...]`
+  (`client.mapApp()`; the CLI and `mapAssets` use it and fall back to one
+  request per asset on a service without it). The value flow runs over every
+  script at once (shared classic-script globals, ES module imports and dynamic
+  `import()`, webpack chunks linked to their runtime), so exports and keys
+  shared between files are renamed in all of them, export and import names
+  included. Inline scripts of the page and assets kept as shipped are read but
+  never edited; top-level names other scripts use keep their names.
+  `/v1/health` reports `capabilities.app_mapping`.
+- The value flow models strings and enumerated keys as values (computed access
+  through a variable, keys compared or concatenated as text), clones small
+  helpers per call site (Babel and TypeScript object helpers), resolves
+  `this.m()` to the defining class or object, follows props into function
+  components (`createElement`, `jsx`), and models `Object.entries`,
+  `fromEntries`, `Reflect`, `setPrototypeOf`, `structuredClone` and
+  `push.apply`. A key beside a readable name (`{h: height}`) takes it when the
+  model proposes none.
 - Code compiled from strings is traced (literals, constants, single-caller
   parameters, concatenation, templates, `join`) and parsed: a direct `eval`,
   `Function` or a string timer protects only the bindings its text can name.

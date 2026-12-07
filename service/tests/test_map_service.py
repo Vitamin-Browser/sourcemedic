@@ -140,6 +140,35 @@ class MapTests(unittest.TestCase):
         self.assertEqual(body["stats"]["properties_renamed"], 2)
         self.assertEqual(body["verification"]["rename_check"], "passed")
 
+    def test_an_app_renames_keys_across_its_scripts(self):
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        # `r` is made in one script and read by `g` in another; the page's inline script reads `g`.
+        lib = "function g(b){return b.h*b.w}\n"
+        main = "var r={h:2,w:3};console.log(g(r));\n"
+        page = {"html": "<script src=lib.js></script><script src=main.js></script><script>window.ready=typeof g</script>"}
+        status, body = self.post(url, {"assets": [{"code": lib, "filename": "lib.js"}, {"code": main, "filename": "main.js"}], "page": page})
+        self.assertEqual(status, 200, body)
+        lib_out, main_out = body["results"]
+        self.assertEqual((lib_out["origin"], main_out["origin"]), ("recovered", "recovered"), body)
+        self.assertIn("return rect.height * rect.width", lib_out["source_map"]["sourcesContent"][0])
+        self.assertIn("height: 2", main_out["source_map"]["sourcesContent"][0])
+        # The inline script names `g`: it keeps its name.
+        self.assertIn("function g(rect)", lib_out["source_map"]["sourcesContent"][0])
+        self.assertEqual(lib_out["verification"]["source_map"], "passed")
+        # Without the reader, `g`'s argument comes from outside and its keys stay.
+        status, alone = self.post(url, {"code": lib, "filename": "lib.js"})
+        self.assertIn("rect.h * rect.w", alone["source_map"]["sourcesContent"][0])
+
+    def test_app_requests_are_validated(self):
+        _, url = self.start(["--mock-mode"])
+        for body in ({"assets": []}, {"assets": [{"code": "x", "mode": "auto"}]}, {"assets": [{"code": "x"}], "filename": "a.js"},
+                     {"assets": [{"code": "x", "filename": "a.js"}, {"code": "y", "filename": "a.js"}]}):
+            self.assertEqual(self.post(url, body)[0], 400, body)
+        status, body = self.post(url, {"assets": [{"code": "var a=1", "filename": "a.js"}, {"code": "var b=a", "filename": "b.js"}]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([r["origin"] for r in body["results"]], ["normalized", "normalized"])
+
     def test_a_new_build_reuses_the_previous_recovery_of_unchanged_units(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
         _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])

@@ -193,7 +193,97 @@ class StructuralRestorer:
 
         `prior` ({code, source_map}) is a previous build of the same asset and its map: units the
         new build did not change take their previous recovery when it verifies, without a model call.
+        A lone asset is not closed: its exports and chunks may be used by code it does not see.
         """
+        ctx = self.recover_asset(code, filename=filename, page=page, screenshot_path=screenshot_path,
+                                 screenshot_data_url=screenshot_data_url, prior=prior)
+        if not ctx.get("ok"):
+            return ctx
+        assembled = self.rpc.call("structural-assemble", ctx["assemble"])
+        return self._complete(ctx, assembled, verify_parity=verify_parity, parity_harness=parity_harness,
+                              function_probes=function_probes)
+
+    def restore_app(
+        self,
+        assets: list[dict[str, Any]],
+        *,
+        page: dict[str, Any] | None = None,
+        screenshot_path: str | None = None,
+        screenshot_data_url: str | None = None,
+        read_only: list[dict[str, Any]] | None = None,
+        workers: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Restore every script of one app together.
+
+        `assets`: `[{code, filename, prior?, verify_parity?, parity_harness?, function_probes?}]`;
+        `read_only`: `[{code, filename?}]`, the app's other scripts (inline scripts of the page,
+        assets kept as shipped): read, never edited. Assets are recovered concurrently; then the
+        top-level names classic scripts share keep their names, and property keys are planned
+        across all scripts at once, so a key or export is renamed in every file that touches it
+        when all of them are present and nothing outside reads it. Returns one result per asset,
+        as `restore_asset` gives it.
+        """
+        read_only = [r for r in (read_only or []) if isinstance(r, dict) and r.get("code")]
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(assets) or 1))) as pool:
+            ctxs = list(pool.map(lambda a: self.recover_asset(
+                a["code"], filename=a.get("filename") or "app.js", page=page, screenshot_path=screenshot_path,
+                screenshot_data_url=screenshot_data_url, prior=a.get("prior")), assets))
+        # Names each script shares with the others (its globals; the shipped text where recovery failed).
+        texts = [c["lifted_code"] if c.get("ok") else a["code"] for a, c in zip(assets, ctxs)] + [r["code"] for r in read_only]
+        shared = [self.rpc.call("script-globals", {"code": t}) for t in texts]
+        names = [set(g.get("declared") or []) | set(g.get("free") or []) for g in shared]
+        prepared: dict[int, dict[str, Any]] = {}
+        for i, c in enumerate(ctxs):
+            if not c.get("ok"):
+                continue
+            foreign = set().union(*(n for j, n in enumerate(names) if j != i)) if len(names) > 1 else None
+            c["assemble"]["foreign_globals"] = sorted(foreign) if foreign is not None else None
+            prep = self.rpc.call("structural-assemble-prepare", c["assemble"])
+            if prep.get("ok"):
+                prepared[i] = prep
+        # Keys across the app: recovered assets in their renamed form, the rest as shipped, read-only.
+        files: list[dict[str, Any]] = []
+        proposals: list[dict[str, Any]] = []
+        for i, a in enumerate(assets):
+            if i in prepared:
+                files.append({"code": prepared[i]["display_code"], "path": a.get("filename"), "editable": True})
+                proposals += [{**p, "file": len(files) - 1} for p in prepared[i].get("property_proposals") or []]
+            else:
+                files.append({"code": a["code"], "path": a.get("filename"), "editable": False})
+        for r in read_only:
+            files.append({"code": r["code"], "path": r.get("filename"), "editable": False})
+        plan = self.rpc.call("app-property-plan", {"files": files, "proposals": proposals}) if prepared else {}
+        results: list[dict[str, Any]] = []
+        for i, (a, c) in enumerate(zip(assets, ctxs)):
+            if not c.get("ok"):
+                results.append(c)
+                continue
+            if i not in prepared:
+                results.append({"ok": False, "error": "structural_assemble_failed"})
+                continue
+            edits = (plan.get("edits") or [])[i] if plan.get("ok") else []
+            mine = {f["from"]: f["to"] for f in plan.get("families") or [] if i in (f.get("files") or [])} if plan.get("ok") else {}
+            assembled = self.rpc.call("structural-assemble-finish", {
+                **c["assemble"], "prepared": prepared[i], "property_edits": edits,
+                "properties": {"applied": mine, "families": [f for f in plan.get("families") or [] if i in (f.get("files") or [])],
+                               "skipped": plan.get("skipped") or {}},
+            })
+            results.append(self._complete(c, assembled, verify_parity=bool(a.get("verify_parity")),
+                                          parity_harness=str(a.get("parity_harness") or ""),
+                                          function_probes=a.get("function_probes") or []))
+        return results
+
+    def recover_asset(
+        self,
+        code: str,
+        *,
+        filename: str = "app.js",
+        page: dict[str, Any] | None = None,
+        screenshot_path: str | None = None,
+        screenshot_data_url: str | None = None,
+        prior: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Everything before assembly: lift, cluster, ask the model, assess every unit."""
         default_vp = _default_virtual_path(filename)
         prep = self.rpc.call("structural-prepare", prepare_request(
             code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
@@ -444,9 +534,17 @@ class StructuralRestorer:
                             for target in sym_to_cids.get(cs.get("caller") or "", ()):
                                 wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "restored": (known_connected.get(u["emitted_name"]) or {}).get("restored_name")})
 
-        assembled = self.rpc.call(
-            "structural-assemble",
-            {
+        return {
+            "ok": True,
+            "code": code,
+            "lifted_code": lifted_code,
+            "prep": prep,
+            "clusters": clusters,
+            "unit_results": unit_results,
+            "unit_outcomes": unit_outcomes,
+            "stats": stats,
+            "prior": bool(prior),
+            "assemble": {
                 "shipped": code,
                 "filename": filename,
                 "default_virtual_path": default_vp,
@@ -458,7 +556,13 @@ class StructuralRestorer:
                 "property_renames": list(property_renames.values()),
                 "type_registry": type_registry,
             },
-        )
+        }
+
+    def _complete(self, ctx: dict[str, Any], assembled: dict[str, Any], *, verify_parity: bool = False,
+                  parity_harness: str = "", function_probes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """The result for an assembled asset: verification, optional runtime parity, stats."""
+        code, prep, clusters, unit_results = ctx["code"], ctx["prep"], ctx["clusters"], ctx["unit_results"]
+        unit_outcomes, stats, prior = ctx["unit_outcomes"], ctx["stats"], ctx["prior"]
         if not assembled.get("ok") or not assembled.get("source_map"):
             return {"ok": False, "error": assembled.get("error") or "source_map_assembly_failed"}
 

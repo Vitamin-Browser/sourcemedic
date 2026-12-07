@@ -59,4 +59,12 @@ export function createClient(options?: {
   health(options?: { signal?: AbortSignal }): Promise<Data & { ok: true; models: Record<string, Data> }>;
   /** Whole-bundle structural restoration -> validated Source Map v3 for one shipped asset. */
   map(input: MapInput, options?: { signal?: AbortSignal }): Promise<MapResult>;
+  /**
+   * Map an app's scripts in one request: property keys and exports are restored in every file that
+   * touches them, and the page's inline scripts are read. One result per asset, in order.
+   */
+  mapApp(input: AppMapInput, options?: { signal?: AbortSignal }): Promise<(MapResult | AppMapFailure)[]>;
 };
+type AssetField = 'code' | 'filename' | 'sourcemap' | 'prior' | 'verifyParity' | 'parityHarness' | 'functionProbes';
+export type AppMapInput = Omit<MapInput, AssetField> & { assets: Pick<MapInput, AssetField>[] };
+export type AppMapFailure = Data & { ok: false; filename: string; error: string; attempts?: Data[] };

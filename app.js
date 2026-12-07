@@ -181,7 +181,34 @@ export async function loadPriorOutput(dir) {
   return { find: (p) => byPath.get(p) || byPath.get(unhashed(p)) || null, size: byPath.size };
 }
 
-export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult, prior } = {}) {
+/**
+ * Map every asset. With a client that maps apps (`client.mapApp`) the assets go in one request, so
+ * keys and exports shared between scripts are restored across them; a service that does not take
+ * app requests (HTTP 400) gets one request per asset, `concurrency` at a time.
+ */
+export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult, prior, app = true } = {}) {
+  if (app && typeof client.mapApp === 'function' && assets.length > 1) {
+    // Parity options belong to each asset; the rest are shared.
+    const { verifyParity, parityHarness, functionProbes, ...shared } = options;
+    const perAsset = Object.fromEntries(Object.entries({ verifyParity, parityHarness, functionProbes }).filter(([, v]) => v !== undefined));
+    const request = assets.map((asset) => {
+      const previous = prior?.find(asset.path);
+      return { code: asset.code, filename: asset.path, ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}),
+        ...(previous ? { prior: previous } : {}), ...perAsset };
+    });
+    try {
+      const results = (await client.mapApp({ ...shared, ...(page ? { page } : {}), assets: request }))
+        .map((r, i) => (r.ok ? r : { ...r, filename: r.filename ?? assets[i].path }));
+      results.forEach((r, i) => onResult?.(assets[i], r, i));
+      return results;
+    } catch (error) {
+      if (error.status !== 400) return assets.map((asset, i) => {
+        const r = { ok: false, filename: asset.path, error: error.message, code: error.code };
+        onResult?.(asset, r, i);
+        return r;
+      });
+    }
+  }
   const results = new Array(assets.length);
   let next = 0;
   async function worker() {

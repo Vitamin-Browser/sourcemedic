@@ -17,7 +17,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import remapping from '@jridgewell/remapping';
@@ -48,7 +48,6 @@ function composeMaps(outer, inner) {
 }
 
 async function dispatch(method, params = {}) {
-  const useDeobf = params.deobfuscate !== false;
   switch (method) {
     case 'ping':
       return { ok: true, pong: true };
@@ -204,168 +203,206 @@ async function dispatch(method, params = {}) {
       return { ok: true, ...assessment, feedback: unitFeedback(params.unit_id || 'unit', assessment) };
     }
     case 'structural-assemble': {
-      const shipped = String(params.shipped || '');
-      const filename = String(params.filename || 'app.js');
-      const liftedCode = String(params.lifted_code || shipped);
-      const unitResults = params.unit_results || {};
-      const unitSpans = params.unit_spans || {};
-      const rawModules = Array.isArray(params.modules) ? params.modules : [];
-      const fallbackPath = params.default_virtual_path || 'src/app.js';
-
-      // Outermost, non-overlapping units whose recorded text is exactly their span of the lifted code.
-      const spans = Object.values(unitSpans).filter(sp => sp && sp.end > sp.start).sort((a, b) => a.start - b.start || b.end - a.end);
-      const chosen = [];
-      let cursor = 0;
-      let spliceMismatch = 0;
-      for (const sp of spans) {
-        if (sp.start < cursor) continue;
-        if (typeof sp.code === 'string' && liftedCode.slice(sp.start, sp.end) !== sp.code) { spliceMismatch++; continue; }
-        chosen.push(sp);
-        cursor = sp.end;
-      }
-      // Splice the chosen units in; record where each one lands.
-      const splice = (pick) => {
-        let out = '';
-        let at = 0;
-        const where = {};
-        for (const sp of chosen) {
-          out += liftedCode.slice(at, sp.start);
-          const piece = pick(unitResults[sp.id]) ?? liftedCode.slice(sp.start, sp.end);
-          where[sp.id] = { start: out.length, end: out.length + piece.length };
-          out += piece;
-          at = sp.end;
-        }
-        return { code: out + liftedCode.slice(at), where };
-      };
-      // `verified`: proven, named-only and original units (statically checked); `display`: also
-      // the runtime-tested rewrites. Free and declared names are still the originals in both.
-      const verified = splice(r => r?.verified_code ?? r?.code);
-      const display = splice(r => r?.code);
-
-      // Names, resolved to bindings from each proposing unit's position; both versions must accept
-      // the same set, and the verified one is checked over the whole file.
-      const proposalsFor = (version, keys) => (params.symbol_renames || [])
-        .filter(p => p && (!keys || keys.has(p.key)))
-        .map(p => ({ ...p, anchor: p.unit ? version.where[p.unit]?.start : undefined }))
-        .filter(p => !p.unit || p.anchor != null);
-      let keys = null;
-      let rv;
-      let rd;
-      for (let round = 0; round < 3; round++) {
-        rv = applyScopedRenames(verified.code, proposalsFor(verified, keys));
-        rd = applyScopedRenames(display.code, proposalsFor(display, new Set(Object.keys(rv.applied))));
-        if (Object.keys(rd.applied).length === Object.keys(rv.applied).length) break;
-        keys = new Set(Object.keys(rd.applied));
-      }
-      const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
-      const renamed = renameCheck.ok && rd.ok;
-      const renames = renamed ? rv.applied : {};
-      // Property names: each proposal votes for the key families (sites that may touch the same
-      // objects, across modules) with a site in the unit that proposed it; families are renamed
-      // in the output file where the whole-file value flow keeps their objects inside the file,
-      // and the edit is checked to rename keys and nothing else.
-      let displayCode = renamed ? rd.code : display.code;
-      const bindingMap = renamed ? rd.map : (o) => o;
+      // One asset on its own: prepare, rename its keys file-wide, finish.
+      const prepared = prepareAssembly(params);
+      let edits = [];
       let props = { applied: {}, families: [], skipped: {} };
-      let propertyMap = (o) => o;
-      if ((params.property_renames || []).length) {
-        const anchored = params.property_renames.map((p) => {
-          const w = p?.unit ? display.where[p.unit] : null;
-          return w ? { ...p, start: bindingMap(w.start), end: bindingMap(w.end) } : p;
-        });
-        props = renameFileProperties(displayCode, anchored);
-        if (props.families.length) { displayCode = props.code; propertyMap = props.map; }
+      if (prepared.property_proposals.length) {
+        const r = renameFileProperties(prepared.display_code, prepared.property_proposals);
+        if (r.families.length) edits = r.edits;
+        props = r;
       }
-      const at = (o) => propertyMap(bindingMap(o));
-      const pretty = (code) => {
-        const ast = safeParseAst(code);
-        return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : code;
-      };
-      const finalCode = pretty(displayCode);
-      const wholeFile = {
-        splice_checked_units: chosen.length,
-        splice_mismatches: spliceMismatch,
-        renames_applied: Object.keys(renames).length,
-        renames_adjusted: Object.keys(rv.adjusted || {}).length,
-        renames_skipped: rv.skipped || {},
-        locals_moved: rv.locals_moved || 0,
-        properties_renamed: props.applied,
-        property_families_renamed: props.families.length,
-        properties_skipped: props.skipped,
-        rename_check: renameCheck.ok ? 'passed' : `failed: ${renameCheck.error}`,
-      };
-
-      // Module views: slices of the renamed file (each module's units, the rest in the last one).
-      let outModules = [];
-      const typeMap = (params.type_registry || {}).types || {};
-      if (rawModules.length <= 1) {
-        outModules = [{ path: rawModules[0]?.path || fallbackPath, code: finalCode, id: rawModules[0]?.id || 'mod_0' }];
-      } else {
-        const slice = (start, end) => displayCode.slice(at(start), at(end));
-        const owned = new Set();
-        for (const m of rawModules) {
-          const parts = [];
-          if (m.summary) parts.push(`/** ${m.summary} */`);
-          const modUnitIds = m.unitIds || [];
-          for (const [, trec] of Object.entries(typeMap)) {
-            if (trec?.name && (trec.unitIds || []).some(id => modUnitIds.includes(id))) {
-              parts.push(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
-            }
-          }
-          for (const uid of modUnitIds) {
-            const w = display.where[uid];
-            if (!w) continue;
-            owned.add(uid);
-            const piece = slice(w.start, w.end);
-            if (piece.trim()) parts.push(pretty(piece));
-          }
-          if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n') });
-        }
-        // Everything outside the units (wrappers, entry statements) goes with the last module.
-        let entry = '';
-        let cursor2 = 0;
-        for (const sp of chosen) {
-          const w = display.where[sp.id];
-          if (!owned.has(sp.id)) continue;
-          entry += slice(cursor2, w.start).trim() ? slice(cursor2, w.start) + '\n' : '';
-          cursor2 = w.end;
-        }
-        const tail = displayCode.slice(at(cursor2));
-        if (tail.trim()) entry += tail;
-        if (entry.trim() && outModules.length) outModules[outModules.length - 1].code += '\n\n' + entry.trim();
-        // If slicing units out of compound statements or wrappers left any unparseable module,
-        // keep the clean, parseable single-file view so DevTools and map alignment cover 100% of code.
-        if (outModules.some(m => !safeParseAst(m.code))) {
-          outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
-        }
-      }
-      if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
-
-      const built = buildShippedMap({
-        shipped,
-        file: filename.split('/').pop() || 'shipped.js',
-        modules: outModules.map(m => ({ path: m.path, code: m.code })),
-      });
-      const readable = outModules.map(m => ({
-        virtualPath: m.path,
-        map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true }),
-      }));
-      return {
-        ok: Boolean(built.map),
-        code: finalCode,
-        modules: outModules,
-        source_map: built.map,
-        source_map_report: built.report,
-        readable,
-        renames,
-        whole_file: wholeFile,
-      };
+      return finishAssembly(params, prepared, edits, props);
     }
+    case 'structural-assemble-prepare':
+      // An app's asset, before its keys are planned with the others: splice, rename bindings.
+      return { ok: true, ...prepareAssembly(params) };
+    case 'app-property-plan': {
+      // Key families across all of an app's scripts; edits per file.
+      const files = (params.files || []).map((f) => ({ code: String(f.code || ''), path: f.path ?? null, editable: f.editable !== false }));
+      const r = renameAppProperties(files, params.proposals || [], { closed: params.closed !== false });
+      return { ok: true, edits: r.files.map((f) => f.edits), applied: r.applied, families: r.families, skipped: r.skipped };
+    }
+    case 'structural-assemble-finish':
+      return finishAssembly(params, params.prepared, params.property_edits || [], params.properties || { applied: {}, families: [], skipped: {} });
+    case 'script-globals':
+      return { ok: true, ...scriptGlobals(String(params.code || '')) };
     case 'verify-runtime':
       return checkRuntimeParity(params.orig_code || '', params.ren_code || '', params.options || {});
     default:
       return { ok: false, error: `Unknown RPC method: ${method}` };
   }
+}
+
+// Assembly of one asset, in two halves around its property keys (planned for the file alone, or
+// with the app's other scripts). Everything `prepareAssembly` returns is plain data.
+function prepareAssembly(params) {
+  const liftedCode = String(params.lifted_code || params.shipped || '');
+  const unitResults = params.unit_results || {};
+  const unitSpans = params.unit_spans || {};
+  // Outermost, non-overlapping units whose recorded text is exactly their span of the lifted code.
+  const spans = Object.values(unitSpans).filter(sp => sp && sp.end > sp.start).sort((a, b) => a.start - b.start || b.end - a.end);
+  const chosen = [];
+  let cursor = 0;
+  let spliceMismatch = 0;
+  for (const sp of spans) {
+    if (sp.start < cursor) continue;
+    if (typeof sp.code === 'string' && liftedCode.slice(sp.start, sp.end) !== sp.code) { spliceMismatch++; continue; }
+    chosen.push(sp);
+    cursor = sp.end;
+  }
+  // Splice the chosen units in; record where each one lands.
+  const splice = (pick) => {
+    let out = '';
+    let at = 0;
+    const where = {};
+    for (const sp of chosen) {
+      out += liftedCode.slice(at, sp.start);
+      const piece = pick(unitResults[sp.id]) ?? liftedCode.slice(sp.start, sp.end);
+      where[sp.id] = { start: out.length, end: out.length + piece.length };
+      out += piece;
+      at = sp.end;
+    }
+    return { code: out + liftedCode.slice(at), where };
+  };
+  // `verified`: proven, named-only and original units (statically checked); `display`: also
+  // the runtime-tested rewrites. Free and declared names are still the originals in both.
+  const verified = splice(r => r?.verified_code ?? r?.code);
+  const display = splice(r => r?.code);
+  // Top-level names the page's other scripts share keep their names, and are not taken.
+  const foreignGlobals = Array.isArray(params.foreign_globals) ? new Set(params.foreign_globals) : null;
+
+  // Names, resolved to bindings from each proposing unit's position; both versions must accept
+  // the same set, and the verified one is checked over the whole file.
+  const proposalsFor = (version, keys) => (params.symbol_renames || [])
+    .filter(p => p && (!keys || keys.has(p.key)))
+    .map(p => ({ ...p, anchor: p.unit ? version.where[p.unit]?.start : undefined }))
+    .filter(p => !p.unit || p.anchor != null);
+  let keys = null;
+  let rv;
+  let rd;
+  for (let round = 0; round < 3; round++) {
+    rv = applyScopedRenames(verified.code, proposalsFor(verified, keys), { foreignGlobals });
+    rd = applyScopedRenames(display.code, proposalsFor(display, new Set(Object.keys(rv.applied))), { foreignGlobals });
+    if (Object.keys(rd.applied).length === Object.keys(rv.applied).length) break;
+    keys = new Set(Object.keys(rd.applied));
+  }
+  const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
+  const renamed = renameCheck.ok && rd.ok;
+  const bindingMap = renamed ? rd.map : (o) => o;
+  const where = {};
+  for (const [id, w] of Object.entries(display.where)) where[id] = { start: bindingMap(w.start), end: bindingMap(w.end) };
+  // Property names: each proposal votes for the key families with a site in the unit that
+  // proposed it (its range in the display code).
+  const propertyProposals = (params.property_renames || []).filter(Boolean).map((p) => {
+    const w = p.unit ? where[p.unit] : null;
+    return w ? { ...p, start: w.start, end: w.end } : p;
+  });
+  return {
+    display_code: renamed ? rd.code : display.code,
+    where,
+    chosen: chosen.map((sp) => sp.id),
+    renames: renamed ? rv.applied : {},
+    property_proposals: propertyProposals,
+    whole_file: {
+      splice_checked_units: chosen.length,
+      splice_mismatches: spliceMismatch,
+      renames_applied: renamed ? Object.keys(rv.applied).length : 0,
+      renames_adjusted: Object.keys(rv.adjusted || {}).length,
+      renames_skipped: rv.skipped || {},
+      locals_moved: rv.locals_moved || 0,
+      rename_check: renameCheck.ok ? 'passed' : `failed: ${renameCheck.error}`,
+    },
+  };
+}
+
+// The renamed file with its property edits, its module views and its source maps.
+function finishAssembly(params, prepared, propertyEdits, props) {
+  const shipped = String(params.shipped || '');
+  const filename = String(params.filename || 'app.js');
+  const rawModules = Array.isArray(params.modules) ? params.modules : [];
+  const fallbackPath = params.default_virtual_path || 'src/app.js';
+  let displayCode = prepared.display_code;
+  let at = (o) => o;
+  if (propertyEdits.length) ({ code: displayCode, map: at } = applyEdits(displayCode, propertyEdits));
+  const where = prepared.where;
+  const pretty = (code) => {
+    const ast = safeParseAst(code);
+    return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : code;
+  };
+  const finalCode = pretty(displayCode);
+  const wholeFile = {
+    ...prepared.whole_file,
+    properties_renamed: propertyEdits.length ? props.applied : {},
+    property_families_renamed: propertyEdits.length ? props.families.length : 0,
+    properties_skipped: props.skipped || {},
+  };
+
+  // Module views: slices of the renamed file (each module's units, the rest in the last one).
+  let outModules = [];
+  const typeMap = (params.type_registry || {}).types || {};
+  if (rawModules.length <= 1) {
+    outModules = [{ path: rawModules[0]?.path || fallbackPath, code: finalCode, id: rawModules[0]?.id || 'mod_0' }];
+  } else {
+    const slice = (start, end) => displayCode.slice(at(start), at(end));
+    const owned = new Set();
+    for (const m of rawModules) {
+      const parts = [];
+      if (m.summary) parts.push(`/** ${m.summary} */`);
+      const modUnitIds = m.unitIds || [];
+      for (const [, trec] of Object.entries(typeMap)) {
+        if (trec?.name && (trec.unitIds || []).some(id => modUnitIds.includes(id))) {
+          parts.push(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
+        }
+      }
+      for (const uid of modUnitIds) {
+        const w = where[uid];
+        if (!w) continue;
+        owned.add(uid);
+        const piece = slice(w.start, w.end);
+        if (piece.trim()) parts.push(pretty(piece));
+      }
+      if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n') });
+    }
+    // Everything outside the units (wrappers, entry statements) goes with the last module.
+    let entry = '';
+    let cursor2 = 0;
+    for (const id of prepared.chosen) {
+      const w = where[id];
+      if (!owned.has(id)) continue;
+      entry += slice(cursor2, w.start).trim() ? slice(cursor2, w.start) + '\n' : '';
+      cursor2 = w.end;
+    }
+    const tail = displayCode.slice(at(cursor2));
+    if (tail.trim()) entry += tail;
+    if (entry.trim() && outModules.length) outModules[outModules.length - 1].code += '\n\n' + entry.trim();
+    // If slicing units out of compound statements or wrappers left any unparseable module,
+    // keep the clean, parseable single-file view so DevTools and map alignment cover 100% of code.
+    if (outModules.some(m => !safeParseAst(m.code))) {
+      outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+    }
+  }
+  if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+
+  const built = buildShippedMap({
+    shipped,
+    file: filename.split('/').pop() || 'shipped.js',
+    modules: outModules.map(m => ({ path: m.path, code: m.code })),
+  });
+  const readable = outModules.map(m => ({
+    virtualPath: m.path,
+    map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true }),
+  }));
+  return {
+    ok: Boolean(built.map),
+    code: finalCode,
+    modules: outModules,
+    source_map: built.map,
+    source_map_report: built.report,
+    readable,
+    renames: prepared.renames,
+    whole_file: wholeFile,
+  };
 }
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

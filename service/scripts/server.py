@@ -219,6 +219,7 @@ class ModelServerRuntime:
             "capabilities": {
                 "runtime_isolation": self.isolation.get("available"),
                 "runtime_isolation_error": None if self.isolation.get("available") else self.isolation.get("error"),
+                "app_mapping": True,
             },
             "release_manifest": (
                 {
@@ -272,6 +273,9 @@ class ModelServerRuntime:
         self.map_service.isolation = value
 
     def handle_map(self, body: dict[str, Any]) -> dict[str, Any]:
+        # `{assets: [...]}` maps an app's scripts together; otherwise one asset.
+        if isinstance(body, dict) and "assets" in body:
+            return self.map_service.map_app(body)
         return self.map_service.map_asset(body)
 
 
@@ -437,7 +441,8 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             runtime.begin_request()
             try:
                 out = runtime.handle_map(body)
-                succeeded = out.get("ok") is not False
+                # An app request succeeds when any of its assets was mapped; each result says which.
+                succeeded = out.get("ok") is not False or any(r.get("ok") for r in out.get("results") or [])
                 if not runtime.mock_mode:
                     runtime.record_inference(succeeded)
                 self._send_json(200 if succeeded else 422, out, route)

@@ -205,9 +205,9 @@ const client = createClient({
   apiKey: process.env.SOURCEMEDIC_API_KEY,
 });
 
-// Map an entire web app
+// Map an entire web app (one request: keys and exports shared between scripts are restored in all of them)
 const { assets, page } = await collectFromUrl('https://app.example.com/');
-const results = await mapAssets(client, assets, { page, concurrency: 4 });
+const results = await mapAssets(client, assets, { page });
 await writeMapOutput('maps', assets, results);
 
 // Or map a single script directly
@@ -223,8 +223,8 @@ const { origin, source_map, report } = await client.map({
 
 | Endpoint | Purpose |
 | --- | --- |
-| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. |
-| `GET /v1/health` | Service status, backend info, and `capabilities.runtime_isolation`. |
+| `POST /v1/map` | Map one shipped JS asset (`code`, optional `filename`, `sourcemap`, `page`, `screenshot_data_url`, `mode`, `verify_parity`, `function_probes`, `parity_harness`). Returns `sourcemedic.map.v1`. With `assets: [{code, filename, ...}]` instead of `code`, maps an app's scripts together and returns `results`, one per asset. |
+| `GET /v1/health` | Service status, backend info, `capabilities.runtime_isolation` and `capabilities.app_mapping`. |
 | `GET /metrics` | Prometheus metrics (requests, latencies, readiness, isolation, drain state). |
 
 See the [OpenAPI 3.1 specification](docs/openapi.json) and [integration guide](docs/integration.md) for full request/response schemas and authentication details.

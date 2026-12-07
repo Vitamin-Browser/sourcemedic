@@ -135,7 +135,9 @@ function isAuthorizedCssStringRewrite(origVal, renVal, allowedCssMap) {
  * Assign deterministic De Bruijn coordinates `(scopeIdx, declIdx)` to every lexical binding
  * and collect an ordered list of ALL identifier binding edges `(kind, binderCoord | free:name, name, line)`.
  */
-function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProgramBindings = false, hazards = true } = {}) {
+// `surfaceRenames` (key node start -> name): export and import names an authorized key rename
+// changes, applied to this side's surface.
+function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProgramBindings = false, hazards = true, surfaceRenames = null } = {}) {
   const scopeToIdx = new Map();
   let nextScope = 0;
   const bindingToCoord = new Map(); // BabelBinding -> "s{i}:d{j}"
@@ -310,7 +312,7 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
         const src = String(n.source?.value || '');
         for (const sp of n.specifiers || []) {
           if (t.isImportSpecifier(sp)) {
-            const impName = t.isIdentifier(sp.imported) ? sp.imported.name : sp.imported.value;
+            const impName = surfaceRenames?.get(sp.imported.start) ?? (t.isIdentifier(sp.imported) ? sp.imported.name : sp.imported.value);
             importSurface.push({ source: src, imported: impName });
           } else if (t.isImportDefaultSpecifier(sp)) {
             importSurface.push({ source: src, imported: 'default' });
@@ -329,7 +331,7 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
         }
         for (const sp of n.specifiers || []) {
           if (t.isExportSpecifier(sp)) {
-            const expName = t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value;
+            const expName = surfaceRenames?.get(sp.exported.start) ?? (t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value);
             exportedNames.push(expName);
           }
         }
@@ -883,7 +885,7 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     }
   }
 
-  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources, observableProgramBindings });
+  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources, observableProgramBindings, surfaceRenames: propSiteRenames });
   const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources, hazards: false });
   const unsat = [];
   if (sourceTextChanged) unsat.push({ kind: "observed_source_text_changed" });

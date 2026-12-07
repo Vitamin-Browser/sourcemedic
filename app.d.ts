@@ -16,6 +16,8 @@ export function mapAssets(client: ReturnType<typeof createClient>, assets: AppAs
   onResult?: (asset: AppAsset, result: MapResult | { ok: false; filename: string; error: string }, index: number) => void;
   /** An earlier run (`loadPriorOutput`): each script it recovered is sent as `prior`. */
   prior?: PriorOutput;
+  /** Map the assets in one app request (default true; a service without app mapping gets one request per asset). */
+  app?: boolean;
 }): Promise<(MapResult | { ok: false; filename: string; error: string })[]>;
 export type PriorOutput = { find(path: string): { code: string; source_map: Record<string, unknown> } | null; size: number };
 /** The recovered maps an earlier `writeMapOutput` run wrote, matched by path (content hashes in file names ignored). */

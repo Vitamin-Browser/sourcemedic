@@ -106,6 +106,15 @@ document](openapi.json) describes every field. The [Node](../examples/map.mjs)
 and [Python](../examples/map.py) examples map one file, optionally with its
 previous build.
 
+To map an app's scripts together, send `assets: [{code, filename, sourcemap?,
+prior?, verify_parity?, ...}]` instead of `code`, with the shared options
+(`page`, `mode`, `allow_tested`, ...) beside it. Property keys and exports that
+cross scripts are then restored in every script that uses them, and the page's
+inline scripts (from `page.html`) are read. The response has `results`, one map
+result per asset, in order; it is HTTP 200 when any asset was mapped.
+`capabilities.app_mapping` in `/v1/health` says whether a service takes app
+requests. The CLI and `mapAssets` send one.
+
 ## Read the results
 
 A map result has schema `sourcemedic.map.v1` and `ok: true`. `origin` says where

@@ -128,3 +128,29 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(renameFileProperties(wp4, [{ from: 'a', to: 'config' }, { from: 'z', to: 'zoom' }]).code.includes('n.d(t,"config",function(){return r});var r={zoom:1}},function(e,t,n){var o=n(0);console.log(o.config.zoom)}'));
   console.log('PASS property keys are restored where objects stay inside the file, family by family and across modules');
 }
+
+// An app: keys renamed across files, export and import names included; read-only files pin.
+{
+  const { renameAppProperties, renameFileProperties } = await import('../src/structural_rename.mjs');
+  const a = 'var o={h:1};export {o as A};';
+  const b = 'import {A as cfg} from "./a.js";console.log(cfg.h);';
+  const r = renameAppProperties([{ code: a, path: 'a.js' }, { code: b, path: 'b.js' }], [{ file: 1, from: 'h', to: 'height' }, { file: 1, from: 'A', to: 'config' }]);
+  assert.equal(r.files[0].code, 'var o={height:1};export {o as config};');
+  assert.equal(r.files[1].code, 'import {config as cfg} from "./a.js";console.log(cfg.height);');
+  // Shorthand specifiers keep the local name; the binding a module exports names its key.
+  const r2 = renameAppProperties([{ code: 'var total={h:1};export {total as T};', path: 'a.js' }, { code: 'import {T} from "./a.js";console.log(T.h)', path: 'b.js' }], []);
+  assert.equal(r2.files[0].code, 'var total={h:1};export {total as total};');
+  assert.equal(r2.files[1].code, 'import {total as T} from "./a.js";console.log(T.h)');
+  // Classic scripts share their globals; an inline script of the page is read, never edited.
+  const s1 = 'var store={h:1};';
+  const s2 = 'console.log(store.h);';
+  assert.equal(renameAppProperties([{ code: s1 }, { code: s2 }], [{ file: 1, from: 'h', to: 'height' }]).files.map((f) => f.code).join('|'), 'var store={height:1};|console.log(store.height);');
+  const ro = renameAppProperties([{ code: s1 }, { code: s2, editable: false }], [{ file: 0, from: 'h', to: 'height' }]);
+  assert.equal(ro.files[0].code, s1);
+  assert.equal(ro.skipped.h, 'site_in_read_only_file');
+  // Alone, a module's exports are the outside's.
+  assert.equal(renameFileProperties(a, [{ from: 'h', to: 'height' }]).code, a);
+  // A key next to a readable name takes it when no proposal names it.
+  assert.equal(renameFileProperties('var width=3,o={w:width};console.log(o.w)', []).code, 'var width=3,o={width:width};console.log(o.width)');
+  console.log('PASS app keys are renamed across files, export and import names included');
+}

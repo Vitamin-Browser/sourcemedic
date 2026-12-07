@@ -13,11 +13,47 @@ const mapped = {
 };
 const clientFor = (result, status = 200) => createClient({ fetch: async () => Response.json(result, { status }) });
 
-test('client exposes health and map only (manifest-rename heal API is removed)', () => {
+test('client exposes health, map and mapApp', () => {
   const client = clientFor(mapped);
-  assert.equal(typeof client.health, 'function');
-  assert.equal(typeof client.map, 'function');
-  assert.equal(client.heal, undefined);
+  assert.deepEqual(Object.keys(client).sort(), ['health', 'map', 'mapApp']);
+});
+
+test('maps an app in one request, with per-asset and shared options split', async () => {
+  let sent;
+  const client = createClient({
+    fetch: async (url, init) => {
+      sent = JSON.parse(init.body);
+      return Response.json({ ok: false, results: [mapped, { ok: false, filename: 'b.js', error: 'no_source_map' }] });
+    },
+  });
+  const results = await client.mapApp({ mode: 'auto', allowTested: false, page: { html: '<p>' },
+    assets: [{ code: 'a', filename: 'a.js', verifyParity: true }, { code: 'b', filename: 'b.js' }] });
+  assert.deepEqual(sent, { mode: 'auto', allow_tested: false, page: { html: '<p>' },
+    assets: [{ code: 'a', filename: 'a.js', verify_parity: true }, { code: 'b', filename: 'b.js' }] });
+  assert.equal(results[0].origin, 'recovered');
+  assert.equal(results[1].ok, false);
+  await assert.rejects(client.mapApp({ assets: [{ code: 'a', mode: 'auto' }] }), TypeError);
+  await assert.rejects(client.mapApp({ assets: [{ code: 'a' }], filename: 'x.js' }), TypeError);
+  await assert.rejects(clientFor({ results: [mapped] }).mapApp({ assets: [{ code: 'a' }, { code: 'b' }] }), { code: 'invalid_response' });
+});
+
+test('mapAssets sends one app request, and falls back per asset when the service refuses it', async () => {
+  const { mapAssets } = await import('./app.js');
+  const assets = [{ path: 'a.js', code: 'a' }, { path: 'b.js', code: 'b' }];
+  const bodies = [];
+  const appClient = createClient({ fetch: async (url, init) => { bodies.push(JSON.parse(init.body)); return Response.json({ ok: true, results: [mapped, mapped] }); } });
+  assert.equal((await mapAssets(appClient, assets, { options: { verifyParity: true, mode: 'auto' } })).length, 2);
+  assert.equal(bodies.length, 1);
+  assert.deepEqual(bodies[0].assets.map((a) => a.verify_parity), [true, true]);
+  assert.equal(bodies[0].mode, 'auto');
+  const old = [];
+  const oldClient = createClient({ fetch: async (url, init) => {
+    const body = JSON.parse(init.body);
+    old.push(body);
+    return body.assets ? Response.json({ ok: false, error: 'unknown map option: assets' }, { status: 400 }) : Response.json(mapped);
+  } });
+  assert.equal((await mapAssets(oldClient, assets)).filter((r) => r.ok).length, 2);
+  assert.equal(old.length, 3);
 });
 
 test('sends authenticated wire format to /v1/map and validates the response', async () => {

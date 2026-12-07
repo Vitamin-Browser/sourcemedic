@@ -232,6 +232,88 @@ class MapService:
         self.provenance = dict(provenance or {})
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
 
+    def map_app(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
+        """Map every script of one app together: `{assets: [...], page?, mode?, ...}`.
+
+        Each asset's map is decided as `map_asset` decides it, except that recovery sees the whole
+        app: property keys and exports are renamed in every file that touches them when all of them
+        are present (the page's inline scripts and assets kept as shipped are read, never edited),
+        and top-level names classic scripts share keep their names. Returns `{results: [...]}`, one
+        `sourcemedic.map.v1` result per asset, in order.
+        """
+        t0 = time.monotonic()
+        requests = validate_app_request(body)
+        if rpc is None:
+            from node_rpc_pool import get_rpc_pool
+            rpc = get_rpc_pool()
+        mode = body.get("mode", "auto")
+        results: list[dict[str, Any] | None] = [None] * len(requests)
+        recover: list[int] = []
+        read_only = inline_scripts(str((body.get("page") or {}).get("html") or ""))
+        native_attempts: dict[int, list[dict[str, Any]]] = {}
+        for i, req in enumerate(requests):
+            # Without recovery (or with only a native map to try) an asset is mapped on its own;
+            # its script is still read by the others' analysis.
+            if mode in ("native", "normalized") or self.mock_mode \
+                    or (req.get("verify_parity") and self.isolation.get("available") is False):
+                results[i] = self.map_asset({**req, "mode": mode}, rpc=rpc)
+                read_only.append({"code": req["code"], "filename": req.get("filename")})
+                continue
+            if req.get("sourcemap") is not None:
+                res = self.map_asset({**req, "mode": "native"}, rpc=rpc)
+                if res.get("ok"):
+                    results[i] = res
+                    read_only.append({"code": req["code"], "filename": req.get("filename")})
+                    continue
+                native_attempts[i] = res.get("attempts") or []
+            recover.append(i)
+        if recover:
+            shot_path = decode_http_screenshot(body)
+            try:
+                restorer = StructuralRestorer(
+                    self.get_client(),
+                    rpc_pool=rpc,
+                    max_tokens=self.max_tokens,
+                    max_cluster_units=int(body.get("max_cluster_units", 4)),
+                    max_revisits=int(body.get("max_revisits", 2)),
+                    max_repairs=int(body.get("max_repairs", 1)),
+                    allow_tested=bool(body.get("allow_tested", True)),
+                )
+                restored = restorer.restore_app(
+                    [{"code": requests[i]["code"], "filename": str(requests[i].get("filename") or "app.js"),
+                      "prior": requests[i].get("prior"), "verify_parity": bool(requests[i].get("verify_parity")),
+                      "parity_harness": requests[i].get("parity_harness"), "function_probes": requests[i].get("function_probes")}
+                     for i in recover],
+                    page=body.get("page"), screenshot_path=shot_path, screenshot_data_url=body.get("screenshot_data_url"),
+                    read_only=read_only,
+                )
+            finally:
+                if shot_path:
+                    try:
+                        os.unlink(shot_path)
+                    except OSError:
+                        pass
+            for i, res in zip(recover, restored):
+                req = requests[i]
+                filename = str(req.get("filename") or "app.js")
+                base = {"schema_version": MAP_SCHEMA_VERSION, "filename": filename, "model": MODEL_ALIAS}
+                if res.get("ok") and res.get("source_map") and (res.get("verification") or {}).get("source_map") == "passed":
+                    mods = [{"id": m.get("id"), "virtualPath": m.get("path")} for m in (res.get("modules") or [])]
+                    results[i] = {**base, "ok": True, "origin": "recovered", "source_map": res["source_map"],
+                                  "report": res.get("source_map_report") or {}, "verification": res.get("verification") or {},
+                                  "stats": res.get("stats") or {}, "provenance": dict(self.provenance),
+                                  **({"modules": mods} if mods else {}), "attempts": native_attempts.get(i, [])}
+                    continue
+                attempts = [*native_attempts.get(i, []), {"origin": "recovered", "error": res.get("error") or "recovery_failed"}]
+                if mode == "recovered":
+                    results[i] = {**base, "ok": False, "error": attempts[-1]["error"], "attempts": attempts}
+                    continue
+                fallback = self.map_asset({**req, "mode": "normalized"}, rpc=rpc)
+                fallback["attempts"] = [*attempts, *(fallback.get("attempts") or [])]
+                results[i] = fallback
+        return {"ok": all(r and r.get("ok") for r in results), "results": results,
+                "latency_ms": round((time.monotonic() - t0) * 1000, 2)}
+
     def map_asset(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
         """Return a `sourcemedic.map.v1` result for one shipped JS asset."""
         t0 = time.monotonic()
@@ -343,6 +425,52 @@ class MapService:
             })
         attempts.append({"origin": "normalized", "error": fallback.get("error") or (fallback.get("report") or {}).get("error")})
         return finish({"ok": False, "error": "no_source_map", "attempts": attempts})
+
+
+APP_ASSET_FIELDS = frozenset({"code", "filename", "sourcemap", "prior", "verify_parity", "parity_harness", "function_probes"})
+MAX_APP_ASSETS = 64
+_INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_NON_JS_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?(?!(?:module|text/javascript|application/javascript)\b)[^"'\s>]+""", re.IGNORECASE)
+
+
+def inline_scripts(html: str) -> list[dict[str, Any]]:
+    """The page's inline JavaScript (no `src`, no data or template types), in document order."""
+    out = []
+    for i, m in enumerate(_INLINE_SCRIPT_RE.finditer(html or "")):
+        attrs, body = m.group(1), m.group(2)
+        if re.search(r"\bsrc\s*=", attrs, re.IGNORECASE) or _NON_JS_TYPE_RE.search(attrs) or not body.strip():
+            continue
+        out.append({"code": body, "filename": f"inline-script-{i}.js"})
+    return out
+
+
+def validate_app_request(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate an app request; return each asset's request (shared options merged in)."""
+    if not isinstance(body, dict):
+        raise BadRequestError("body must be a JSON object")
+    assets = body.get("assets")
+    if not isinstance(assets, list) or not assets:
+        raise BadRequestError("assets must be a nonempty array")
+    if len(assets) > MAX_APP_ASSETS:
+        raise BadRequestError(f"at most {MAX_APP_ASSETS} assets per request")
+    shared = {k: v for k, v in body.items() if k != "assets"}
+    if set(shared) & APP_ASSET_FIELDS:
+        raise BadRequestError("per-asset options belong in assets: " + ", ".join(sorted(set(shared) & APP_ASSET_FIELDS)))
+    out = []
+    names = set()
+    for a in assets:
+        if not isinstance(a, dict):
+            raise BadRequestError("each asset must be an object")
+        if set(a) - APP_ASSET_FIELDS:
+            raise BadRequestError("unknown asset option: " + ", ".join(sorted(set(a) - APP_ASSET_FIELDS)))
+        req = {**shared, **a}
+        validate_map_request(req)
+        name = str(req.get("filename") or "app.js")
+        if name in names:
+            raise BadRequestError(f"duplicate_asset_filename:{name}")
+        names.add(name)
+        out.append(req)
+    return out
 
 
 def map_asset(service: MapService, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:

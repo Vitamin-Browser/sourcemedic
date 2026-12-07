@@ -51,6 +51,10 @@
                             "string",
                             "null"
                           ]
+                        },
+                        "app_mapping": {
+                          "type": "boolean",
+                          "description": "/v1/map takes app requests ({assets: [...]})."
                         }
                       }
                     }
@@ -84,18 +88,32 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MapRequest"
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/MapRequest"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AppMapRequest"
+                  }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Validated Source Map v3 (native, structurally recovered, or Layer-1 normalized)",
+            "description": "Validated Source Map v3 (native, structurally recovered, or Layer-1 normalized); for an app request, one result per asset (200 when any asset was mapped)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MapResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MapResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AppMapResponse"
+                    }
+                  ]
                 }
               }
             }
@@ -431,6 +449,180 @@
         "required": [
           "ok",
           "error"
+        ]
+      },
+      "AppAsset": {
+        "type": "object",
+        "description": "One script of the app and its own options.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "sourcemap": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "The Source Map v3 the asset shipped with (object or JSON text)."
+          },
+          "prior": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "source_map"
+            ],
+            "description": "A previous build of this asset and the map returned for it. Units the new build did not change reuse their previous recovery once it verifies again; they skip the model and keep their names.",
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "source_map": {
+                "oneOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "verify_parity": {
+            "type": "boolean"
+          },
+          "parity_harness": {
+            "type": "string"
+          },
+          "function_probes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "array"
+                },
+                "resultArgs": {
+                  "type": "array"
+                }
+              },
+              "required": [
+                "target",
+                "args"
+              ]
+            }
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      },
+      "AppMapRequest": {
+        "type": "object",
+        "description": "An app's scripts, mapped together: property keys and exports are restored in every file that touches them when all of them are present, and the page's inline scripts (page.html) are read but never edited. Options other than the per-asset ones apply to every asset.",
+        "properties": {
+          "assets": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/AppAsset"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "native",
+              "recovered",
+              "normalized"
+            ]
+          },
+          "native_min_coverage": {
+            "type": "number"
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "html": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          "screenshot_data_url": {
+            "type": "string"
+          },
+          "max_cluster_units": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_revisits": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_repairs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "default": 1,
+            "description": "Repair turns for units whose rewrite was not kept, with the verifier's feedback."
+          },
+          "allow_tested": {
+            "type": "boolean",
+            "default": true,
+            "description": "Keep rewrites that are not proven but pass the sandboxed differential test."
+          }
+        },
+        "required": [
+          "assets"
+        ],
+        "additionalProperties": false
+      },
+      "AppMapResponse": {
+        "type": "object",
+        "description": "One result per asset, in order: a MapResponse, or {ok: false, error, attempts}.",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Every asset was mapped."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MapResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/Error"
+                }
+              ]
+            }
+          },
+          "latency_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "ok",
+          "results"
         ]
       }
     },

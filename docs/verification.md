@@ -77,7 +77,10 @@ Some bindings are never renamed because their names or text are observable:
   visible where it runs counts. No binding is renamed to a name compiled code uses;
 - in a classic script, top-level `var` and function bindings read as properties
   of the global object (`window.x`, `self[k]`, `this.x` at the top level);
-- anything in a `with` body, and `arguments` aliasing.
+- anything in a `with` body, and `arguments` aliasing;
+- when an app is mapped together, a classic script's top-level bindings whose
+  names the page's other scripts (inline scripts included) declare or use: they
+  are shared globals. No top-level binding is renamed to such a name either.
 
 ## Property keys
 
@@ -90,7 +93,20 @@ stays inside the file. That is decided by a whole-file value-flow analysis
 file's objects, functions, classes, instances and prototypes, with `this`,
 prototype chains, getters, spread, destructuring, iteration and the callbacks
 of common built-ins, bound functions, setters, `Object.defineProperty` and
-`super(...)`. Anything it does not model counts as external. An object escapes
+`super(...)`. Strings and enumerated keys are values too: a computed access
+`o[k]` resolves through what `k` may hold (a literal key is a site of its
+family; a key read from `Object.keys(o)` or `for...in` ties the two objects'
+families; a number is an index), and a key only counts as observed when its
+text reaches code that reads it as text (a comparison with a string,
+concatenation, a string method, the outside). `Object.entries`, `fromEntries`,
+`getOwnPropertyDescriptors`, `Reflect`, `setPrototypeOf`, `structuredClone`
+and `push.apply` are modelled. Small functions (helpers such as Babel's
+`_objectSpread2`, `_defineProperty` or TypeScript's `__assign`) are analysed
+once per call site when they pass what they are given on, so two objects going
+through one helper are not merged. `this.m()` in a method resolves to the
+method of the class or object it was defined on. A function component passed to
+`createElement`/`jsx` receives its props object; a host element's props go to
+the framework. Anything it does not model counts as external. An object escapes
 when it reaches an unknown call (including a known method name such as `get`
 called on an external object), a global, an export, a thrown value, an external
 object, a setter or a function the outside can call; a copy (`{...o}`,
@@ -104,6 +120,17 @@ it: a module that no `require` with a literal id names, any other use of
 (their modules may require any module of this one). Other bundle formats
 (browserify) keep each module factory as an entry point whose `module`,
 `exports` and `require` come from outside.
+
+An app's scripts can be mapped together (`POST /v1/map` with `assets: [...]`;
+the CLI and `mapAssets` do this). The value flow then runs over all of them at
+once: classic scripts share their globals, ES modules import from each other's
+namespaces (relative specifiers, dynamic `import()` with a literal), and the
+webpack chunks a runtime loads are linked to it. A module's exports and a
+chunked bundle's modules are then renamable when every importer is present and
+nothing the analysis cannot follow loads them; export and import names are
+edited on both sides (`export {o as config}`, `import {config as cfg}`). The
+page's inline scripts and assets kept as shipped (a valid native map) are read
+but never edited: a family with a site in one keeps its name.
 
 Keys are decided family by family. A key family is the set of sites of one key
 that may touch the same objects (one object, its prototypes, subclasses, and the
@@ -132,7 +159,10 @@ same way, so the rest of the propagation is bounded by the size of the graph.
 Widening only pins more keys; it never trusts less. A 1.5 MB webpack bundle
 takes about 15 seconds. Readable keys are never renamed, and a new key name must
 not already be in use. The checker then confirms the edit renamed exactly the
-family sites and nothing else. `stats.properties_renamed` and
+family sites and nothing else. A key written next to a readable name
+(`{h: height}`, `o.h = height`, `export {height as h}`, a webpack export getter
+returning `height`) takes that name when no proposal names it.
+`stats.properties_renamed` and
 `properties_skipped` (by reason) report the outcome.
 
 ## A previous build

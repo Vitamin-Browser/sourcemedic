@@ -2,6 +2,12 @@ import { parse } from '@babel/parser';
 import { analyzeValueFlow } from '../src/value_flow.mjs';
 import assert from 'node:assert/strict';
 const verdict = (code, sourceType = 'unambiguous') => { const a = analyzeValueFlow(parse(code, { sourceType, plugins: ['jsx'] })); const m = a.keyVerdicts(); return m.has('h') ? m.get('h') : 'no-site'; };
+const HELPERS = 'function _defineProperty(e,r,t){return (r=_toPropertyKey(r)) in e?Object.defineProperty(e,r,{value:t,enumerable:!0,configurable:!0,writable:!0}):e[r]=t,e}'
+  + 'function _toPropertyKey(t){var i=_toPrimitive(t,"string");return "symbol"==typeof i?i:i+""}'
+  + 'function _toPrimitive(t,r){if("object"!=typeof t||!t)return t;var e=t[Symbol.toPrimitive];if(void 0!==e){var i=e.call(t,r||"default");if("object"!=typeof i)return i;throw new TypeError("x")}return("string"===r?String:Number)(t)}'
+  + 'function ownKeys(e,r){var t=Object.keys(e);if(Object.getOwnPropertySymbols){var o=Object.getOwnPropertySymbols(e);r&&(o=o.filter(function(r){return Object.getOwnPropertyDescriptor(e,r).enumerable})),t.push.apply(t,o)}return t}'
+  + 'function _objectSpread2(e){for(var r=1;r<arguments.length;r++){var t=null!=arguments[r]?arguments[r]:{};r%2?ownKeys(Object(t),!0).forEach(function(r){_defineProperty(e,r,t[r])}):Object.getOwnPropertyDescriptors?Object.defineProperties(e,Object.getOwnPropertyDescriptors(t)):ownKeys(Object(t)).forEach(function(r){Object.defineProperty(e,r,Object.getOwnPropertyDescriptor(t,r))})}return e}'
+  + 'function _extends(){return _extends=Object.assign?Object.assign.bind():function(n){for(var e=1;e<arguments.length;e++){var t=arguments[e];for(var r in t)({}).hasOwnProperty.call(t,r)&&(n[r]=t[r])}return n},_extends.apply(null,arguments)}';
 const cases = [
   // must stay pinned (keys reachable from outside)
   ['export const r={h:1};', 'pin'], ['const r={h:1};export {r};', 'pin'], ['const r={h:1};export default r;', 'pin'],
@@ -9,18 +15,18 @@ const cases = [
   ['var r={h:1};self.postMessage(r);', 'pin'], ['var r={h:1};document.body.dataset.x=r;', 'pin'], ['var r={h:1};someLib.configure(r);', 'pin'],
   ['var r={h:1};function f(){return r}export {f};', 'pin'], ['var r={h:1};var s=[r];window.list=s;', 'pin'], ['export function f(o){return o.h}', 'pin'],
   ['var r={h:1};import("./x.js").then(m=>m.use(r));', 'pin'], ['var r={h:1};new Worker("w.js").postMessage(r)', 'pin'], ['var r={h:1};var p=new Proxy(r,{});p.h;', 'pin'],
-  ['var r={h:1};Object.assign(target,r);', 'pin'], ['var r={h:1};for (var k in r) console.log(k);', 'pin'], ['var r={h:1};console.log(Object.keys(r));', 'pin'],
+  ['var r={h:1};Object.assign(target,r);', 'pin'], ['var r={h:1};for (var k in r) send(k);', 'pin'], ['var r={h:1};for (var k in r) console.log(k);', 'ok'], ['var r={h:1};send(Object.keys(r));', 'pin'], ['var r={h:1};console.log(Object.keys(r));', 'ok'],
   ['var r={h:1};console.log(JSON.stringify(r));', 'pin'], ['var r={h:1};console.log(r);', 'ok'], ['function f(e){return e.h}el.addEventListener("x",f);', 'pin'],
   ['class C{constructor(){this.h=1}}export {C};', 'pin'], ['class C extends HTMLElement{constructor(){super();this.h=1}}', 'pin'],
   ['var r={h:1};var q={inner:r};send(q);', 'pin'], ['var r={h:1};var arr=[];arr.push(r);console.log(arr);', 'ok'], ['var r={h:1};var m=new Map();m.set(1,r);report(m);', 'pin'],
-  ['var r={h:1};throw r;', 'pin'], ['var r={h:1};eval("r.x");r.h;', 'pin'], ['var r={h:1};eval("x");r.h;', 'ok'], ['var r={h:1},s="r";eval(s+".x");r.h;', 'pin'], ['var r={h:1};var k="h";r[k];', 'pin'], ['fetch("/a").then(x=>x.json()).then(d=>d.h);', 'pin'],
+  ['var r={h:1};throw r;', 'pin'], ['var r={h:1};eval("r.x");r.h;', 'pin'], ['var r={h:1};eval("x");r.h;', 'ok'], ['var r={h:1},s="r";eval(s+".x");r.h;', 'pin'], ['var r={h:1};var k="h";r[k];', 'ok'], ['var r={h:1};var k="h";r[k];send(k)', 'pin'], ['var r={h:1};var k="h";r[k];if(k===x)f()', 'pin'], ['fetch("/a").then(x=>x.json()).then(d=>d.h);', 'pin'],
   ['new Promise(res=>{xhr.onload=res}).then(v=>v.h);', 'pin'], ['function f(o){return o.h}var x=f.bind(null);ext(x);', 'pin'],
   ['function C(p){return p.h}var e=<C h={1}/>;', 'pin'], ['var e=<div h={1}/>;var o={h:2};console.log(o.h);', 'pin'],
   ['function C(p){return p.h}var e=<C {...{h:1}}/>;', 'pin'], ['var M={C:function(p){return p.h}};var e=<M.C x={1}/>;', 'pin'],
   // copies, prototypes, loop heads, unknown keys, built-in callbacks, setters, dynamic code
   ['var r={h:1};console.log(r.h);send({...r});', 'pin'], ['var r={h:1};var t={};Object.assign(t,r);send(t);', 'pin'],
   ['var r={h:1};console.log(Object.keys({...r}).join());', 'pin'], ['var r={h:1,z:2};var {z,...o}=r;console.log(JSON.stringify(o));', 'pin'],
-  ['var r={h:1};var o=Object.create(r);for(var k in o)console.log(k);', 'pin'], ['function F(){}F.prototype.h=1;for(var k in new F())console.log(k);', 'pin'],
+  ['var r={h:1};var o=Object.create(r);for(var k in o)send(k);', 'pin'], ['function F(){}F.prototype.h=1;for(var k in new F())send(k);', 'pin'],
   ['class C{h(){return 1}}console.log(Object.getOwnPropertyNames(C.prototype).join());', 'pin'],
   ['var r={h:1},e;for(e=r;;)break;send(e);', 'pin'], ['var r={h:1},a=[],i=0;a[i]=r;send(a[0]);', 'pin'], ['var r={h:1},o={},k="a";o[k]=r;send(o.a);', 'pin'],
   ['var r={h:1},a=[],i=0;a[i]=JSON.parse("{}");console.log(r.h,a[0].h)', 'pin'], ['var r={h:1};var g=Object.fromEntries([["a",r]]);send(g.a);', 'pin'],
@@ -58,6 +64,26 @@ const cases = [
   ['var store={h:0,inc(){this.h++}};document.body.onclick=()=>store.inc();console.log(store.h);', 'ok'],
   ['var list=[{h:1}];list.forEach(function(x){console.log(x.h)});', 'ok'], ['const r={h:1};for (const x of [r]) console.log(x.h);', 'ok'],
   ['var o={h:1};var p=Object.freeze(o);console.log(p.h);', 'ok'], ['var a=[{h:3}];var b=a.filter(x=>x.h>1).map(x=>x.h);console.log(b);', 'ok'],
+  // compiled helpers, analysed per call site; keys followed as values
+  [HELPERS + 'var a={h:1};var b=_objectSpread2({},a);console.log(b.h);send(_objectSpread2({},{q:1}));', 'ok'],
+  [HELPERS + 'var a={h:1};send(_objectSpread2({},a));', 'pin'],
+  [HELPERS + 'class C{constructor(){_defineProperty(this,"h",1)}g(){return this.h}}console.log(new C().g());send(_defineProperty({},"q",2));', 'ok'],
+  [HELPERS + 'var a={h:1};var b=_extends({},a);console.log(b.h);', 'ok'], [HELPERS + 'var a={h:1};send(_extends({},a));', 'pin'],
+  ['var a={h:1},b={};for(var k in a)b[k]=a[k];console.log(b.h)', 'ok'], ['var a={h:1},b={};for(var k in a)b[k]=a[k];send(b)', 'pin'],
+  ['var a={h:1},b={};Object.keys(a).forEach(function(k){b[k]=a[k]});console.log(b.h)', 'ok'], ['var a={h:1};Object.keys(a).forEach(function(k){window[k]=1})', 'pin'],
+  ['var a={h:1};console.log(Object.keys(a).sort())', 'pin'], ['var a={h:1};console.log(Object.values(a).length)', 'ok'],
+  ['var K={x:"h"};var o={h:1};console.log(o[K.x])', 'ok'], ['var o={h:1};console.log(Reflect.get(o,"h"),Reflect.has(o,"h"))', 'ok'],
+  ['var a=[{h:1}],i=0;i++;console.log(a[i].h)', 'ok'], ['var a={h:1};var b=structuredClone(a);console.log(b.h)', 'ok'],
+  ['var p={h:1},o={};Object.setPrototypeOf(o,p);console.log(o.h);send(o)', 'pin'], ['var p={h:1},o={};Object.setPrototypeOf(o,p);console.log(o.h)', 'ok'],
+  ['var a=[],b=[{h:1}];a.push.apply(a,b);send(a)', 'pin'], ['var o={h:1};var e=Object.entries(o).map(function(p){return [p[0],p[1]]});console.log(Object.fromEntries(e).h)', 'ok'],
+  ['var o={h:1};console.log(Number("x")+o.h, String(o.h))', 'ok'],
+  // `this.m()` runs the method where it is defined, whoever holds the instance
+  ['class W extends Base{run(){var o={h:1};this.reg(o);console.log(o.h)}reg(x){}}', 'ok'], ['class W extends Base{run(){var o={h:1};this.other(o);console.log(o.h)}}', 'pin'],
+  ['var api={run(){var o={h:1};this.reg(o);console.log(o.h)},reg(x){}};window.api=api;', 'ok'], ['class W extends Base{reg(o){console.log(o.h)}}', 'pin'],
+  // React elements: own function components get their props; host elements and statics are React's
+  ['function C(p){return p.h}React.createElement(C,{h:1})', 'ok'], ['function C(p){return p.h}(0,r.jsx)(C,{h:1})', 'ok'],
+  ['React.createElement("div",{h:1})', 'pin'], ['function C(p){return p.h}C.defaultProps={h:1};React.createElement(C,{})', 'pin'],
+  ['var o={h:1};document.createElement("div",o)', 'pin'],
 ];
 let bad = 0;
 for (const [code, want] of cases) {
@@ -67,7 +93,37 @@ for (const [code, want] of cases) {
 }
 // In a module, top-level bindings are not globals.
 if (verdict('var r={h:1};Function(code)();console.log(r.h)', 'module') !== null) { bad++; console.log('WRONG module top level is not global'); }
-assert.equal(bad, 0, `${bad} wrong of ${cases.length}`);
+// An app: classic scripts share globals, modules import each other, webpack chunks share a registry.
+const appVerdict = (files, closed = true) => {
+  let base = 0;
+  const programs = files.map(([path, code, sourceType = 'script']) => {
+    const ast = parse(code, { sourceType, startIndex: base });
+    base += code.length + 1;
+    return { ast, path };
+  });
+  const m = analyzeValueFlow(programs, { closed }).keyVerdicts();
+  return m.has('h') ? m.get('h') : 'no-site';
+};
+const appCases = [
+  [[['a.js', 'var store={h:1};'], ['b.js', 'console.log(store.h)']], 'ok'],
+  [[['a.js', 'var store={h:1};'], ['b.js', 'send(store)']], 'pin'],
+  [[['a.js', 'export const x=1;var o={h:1};export {o as A};', 'module'], ['b.js', 'import {A as q} from "./a.js";console.log(q.h)', 'module']], 'ok'],
+  [[['a.js', 'var o={h:1};export {o as A};', 'module'], ['b.js', 'import {A} from "./a.js";send(A)', 'module']], 'pin'],
+  [[['a.js', 'var o={h:1};export {o as A};', 'module'], ['b.js', 'import("./a.js").then(function(m){console.log(m.A.h)})', 'module']], 'ok'],
+  [[['a.js', 'var o={h:1};export {o as A};', 'module'], ['b.js', 'import(x)', 'module']], 'pin'],
+  [[['a.js', 'var o={h:1};export {o as A};', 'module']], 'ok'],
+  [[['a.js', 'var o={h:1};export {o as A};', 'module']], 'pin', false],
+  [[['runtime.js', '(()=>{var e={},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var i=t[n]={exports:{}};return e[n](i,i.exports,r),i.exports}r.m=e;r.d=(e,t)=>{for(var n in t)r.o(t,n)&&!r.o(e,n)&&Object.defineProperty(e,n,{enumerable:!0,get:t[n]})};r.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);var c=(e,t)=>{var[n,o,a]=t;for(var i in o)r.o(o,i)&&(r.m[i]=o[i]);a&&a(r)},s=self.webpackChunkapp=self.webpackChunkapp||[];s.forEach(c.bind(null,0)),s.push=c.bind(null,s.push.bind(s))})();'],
+    ['main.js', '(self.webpackChunkapp=self.webpackChunkapp||[]).push([[1],{10:(e,t,n)=>{n.d(t,{A:()=>o});var o={h:1}},11:(e,t,n)=>{var i=n(10);console.log(i.A.h)}},e=>{e(e.s=11)}]);']], 'ok'],
+  [[['runtime.js', '(()=>{var e={},t={};function r(n){var o=t[n];if(void 0!==o)return o.exports;var i=t[n]={exports:{}};return e[n](i,i.exports,r),i.exports}r.m=e;r.d=(e,t)=>{};r.o=(e,t)=>1;var s=self.webpackChunkapp=self.webpackChunkapp||[];})();'],
+    ['main.js', '(self.webpackChunkapp=self.webpackChunkapp||[]).push([[1],{10:(e,t,n)=>{n.d(t,{A:()=>o});var o={h:1}},11:(e,t,n)=>{n.e(7).then(n.bind(n,10)).then(function(m){console.log(m.A.h)})}},e=>{e(e.s=11)}]);']], 'pin'],
+];
+for (const [files, want, closed] of appCases) {
+  const v = appVerdict(files, closed ?? true);
+  const got = v ? 'pin' : 'ok';
+  if (got !== want) { bad++; console.log('WRONG app', want, '->', v, '|', files.map((f) => f[0]).join(' ')); }
+}
+assert.equal(bad, 0, `${bad} wrong of ${cases.length + appCases.length}`);
 console.log(`PASS value flow decides which keys stay inside the file (${cases.length} cases)`);
 
 // Keys named like Object.prototype members are edited only when asked for.
@@ -117,7 +173,9 @@ console.log('PASS key families');
   const v = (code) => { const m = analyzeValueFlow(ast(code)).keyVerdicts(); return [m.get('h'), m.get('w')]; };
   assert.deepEqual(v(runtime(mods)), [null, null]);
   assert.deepEqual(v(runtime(mods.replace('2:(e,t,n)=>{var o=n(1)', '2:(e,t,n)=>{var o=n(x)'))).map(Boolean), [true, true]); // unknown id
-  assert.deepEqual(v(runtime(mods, ';n.c')).map(Boolean), [true, true]);                    // the module cache is read
+  assert.deepEqual(v(runtime(mods.replace('var o=n(1)', 'var o=n(1);n.c'))).map(Boolean), [true, true]); // a module reads the cache
+  assert.deepEqual(v(runtime(mods, ';n.c')), [null, null]);                                      // the runtime keeps it
+  assert.deepEqual(v(runtime(mods, ';window.req=n')).map(Boolean), [true, true]);                // the runtime hands out require
   assert.deepEqual(v(runtime(mods, ';self.webpackChunkapp=[]')).map(Boolean), [true, true]); // other chunks
   assert.deepEqual(v(runtime(mods.replace('n(1)', 'n(3)'))).map(Boolean), [true, true]);  // module 1 required by no one
   // CommonJS modules: `module.exports`.
