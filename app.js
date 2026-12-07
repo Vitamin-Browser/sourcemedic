@@ -58,7 +58,17 @@ export async function collectFromDirectory(root, { maxAssets = 500 } = {}) {
   await walk(root);
   let page;
   try { page = { html: await readFile(path.join(root, 'index.html'), 'utf8') }; } catch { /* no page shell */ }
-  return { assets, skipped, ...(page ? { page } : {}) };
+  let screenshotDataUrl;
+  for (const [name, mime] of [['screenshot.png', 'image/png'], ['screenshot.jpg', 'image/jpeg'], ['screenshot.jpeg', 'image/jpeg'], ['screenshot.webp', 'image/webp']]) {
+    try {
+      const buf = await readFile(path.join(root, name));
+      if (buf.length > 0 && buf.length <= 1_100_000) {
+        screenshotDataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+        break;
+      }
+    } catch { /* no screenshot file */ }
+  }
+  return { assets, skipped, ...(page ? { page } : {}), ...(screenshotDataUrl ? { screenshotDataUrl } : {}) };
 }
 
 function scriptUrlsInHtml(html, base) {

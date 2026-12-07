@@ -3,7 +3,9 @@ import type { MapInput, MapResult, createClient } from './index.js';
 export type AppAsset = { path: string; code: string; url?: string; sourcemap?: string };
 export type Collected = { assets: AppAsset[]; skipped: { path?: string; url?: string; reason: string }[]; inline_scripts?: number;
   /** The page shell: the fetched HTML, or index.html at the root of a build directory. */
-  page?: { html: string; url?: string } };
+  page?: { html: string; url?: string };
+  /** Auto-discovered viewport screenshot (`screenshot.png|jpg|webp`) when present in a build directory. */
+  screenshotDataUrl?: string };
 export function sourceMappingURL(code: string): string | null;
 export function safeRelative(value: string): string;
 export function moduleImports(code: string, base: string): string[];

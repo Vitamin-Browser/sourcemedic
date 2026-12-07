@@ -21,6 +21,8 @@ Options for map:
       --verify-parity      Require isolated runtime parity during structural recovery
       --probes <file>      JSON array of {target, args, resultArgs?} function probes
       --harness <file>     JavaScript parity harness
+      --screenshot <file>  Viewport screenshot (PNG/JPEG/WebP) for multimodal UI grounding
+      --html <file>        Page HTML file for DOM/event trigger grounding
       --prior <dir>        Output of an earlier map run: unchanged code keeps its recovery and names
       --concurrency <n>    Scripts mapped in parallel (default 2)
       --max-assets <n>     Stop collecting after n scripts (default 200 for URLs, 500 for directories)
@@ -37,6 +39,8 @@ const options = {
   'verify-parity': { type: 'boolean' },
   probes: { type: 'string' },
   harness: { type: 'string' },
+  screenshot: { type: 'string' },
+  html: { type: 'string' },
   concurrency: { type: 'string' },
   'max-assets': { type: 'string' },
   prior: { type: 'string' },
@@ -76,6 +80,19 @@ async function mapCommand(client, target, flags) {
     catch (error) { throw new UsageError(`Cannot read probes from ${flags.probes}: ${error.message}`); }
   }
   if (flags.harness) mapOptions.parityHarness = await readFile(flags.harness, 'utf8');
+  if (flags.screenshot) {
+    const ext = flags.screenshot.toLowerCase().split('.').pop();
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+    const raw = await readFile(flags.screenshot);
+    mapOptions.screenshotDataUrl = `data:${mime};base64,${raw.toString('base64')}`;
+  } else if (collected.screenshotDataUrl) {
+    mapOptions.screenshotDataUrl = collected.screenshotDataUrl;
+  }
+  let page = collected.page;
+  if (flags.html) {
+    const html = await readFile(flags.html, 'utf8');
+    page = { ...(page || {}), html };
+  }
 
   let prior;
   if (flags.prior) {
@@ -87,7 +104,7 @@ async function mapCommand(client, target, flags) {
     concurrency,
     prior,
     options: mapOptions,
-    page: collected.page,
+    page,
     onResult: (asset, result) => {
       if (!quiet) console.error(result.ok ? `${asset.path}: ${result.origin}, coverage ${result.report?.coverage ?? '?'}`
         : `${asset.path}: failed (${result.error})`);

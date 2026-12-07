@@ -382,6 +382,7 @@ class StructuralRestorer:
         ]
         app_known_symbols: dict[str, dict[str, Any]] = {}
         app_callee_votes_by_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        app_dom_triggers_by_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
         app_known_props: dict[str, str] = {}
         app_inbox_notes: list[dict[str, Any]] = []
         links_by_consumer: dict[int, list[dict[str, Any]]] = {}
@@ -410,6 +411,7 @@ class StructuralRestorer:
                 external_prop_families=app_families,
                 external_by_unit_props=by_file_unit_props[i] if i < len(by_file_unit_props) else None,
                 cross_file_callers=cross_callers_by_file[i] if i < len(cross_callers_by_file) else None,
+                cross_file_dom_triggers=app_dom_triggers_by_file.get(i),
                 external_inbox=list(app_inbox_notes[-6:]),
             )
 
@@ -456,6 +458,22 @@ class StructuralRestorer:
                 for tid, trec in ((c.get("assemble") or {}).get("type_registry") or {}).get("types", {}).items():
                     if isinstance(trec, dict) and trec.get("name"):
                         app_inbox_notes.append({"from_file": fname, "type": tid, "name": trec["name"]})
+                # 5. Propagate DOM/UI event triggers across ES links and shared globals into provider files.
+                for sym, trig_list in (c.get("discovered_callee_dom_triggers") or {}).items():
+                    if not trig_list:
+                        continue
+                    if sym in shared_global_names:
+                        for decl_fi in decl_files_by_global.get(sym, []):
+                            if decl_fi != i:
+                                dst = app_dom_triggers_by_file.setdefault(decl_fi, {}).setdefault(sym, [])
+                                for tr in trig_list:
+                                    dst.append({**tr, "via_caller": f"[{fname}] {tr.get('via_caller') or ''}".strip()})
+                    for lk in links_by_consumer.get(i, []):
+                        if lk.get("consumer_local") == sym and lk.get("provider_local"):
+                            prov_fi = int(lk["provider_file"])
+                            dst = app_dom_triggers_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], [])
+                            for tr in trig_list:
+                                dst.append({**tr, "via_caller": f"[{fname}] {tr.get('via_caller') or ''}".strip()})
 
         # Keep read-only globals AND editable shared globals frozen during per-file assembly so
         # no single file diverges unilaterally; editable shared globals are renamed jointly right below.
@@ -586,6 +604,7 @@ class StructuralRestorer:
         external_prop_families: list[dict[str, Any]] | None = None,
         external_by_unit_props: dict[str, list[dict[str, Any]]] | None = None,
         cross_file_callers: dict[str, list[dict[str, Any]]] | None = None,
+        cross_file_dom_triggers: dict[str, list[dict[str, Any]]] | None = None,
         external_inbox: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Everything before assembly: lift, cluster, ask the model, assess every unit."""
@@ -606,8 +625,8 @@ class StructuralRestorer:
         unit_spans = prep.get("unit_spans") or {}
         type_registry = prep.get("type_registry") or {"types": {}}
 
-        # Merge page-wide cross-file safe property families and cross-file caller snippets into cluster packs.
-        if external_by_unit_props or cross_file_callers:
+        # Merge page-wide cross-file safe property families, caller snippets, and inherited DOM triggers into cluster packs.
+        if external_by_unit_props or cross_file_callers or cross_file_dom_triggers:
             for cid, pk in packs_by_cid.items():
                 pk_units = []
                 seen_fams = {p.get("family") for p in (pk.get("renamable_properties") or []) if isinstance(p, dict)}
@@ -617,6 +636,7 @@ class StructuralRestorer:
                     if isinstance(p, dict)
                 }
                 merged_props = list(pk.get("renamable_properties") or [])
+                cluster_dom_trigs = list(pk.get("dom_event_triggers") or [])
                 for u in pk.get("units") or []:
                     u_copy = dict(u)
                     uid = u_copy["unit_id"]
@@ -630,15 +650,25 @@ class StructuralRestorer:
                     emitted = u_copy.get("emitted_name")
                     if cross_file_callers and emitted and emitted in cross_file_callers:
                         existing_callers = list(u_copy.get("caller_sites") or [])
+                        existing_snips = {c.get("snippet") if isinstance(c, dict) else str(c) for c in existing_callers}
                         for cs in cross_file_callers[emitted]:
                             tag = f"[{cs.get('from_file')}] {cs.get('snippet')}"
-                            if tag not in existing_callers:
-                                existing_callers.append(tag)
+                            if tag not in existing_snips:
+                                existing_callers.append({"caller": cs.get("from_file") or "cross_file", "snippet": tag})
+                                existing_snips.add(tag)
                         u_copy["caller_sites"] = existing_callers[:12]
+                    if cross_file_dom_triggers and emitted and emitted in cross_file_dom_triggers:
+                        inh = list(u_copy.get("inherited_dom_triggers") or [])
+                        for tr in cross_file_dom_triggers[emitted][:5]:
+                            inh.append(tr)
+                            cluster_dom_trigs.append({**tr, "emitted": emitted, "source": tr.get("source") or "cross_file_dom"})
+                        u_copy["inherited_dom_triggers"] = inh[:8]
                     pk_units.append(u_copy)
                 merged_props.sort(key=lambda r: (-int(r.get("sites") or 0), str(r.get("key") or "")))
                 pk["units"] = pk_units
                 pk["renamable_properties"] = merged_props[:24]
+                if cluster_dom_trigs:
+                    pk["dom_event_triggers"] = cluster_dom_trigs[:20]
 
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
@@ -1105,6 +1135,33 @@ class StructuralRestorer:
                                         cids_done.add(target)
                                         wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "from_unit": uid, "restored": restored_u})
 
+        # Collect DOM/UI triggers from units that invoke external callees/globals so `restore_app`
+        # propagates inherited DOM triggers into provider files in subsequent waves.
+        callee_dom_triggers: dict[str, list[dict[str, Any]]] = {}
+        for pk in packs_by_cid.values():
+            for u in pk.get("units") or []:
+                uid = u.get("unit_id")
+                trigs = [*(u.get("dom_event_triggers") or []), *(u.get("inherited_dom_triggers") or [])]
+                if not trigs:
+                    continue
+                caller_restored = (unit_known.get(uid) or {}).get("restored_name") or u.get("emitted_name") or uid
+                outer_refs = ((u.get("identifiers") or {}).get("outer_refs") or [])
+                for ext in outer_refs:
+                    if not isinstance(ext, str) or not ext:
+                        continue
+                    dst = callee_dom_triggers.setdefault(ext, [])
+                    for tr in trigs[:3]:
+                        if len(dst) < 6:
+                            dst.append({
+                                "event": tr.get("event"),
+                                "label": tr.get("label"),
+                                "element": tr.get("element"),
+                                "selector": tr.get("selector"),
+                                "source": tr.get("source") or "cross_file_dom",
+                                "via_caller": caller_restored,
+                                "via_caller_restored": caller_restored,
+                            })
+
         return {
             "ok": True,
             "code": code,
@@ -1119,6 +1176,7 @@ class StructuralRestorer:
             "prior": bool(prior),
             "discovered_symbols": known_connected,
             "discovered_callee_hints": callee_hints_store,
+            "discovered_callee_dom_triggers": callee_dom_triggers,
             "discovered_props": known_prop_names,
             "assemble": {
                 "shipped": code,

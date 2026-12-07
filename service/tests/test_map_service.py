@@ -707,8 +707,9 @@ class MapTests(unittest.TestCase):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), PageWideUpstream), self)
         _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
         math_js = "function g(o){return o.w*o.h}function k(){return 1}\n"
-        ui_js = 'function r(b){return g(b)}console.log(r({w:3,h:4}));\n'
-        page = {"html": "<script>k();</script><div id='out'></div>", "url": "https://example.test/"}
+        ui_js = 'function r(b){return g(b)}document.getElementById("calc").addEventListener("click",function(){console.log(r({w:3,h:4}))});\n'
+        page = {"html": '<script>k();</script><button id="calc" aria-label="Calculate Area">Calc</button><div id="out"></div>', "url": "https://example.test/"}
+        tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         status, body = self.post(
             url,
             {
@@ -717,6 +718,7 @@ class MapTests(unittest.TestCase):
                     {"filename": "ui.js", "code": ui_js},
                 ],
                 "page": page,
+                "screenshot_data_url": tiny_png,
             },
         )
         self.assertEqual(status, 200, body)
@@ -724,10 +726,13 @@ class MapTests(unittest.TestCase):
         math_res, ui_res = body["results"]
         self.assertEqual(math_res["origin"], "recovered")
         self.assertEqual(ui_res["origin"], "recovered")
-        # Consumer `ui.js` ran in wave 1 before provider `math.js` in wave 2, and `math.js` saw `ui.js`'s caller + hint!
+        # Consumer `ui.js` ran in wave 1 before provider `math.js` in wave 2, and `math.js` saw `ui.js`'s caller, hint, DOM trigger, AND screenshot!
         self.assertEqual(call_order[0], "ui.js")
         self.assertIn("computeArea", prompts_by_file["math.js"])
         self.assertIn("[ui.js]", prompts_by_file["math.js"])
+        self.assertIn("Calculate Area", prompts_by_file["math.js"])
+        self.assertIn("image_url", prompts_by_file["ui.js"])
+        self.assertIn("image_url", prompts_by_file["math.js"])
         # Shared classic global `g` was jointly renamed to `computeArea` in BOTH files!
         math_src = math_res["source_map"]["sourcesContent"][0]
         ui_src = ui_res["source_map"]["sourcesContent"][0]
