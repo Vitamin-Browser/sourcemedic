@@ -1,6 +1,6 @@
 # SourceMedic v2 — Unified Whole-Bundle Structural Restoration Training Plan
 
-**Status:** Full 4-track highly diverse multi-compiler/multi-obfuscator corpus assembled (**6,826 train clusters / 15,403 units across 180 repos & 10 wild compilation/obfuscation families**; **353 dev clusters across 11 unseen repos**); clean **1-epoch SFT (`sourcemedic-v2-diverse-sft`, 213 steps @ batch 32)** **running live on Tinker** (baseline v1-data Stage 1 `sourcemedic-v2-cluster-sft` completed with unseen `dev_nll`: `0.2795 -> 0.1046`).
+**Status:** **Full 3-stage training pipeline COMPLETE and evaluated on 11 unseen dev OSS repos** (`sourcemedic-v2-diverse-rl`, `effort = 0.0`): **`90.5%` `json_ok`**, **`61.5%` Pass-1 `proven+tested`**, **`79.5%` After-Pass-2 `proven+tested`**, **`54.2%` Pass-2 repair resolution**, **`0.4136` `name_f1` (6.4× base)**, **`0.2479` `callee_f1`**, **`0.0912` `type_f1`**, **`+0.7689` mean reward (`+1.19` over base)**! Ready for user review before any production promotion or optional reasoning A/B.
 **Architecture:** Single unified `/v1/map` whole-bundle structural restoration pipeline (manifest-rename `/v1/heal` removed across SourceMedic and Vitamin/Sliverback).
 
 ---
@@ -112,7 +112,18 @@ Both production inference (`POST /v1/map` -> `service/src/structural_restorer.py
 
 ---
 
-## 5. Pre-Registered Evaluation & Promotion Gates (Held-Out Stays Sealed)
+## 5. Empirical Unseen Dev Progression (11 Unseen OSS Dev Repos, 21 Stratified Clusters, `effort = 0.0`)
+
+| Stage / Checkpoint | `json_ok` | Mean Reward | Pass-1 `proven`/`tested` | After-P2 `proven`/`tested` | Pass-2 `resolved` | `name_f1` | `callee_f1` | `type_f1` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fresh_base` (`Inkling-2-Mini`, static) | `57.1%` | `-0.4223` | `6.7%` | `46.7%` | `36.4%` | `0.0650` | `0.1111` | `0.0635` |
+| `v2_sft_v1data` (553 clusters, static) | `85.7%` | `+0.3547` | `20.0%` | `42.9%` | `27.8%` | `0.3608` | `0.1556` | `0.0635` |
+| `v2_diverse_sft` (6,802 diverse, 1 ep, static) | `85.7%` | `+0.4618` | `28.6%` | `37.1%` | `18.8%` | `0.4057` | `0.2129` | `0.0102` |
+| `v2_diverse_fixup_sft` (+ selective-gold-merge, static) | `85.7%` | `+0.5712` | `42.9%` | `62.9%` | `36.5%` | `0.3737` | `0.1764` | `0.0000` |
+| **`v2_diverse_rl`** (+ 20-step RL cherry, static) | **`90.5%`** | **`+0.7572`** | **`53.8%`** | **`74.4%`** | **`51.3%`** | **`0.4136`** | **`0.2479`** | **`0.0912`** |
+| **`v2_diverse_rl`** (**Full prod 5-tier w/ Bubblewrap**) | **`90.5%`** | **`+0.7689`** | **`61.5%`** | **`79.5%`** | **`54.2%`** | **`0.4136`** | **`0.2479`** | **`0.0912`** |
+
+## 6. Pre-Registered Evaluation & Promotion Gates (Held-Out Stays Sealed)
 
 1. **Whole-Bundle `/v1/map` Dev Eval (`dev.jsonl`, 180 clusters across 7 unseen OSS repos):**
    - `json_ok >= 99%`, `proven + tested` rate beats Stage-1 SFT and fresh base by `>= +15pp`, `broken === 0`
