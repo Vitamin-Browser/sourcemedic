@@ -21,7 +21,7 @@
 import { createRequire } from 'node:module';
 import readline from 'node:readline';
 import { lexJs, alignTokens } from '../../service/src/source_map_tools.mjs';
-import { assessUnit, isUsableName } from '../../service/src/structural_rename.mjs';
+import { assessUnit, isUsableName, looksMangledProp } from '../../service/src/structural_rename.mjs';
 
 const require = createRequire(new URL('../../service/package.json', import.meta.url));
 const { parse: babelParse } = require('@babel/parser');
@@ -163,10 +163,47 @@ function canSafelyRename(binding, toName, freeGlobals) {
   return true;
 }
 
+function applyUnitPropertyRenames(ast, propMap) {
+  if (!propMap || !Object.keys(propMap).length) return 0;
+  let changed = 0;
+  traverse(ast, {
+    'MemberExpression|OptionalMemberExpression'(path) {
+      const n = path.node;
+      if (!n.computed && n.property.type === 'Identifier' && Object.prototype.hasOwnProperty.call(propMap, n.property.name)) {
+        n.property.name = propMap[n.property.name];
+        changed++;
+      } else if (n.computed && n.property.type === 'StringLiteral' && Object.prototype.hasOwnProperty.call(propMap, n.property.value)) {
+        n.property.value = propMap[n.property.value];
+        changed++;
+      }
+    },
+    'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
+      const n = path.node;
+      if (n.computed) {
+        if (n.key.type === 'StringLiteral' && Object.prototype.hasOwnProperty.call(propMap, n.key.value)) {
+          n.key.value = propMap[n.key.value];
+          changed++;
+        }
+        return;
+      }
+      if (n.key.type === 'Identifier' && Object.prototype.hasOwnProperty.call(propMap, n.key.name)) {
+        if (n.shorthand) n.shorthand = false;
+        n.key.name = propMap[n.key.name];
+        changed++;
+      } else if (n.key.type === 'StringLiteral' && Object.prototype.hasOwnProperty.call(propMap, n.key.value)) {
+        n.key.value = propMap[n.key.value];
+        changed++;
+      }
+    },
+  });
+  return changed;
+}
+
 /**
- * Selectively merge model Pass-1 names + gold fixes on bad bindings onto `orig_code` -> `proven` JS.
+ * Selectively merge model Pass-1 names + gold fixes on bad bindings (and mangled property keys)
+ * onto `orig_code` -> `proven` JS.
  */
-export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id = 'unit' }) {
+export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id = 'unit', renamable_keys = null }) {
   const origCode = String(orig_code || '');
   const candCode = String(cand_code || '');
   const goldCode = String(gold_code || '');
@@ -178,6 +215,7 @@ export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id =
   }
 
   const candAssess = assessUnit(origCode, candCode, { allowTested: false });
+  const goldAssess = goldCode ? assessUnit(origCode, goldCode, { allowTested: false }) : { prop_proposals: {} };
   const rejectedOrigNames = new Set(Object.keys(candAssess.rejected_names || {}).filter((k) => k !== '*'));
 
   const { bindings, atOffset, freeGlobals } = indexBindings(origAst, origCode);
@@ -186,6 +224,8 @@ export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id =
 
   const keptFromModel = {};
   const fixedFromGold = {};
+  const keptPropsFromModel = {};
+  const fixedPropsFromGold = {};
   const skipped = {};
 
   // Pass 1: plan choices per binding; apply kept good model names FIRST so gold upgrades never collide with them.
@@ -241,10 +281,47 @@ export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id =
     }
   }
 
+  // Selectively merge mangled property-key renames (`prop_proposals`): keep good model names,
+  // pull gold property names only where the model missed or emitted a placeholder/short stub.
+  const candProps = candAssess.prop_proposals || {};
+  const goldProps = goldAssess.prop_proposals || {};
+  const allowedPropSet = Array.isArray(renamable_keys) ? new Set(renamable_keys) : null;
+  const mergedProps = {};
+  const usedPropTargets = new Set();
+  const candidateKeys = new Set([...Object.keys(goldProps), ...Object.keys(candProps)]);
+  for (const origKey of candidateKeys) {
+    if (!looksMangledProp(origKey)) continue;
+    const gProp = goldProps[origKey];
+    const cProp = candProps[origKey];
+    // Never invent property renames for keys not in gold AND not explicitly listed as renamable.
+    if (!gProp && (!allowedPropSet || !allowedPropSet.has(origKey))) continue;
+    const cGood = Boolean(
+      cProp
+      && cProp !== origKey
+      && isUsableName(cProp)
+      && !PLACEHOLDER_NAMES.has(cProp.toLowerCase())
+      && !(cProp.length <= 2 && gProp && gProp.length >= 4)
+      && !usedPropTargets.has(cProp)
+    );
+    if (cGood) {
+      mergedProps[origKey] = cProp;
+      keptPropsFromModel[origKey] = cProp;
+      usedPropTargets.add(cProp);
+    } else if (gProp && gProp !== origKey && isUsableName(gProp) && !usedPropTargets.has(gProp)) {
+      mergedProps[origKey] = gProp;
+      fixedPropsFromGold[origKey] = { from: cProp || origKey, to: gProp, reason: cProp ? 'weak_prop_name' : 'missed_prop' };
+      usedPropTargets.add(gProp);
+    }
+  }
+  if (Object.keys(mergedProps).length) {
+    applyUnitPropertyRenames(origAst, mergedProps);
+  }
+
   const mergedCode = printAst(origAst);
   const verified = assessUnit(origCode, mergedCode, { allowTested: false });
   const effTier = verified.tier === 'proven' && verified.proof === 'partial' ? 'partial' : verified.tier;
-  const totalApplied = Object.keys(keptFromModel).length + Object.keys(fixedFromGold).length;
+  const totalApplied = Object.keys(keptFromModel).length + Object.keys(fixedFromGold).length
+    + Object.keys(keptPropsFromModel).length + Object.keys(fixedPropsFromGold).length;
 
   return {
     ok: effTier === 'proven' && totalApplied > 0,
@@ -254,11 +331,15 @@ export function selectiveFixupMerge({ orig_code, cand_code, gold_code, unit_id =
     restored_name: restoredProgramName,
     kept_from_model: keptFromModel,
     fixed_from_gold: fixedFromGold,
+    kept_props_from_model: keptPropsFromModel,
+    fixed_props_from_gold: fixedPropsFromGold,
     skipped,
     stats: {
       unit_id,
       kept_count: Object.keys(keptFromModel).length,
       gold_fixed_count: Object.keys(fixedFromGold).length,
+      kept_prop_count: Object.keys(keptPropsFromModel).length,
+      gold_fixed_prop_count: Object.keys(fixedPropsFromGold).length,
       skipped_count: Object.keys(skipped).length,
     },
   };

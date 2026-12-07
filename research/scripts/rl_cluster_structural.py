@@ -61,6 +61,51 @@ UNIT_BLOCK_RE = re.compile(
     r"### Unit `([^`]+)` \(emitted: `[^`]*`\)\nContext: [^\n]*\n```js\n(.*?)\n```",
     re.DOTALL,
 )
+RENAMABLE_PROPS_RE = re.compile(
+    r"## Safe Renamable Property Keys[^\n]*\n(\[[^\n]+\])",
+)
+
+
+def extract_renamable_keys_from_row(row: dict[str, Any]) -> set[str]:
+    """Extract the set of value-flow-safe renamable property keys exposed in the cluster prompt."""
+    if isinstance(row.get("renamable_properties"), list):
+        return {str(p["key"]) for p in row["renamable_properties"] if isinstance(p, dict) and p.get("key")}
+    msgs = row.get("messages") or []
+    user_text = ""
+    for m in msgs:
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                user_text = c
+            elif isinstance(c, list):
+                user_text = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            break
+    m = RENAMABLE_PROPS_RE.search(user_text)
+    if not m:
+        return set()
+    try:
+        arr = json.loads(m.group(1))
+        return {str(p["key"]) for p in arr if isinstance(p, dict) and p.get("key")}
+    except Exception:
+        return set()
+
+
+def get_gold_prop_proposals(row: dict[str, Any], target_units: dict[str, Any], orig_units: dict[str, str], rpc: Any) -> dict[str, dict[str, str]]:
+    """Cache `{unit_id: {mangled_key: gold_prop_name}}` for a row using `structural-verify-unit`."""
+    cached = row.get("_gold_prop_proposals")
+    if isinstance(cached, dict):
+        return cached
+    out: dict[str, dict[str, str]] = {}
+    for uid, tspec in target_units.items():
+        orig_code = orig_units.get(uid, "")
+        tcode = str((tspec or {}).get("code") or "").strip() if isinstance(tspec, dict) else ""
+        if not orig_code or not tcode:
+            out[uid] = {}
+            continue
+        v = rpc.call("structural-verify-unit", {"unit_id": uid, "orig_code": orig_code, "cand_code": tcode, "allow_tested": False})
+        out[uid] = dict(v.get("prop_proposals") or {})
+    row["_gold_prop_proposals"] = out
+    return out
 
 
 def load_api_key() -> str:
@@ -198,12 +243,17 @@ def score_cluster_rollout(
         return {"reward": 0.0, "json_ok": True, "tier_score": 0.0, "pass_frac": 0.0, "proven_tested_frac": 0.0, "copy_rate": 0.0, "weak_units": [], "feedback_blocks": []}
 
     assessments = assess_cluster_response(parsed, row, rpc=rpc, allow_tested=allow_tested)
+    orig_units = extract_original_units_from_row(row)
+    renamable_keys = extract_renamable_keys_from_row(row)
+    gold_props_by_unit = get_gold_prop_proposals(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
     total = len(target_units)
 
     tier_scores: list[float] = []
     proven_or_tested = 0
     non_original = 0
     name_f1s: list[float] = []
+    prop_f1s: list[float] = []
+    bad_prop_hits = 0
     clean_rename_hits = 0
     placeholder_hits = 0
     copy_hits = 0
@@ -226,12 +276,27 @@ def score_cluster_rollout(
         n_renames = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
         n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
 
+        # Property-key renaming reward & escaped-key mutation penalty
+        gold_props = gold_props_by_unit.get(uid) or {}
+        pred_props = a.get("prop_proposals") or {}
+        if gold_props:
+            u_prop_scores = []
+            for gk, gname in gold_props.items():
+                p_prop = pred_props.get(gk, "")
+                u_prop_scores.append(_ident_f1(str(p_prop), str(gname)) if p_prop else 0.0)
+            prop_f1s.append(sum(u_prop_scores) / len(gold_props))
+        # Penalize unauthorized property mutations OR renaming keys outside the prompt's safe renamable set
+        has_prop_issue = any((iss or {}).get("kind") == "property" for iss in (a.get("issues") or []))
+        unsafe_proposed = bool(renamable_keys and any(k not in renamable_keys and k not in gold_props for k in pred_props))
+        if has_prop_issue or unsafe_proposed:
+            bad_prop_hits += 1
+
         t_sc = TIER_SCORE.get(eff_tier, 0.0)
-        if is_lazy_copy and n_renames == 0:
+        if is_lazy_copy and n_renames == 0 and not pred_props:
             # Close the verbatim-echo loophole: minified copy is trivially `proven`, so cap its tier credit.
             t_sc = min(t_sc, 0.15)
             copy_hits += 1
-        elif pname == emitted and tname != emitted and n_renames == 0:
+        elif pname == emitted and tname != emitted and n_renames == 0 and not pred_props:
             copy_hits += 1
 
         tier_scores.append(t_sc)
@@ -243,7 +308,7 @@ def score_cluster_rollout(
                 name_f1s.append(_ident_f1(pname, tname))
                 if pname.lower() in PLACEHOLDER_NAMES or (len(pname) <= 2 and len(tname) >= 4):
                     placeholder_hits += 1
-            if n_renames > 0 and n_rejected == 0:
+            if (n_renames > 0 or pred_props) and n_rejected == 0:
                 clean_rename_hits += 1
         if n_rejected > 0:
             rejected_hits += 1
@@ -256,20 +321,29 @@ def score_cluster_rollout(
     proven_tested_frac = proven_or_tested / total
     pass_frac = non_original / total
     mean_name_f1 = sum(name_f1s) / total if name_f1s else 0.0
+    has_gold_props = bool(prop_f1s)
+    mean_prop_f1 = sum(prop_f1s) / len(prop_f1s) if prop_f1s else 0.0
+    bad_prop_rate = bad_prop_hits / total
     clean_rename_rate = clean_rename_hits / total
     placeholder_rate = placeholder_hits / total
     copy_rate = copy_hits / total
     rejected_rate = rejected_hits / total
 
-    # Top-down `callee_hints` reward
+    # Top-down `callee_hints` reward (also credit inline `callee_proposals` on non-function bindings)
     target_hints: dict[str, Any] = target.get("callee_hints") or {}
     pred_hints: dict[str, Any] = parsed.get("callee_hints") if isinstance(parsed.get("callee_hints"), dict) else {}
+    inline_callee_props: dict[str, str] = {}
+    for a in assessments.values():
+        for k, v in (a.get("callee_proposals") or {}).items():
+            inline_callee_props.setdefault(k, str(v))
     callee_f1 = 0.0
     if target_hints:
         scores = []
         for sym, th in target_hints.items():
             ph = pred_hints.get(sym)
             pname = ph.get("name") if isinstance(ph, dict) else (ph if isinstance(ph, str) else "")
+            if not pname and sym in inline_callee_props:
+                pname = inline_callee_props[sym]
             tname = th.get("name") if isinstance(th, dict) else str(th)
             scores.append(_ident_f1(str(pname), str(tname)))
         callee_f1 = sum(scores) / len(target_hints)
@@ -292,13 +366,15 @@ def score_cluster_rollout(
     reward = (
         1.05 * mean_tier
         + 0.45 * mean_name_f1
+        + (0.35 * mean_prop_f1 if has_gold_props else 0.0)
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
-        + 0.20 * type_f1
+        + 0.30 * type_f1
         + 0.10 * path_score
         - 0.35 * placeholder_rate
         - 0.45 * copy_rate
         - 0.20 * rejected_rate
+        - 0.25 * bad_prop_rate
     )
     if pass_frac == 0.0:
         reward = min(reward, -0.5)
@@ -310,6 +386,9 @@ def score_cluster_rollout(
         "proven_tested_frac": round(proven_tested_frac, 4),
         "pass_frac": round(pass_frac, 4),
         "name_f1": round(mean_name_f1, 4),
+        "has_gold_props": has_gold_props,
+        "prop_f1": round(mean_prop_f1, 4),
+        "bad_prop_rate": round(bad_prop_rate, 4),
         "callee_f1": round(callee_f1, 4),
         "type_f1": round(type_f1, 4),
         "path_score": round(path_score, 4),

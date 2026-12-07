@@ -79,6 +79,8 @@ def main() -> None:
         json_ok = 0
         rewards: list[float] = []
         name_f1s: list[float] = []
+        prop_f1s: list[float] = []
+        bad_prop_rates: list[float] = []
         callee_f1s: list[float] = []
         type_f1s: list[float] = []
         p1_pt: list[float] = []
@@ -115,6 +117,9 @@ def main() -> None:
             rewards.append(sc1["reward"])
             p1_pt.append(sc1["proven_tested_frac"])
             name_f1s.append(sc1.get("name_f1", 0.0))
+            if sc1.get("has_gold_props"):
+                prop_f1s.append(sc1.get("prop_f1", 0.0))
+            bad_prop_rates.append(sc1.get("bad_prop_rate", 0.0))
             tgt = json.loads(row["assistant_target"])
             if tgt.get("callee_hints"):
                 callee_f1s.append(sc1.get("callee_f1", 0.0))
@@ -172,6 +177,9 @@ def main() -> None:
             "p1_proven_tested_unit_rate": round(p1_pt_unit, 4),
             "after_p2_proven_tested_unit_rate": round(p2_pt_unit, 4),
             "mean_name_f1": round(sum(name_f1s) / n, 4),
+            "prop_clusters": len(prop_f1s),
+            "mean_prop_f1": round(sum(prop_f1s) / len(prop_f1s), 4) if prop_f1s else None,
+            "mean_bad_prop_rate": round(sum(bad_prop_rates) / n, 4),
             "mean_callee_f1": round(sum(callee_f1s) / max(1, len(callee_f1s)), 4),
             "mean_type_f1": round(sum(type_f1s) / max(1, len(type_f1s)), 4),
             "p1_tiers": dict(p1_tiers),

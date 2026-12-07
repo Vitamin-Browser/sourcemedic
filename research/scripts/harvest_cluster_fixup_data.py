@@ -46,6 +46,7 @@ from rl_cluster_structural import (  # noqa: E402
     _decode_completion,
     assess_cluster_response,
     extract_original_units_from_row,
+    extract_renamable_keys_from_row,
     load_api_key,
 )
 from structural_restorer import TIER_RANK, tier_of  # noqa: E402
@@ -68,15 +69,24 @@ class SelectiveMergeWorker:
             cwd=str(REPO_ROOT),
         )
 
-    def merge(self, orig_code: str, cand_code: str, gold_code: str, unit_id: str = "unit") -> dict[str, Any]:
+    def merge(
+        self,
+        orig_code: str,
+        cand_code: str,
+        gold_code: str,
+        unit_id: str = "unit",
+        renamable_keys: list[str] | None = None,
+    ) -> dict[str, Any]:
         assert self._proc.stdin and self._proc.stdout
-        self._proc.stdin.write(
-            json.dumps(
-                {"orig_code": orig_code, "cand_code": cand_code, "gold_code": gold_code, "unit_id": unit_id},
-                ensure_ascii=False,
-            )
-            + "\n"
-        )
+        payload: dict[str, Any] = {
+            "orig_code": orig_code,
+            "cand_code": cand_code,
+            "gold_code": gold_code,
+            "unit_id": unit_id,
+        }
+        if renamable_keys is not None:
+            payload["renamable_keys"] = renamable_keys
+        self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
         self._proc.stdin.flush()
         line = self._proc.stdout.readline()
         if not line:
@@ -350,6 +360,7 @@ def harvest_on_policy(
             assessed = assess_cluster_response(parsed1, row, rpc=rpc, allow_tested=allow_tested)
             target_obj = json.loads(row["assistant_target"])
             orig_units = extract_original_units_from_row(row)
+            renamable_keys = sorted(extract_renamable_keys_from_row(row))
 
             weak_units: list[str] = []
             feedback_blocks: list[str] = []
@@ -375,7 +386,7 @@ def harvest_on_policy(
                 chosen_kind: str | None = None
 
                 # 1) Primary path across the whole spectrum: Selective Per-Binding Gold Merge!
-                merged = merger.merge(orig_code, cand_code, gold_code, unit_id=uid)
+                merged = merger.merge(orig_code, cand_code, gold_code, unit_id=uid, renamable_keys=renamable_keys or None)
                 m_tier = merged.get("tier") or "original"
                 if merged.get("ok") and TIER_RANK.get(m_tier, 0) > TIER_RANK.get(b_tier, 0):
                     m_stats = merged.get("stats") or {}
