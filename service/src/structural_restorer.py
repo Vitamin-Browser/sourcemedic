@@ -176,11 +176,13 @@ class StructuralRestorer:
         if self.cluster_mode == "rewrite":
             return "rewrite"
         # Unified `auto` mode: use compact `rename_manifest` up front when a cluster contains
-        # long elided static strings/HTML templates (avoiding verbatim HTML copying & drift),
+        # long elided static strings/HTML templates or top-level `__top_*` data/listener chunks
+        # (avoiding verbatim array/HTML copying & drift while renaming every top-level binding),
         # and use `rewrite` everywhere else for full in-context code naming quality (falling
-        # back to `rename_manifest` automatically on repair turns for any unit that drifts!).
+        # back to `rename_manifest` automatically on repair turns for any unit that drifts or
+        # leaves minified/disambiguated bindings untouched!).
         for u in pack.get("units") or []:
-            if u.get("elide_map"):
+            if u.get("elide_map") or "__top_" in str(u.get("unit_id") or ""):
                 return "rename_manifest"
         return "rewrite"
 
@@ -933,16 +935,60 @@ class StructuralRestorer:
             assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid], renamable_keys=renamable_keys) for uid in unit_ids}
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
-            # Repair: units whose rewrite was not kept get their feedback and one more try.
-            # In unified `auto` mode, if Pass-1 `rewrite` failed alpha-equivalence (`original`/`names_only`/`partial`),
-            # repair those weak units with deterministic `rename_manifest` (ordered bindings + property_names)
-            # so they upgrade directly to `proven` without regenerating code bodies again!
+            _DISAMBIG_RE = re.compile(r"^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$")
+            _MINIFIED_RE = re.compile(r"^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,})$", re.IGNORECASE)
+
+            def _missed_minified(uid: str, a: dict[str, Any]) -> tuple[list[str], list[str], int]:
+                """Return (all_missed_minified, leaked_disambig_ids, total_minified_bindings) for a unit."""
+                u = by_id.get(uid) or {}
+                ids = u.get("identifiers") or {}
+                renamed_own = a.get("own_renames") or {}
+                renamed_loc = a.get("local_renames") or {}
+                renamed_all = set(renamed_own.keys()) | set(renamed_loc.keys())
+                missed: list[str] = []
+                leaked: list[str] = []
+                total_min = 0
+                own = ids.get("own")
+                if own and "__top_" not in uid and (_MINIFIED_RE.match(str(own)) or _DISAMBIG_RE.match(str(own))):
+                    total_min += 1
+                    if own not in renamed_own:
+                        missed.append(str(own))
+                for b in ids.get("ordered_bindings") or []:
+                    bid = str(b.get("id") or "")
+                    if not bid:
+                        continue
+                    is_dis = bool(_DISAMBIG_RE.match(bid))
+                    if is_dis or _MINIFIED_RE.match(bid):
+                        total_min += 1
+                        if bid not in renamed_all:
+                            missed.append(bid)
+                            if is_dis:
+                                leaked.append(bid)
+                return missed, leaked, total_min
+
+            # Repair: units whose rewrite was not kept OR that left minified / `_1` disambiguated
+            # bindings untouched get targeted feedback and one more try.
+            # In unified `auto` mode, weak units repair via deterministic `rename_manifest`
+            # (ordered bindings + property_names) seeded with accurate Pass-1 names.
             history = messages + [{"role": "assistant", "content": sample["raw"]}]
             for _ in range(self.max_repairs):
-                weak = [uid for uid in unit_ids if tier_of(assessed[uid]) in ("names_only", "original", "partial") and assessed[uid].get("feedback")]
+                weak = []
+                naming_gaps: dict[str, list[str]] = {}
+                for uid in unit_ids:
+                    a = assessed[uid]
+                    t_cur = tier_of(a)
+                    if t_cur in ("names_only", "original", "partial") and a.get("feedback"):
+                        weak.append(uid)
+                        continue
+                    if t_cur == "proven":
+                        missed, leaked, total_min = _missed_minified(uid, a)
+                        n_done = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+                        if leaked or (n_done == 0 and missed) or (len(missed) >= 3 and total_min > 0 and len(missed) >= 0.5 * total_min):
+                            weak.append(uid)
+                            naming_gaps[uid] = missed
                 if not weak:
                     break
-                if self.cluster_mode == "auto" and c_mode == "rewrite":
+                if self.cluster_mode == "auto" and (c_mode == "rewrite" or bool(naming_gaps)):
                     weak_pack = {**pack, "units": [by_id[uid] for uid in weak if uid in by_id]}
                     repair_msgs = build_cluster_messages(weak_pack, mode="rename_manifest")
                     feedback_parts = []
@@ -950,6 +996,12 @@ class StructuralRestorer:
                         a = assessed[uid]
                         if a.get("feedback"):
                             feedback_parts.append(a["feedback"])
+                        if uid in naming_gaps:
+                            feedback_parts.append(
+                                f"### {uid} (incomplete renaming)\n"
+                                f"- These minified/disambiguated bindings were left unrenamed: {', '.join(f'`{x}`' for x in naming_gaps[uid][:16])}. "
+                                f"You MUST provide concise, idiomatic camelCase domain names for EVERY ONE of them (never keep `_1`/`_2` suffixes)."
+                            )
                         prior_names = {}
                         prior_names.update(a.get("own_renames") or {})
                         prior_names.update(a.get("local_renames") or {})
@@ -963,13 +1015,18 @@ class StructuralRestorer:
                             **repair_msgs[-1],
                             "content": repair_msgs[-1]["content"]
                             + "\n\n## Previous Attempt Feedback\n"
-                            + "Your previous code rewrite changed behaviour on the units below, so instead of rewriting code bodies, "
-                            + "return ONLY a compact rename manifest (`restored_name`, `renames`, and `property_names`) using concise idiomatic JS names:\n\n"
+                            + "Your previous attempt either changed behaviour or left minified/disambiguated bindings unrenamed. "
+                            + "Return ONLY a compact rename manifest (`restored_name`, `renames`, and `property_names`) using concise idiomatic JS names:\n\n"
                             + "\n\n".join(feedback_parts),
                         }
                     retry = self._sample(repair_msgs, weak, weak_pack, screenshot_path, mode="rename_manifest")
                 else:
-                    history = history + [{"role": "user", "content": build_repair_message([assessed[uid]["feedback"] for uid in weak], weak)}]
+                    fb_list = [
+                        assessed[uid].get("feedback")
+                        or (f"### {uid}\n- Rename all remaining minified bindings: {', '.join(naming_gaps.get(uid, [])[:16])}")
+                        for uid in weak
+                    ]
+                    history = history + [{"role": "user", "content": build_repair_message(fb_list, weak)}]
                     retry = self._sample(history, weak, pack, screenshot_path, mode=c_mode)
                     history = history + [{"role": "assistant", "content": retry["raw"]}]
                 local_calls += 1
@@ -988,9 +1045,10 @@ class StructuralRestorer:
                         assessed[uid] = again
                 for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
                     parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
-                for fam_id, prop_name in (retry["parsed"].get("property_names") or {}).items():
+                for fam_id, raw_prop_name in (retry["parsed"].get("property_names") or {}).items():
+                    prop_name = raw_prop_name.get("name") if isinstance(raw_prop_name, dict) else raw_prop_name
                     if isinstance(prop_name, str) and prop_name.strip():
-                        parsed.setdefault("property_names", {}).setdefault(fam_id, prop_name)
+                        parsed.setdefault("property_names", {}).setdefault(fam_id, prop_name.strip())
             # Filter hallucinated / repeated callee_hints keys to prompt-listed external callees when available
             prompt_callees = {c["emitted"] for c in (pack.get("external_callees_to_name") or []) if isinstance(c, dict) and c.get("emitted")}
             if isinstance(parsed.get("callee_hints"), dict):

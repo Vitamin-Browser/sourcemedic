@@ -16,19 +16,22 @@ import {identifyCompilerHelper} from './deterministic_lifter.mjs';
 export function isObfuscatorScaffoldingUnit(u) {
   const code = String(u?.code || '').trim();
   if (!code) return false;
-  // js-confuser base-91 decoder
-  if (/&\s*8191\s*\)\s*>\s*88\s*\?\s*13\s*:\s*14/.test(code)) return true;
-  // js-confuser globalThis finder
-  if (/new\s+Function\(["']return this["']\)/.test(code) && /\bglobalThis\b/.test(code)) return true;
-  // js-confuser utf8 / TextDecoder helper
-  if (/\bTextDecoder\b/.test(code) && /\bUint8Array\b/.test(code) && /\bBuffer\b/.test(code)) return true;
-  if (/\bfromCodePoint\b/.test(code) && /\bfromCharCode\b/.test(code) && /223/.test(code) && /239/.test(code)) return true;
-  // Empty opaque-predicate stub (`function foo() {}`)
-  if (/^function\s+[A-Za-z_$][\w$]*\s*\(\s*\)\s*\{\s*\}$/.test(code)) return true;
-  // javascript-obfuscator string-array decoder / rotator / self-defending stub
-  if (/while\s*\(\s*(?:!!\s*\[\s*\]|true|1)\s*\)\s*\{[\s\S]{0,300}\bparseInt\([\s\S]{0,300}shift\(\)/.test(code)) return true;
-  if (/\(\(\(\.\+\)\+\)\+\)\+\$/.test(code) && /\btoString\b/.test(code)) return true;
-  if (/\bconstructor\(["']debu["']\s*\+\s*["']gger["']\)/.test(code)) return true;
+  // Never discard a large app wrapper/dispatcher (e.g. js-confuser `DoONAR` > 2KB) just because it nests a decoder stub.
+  if (code.length <= 2200) {
+    // js-confuser base-91 decoder
+    if (/&\s*8191\s*\)\s*>\s*88\s*\?\s*13\s*:\s*14/.test(code)) return true;
+    // js-confuser globalThis finder
+    if (/new\s+Function\(["']return this["']\)/.test(code) && /\bglobalThis\b/.test(code)) return true;
+    // js-confuser utf8 / TextDecoder helper
+    if (/\bTextDecoder\b/.test(code) && /\bUint8Array\b/.test(code) && /\bBuffer\b/.test(code)) return true;
+    if (/\bfromCodePoint\b/.test(code) && /\bfromCharCode\b/.test(code) && /223/.test(code) && /239/.test(code)) return true;
+    // Empty opaque-predicate stub (`function foo() {}`)
+    if (/^function\s+[A-Za-z_$][\w$]*\s*\(\s*\)\s*\{\s*\}$/.test(code)) return true;
+    // javascript-obfuscator string-array decoder / rotator / self-defending stub
+    if (/while\s*\(\s*(?:!!\s*\[\s*\]|true|1)\s*\)\s*\{[\s\S]{0,300}\bparseInt\([\s\S]{0,300}shift\(\)/.test(code)) return true;
+    if (/\(\(\(\.\+\)\+\)\+\)\+\$/.test(code) && /\btoString\b/.test(code)) return true;
+    if (/\bconstructor\(["']debu["']\s*\+\s*["']gger["']\)/.test(code)) return true;
+  }
   return false;
 }
 

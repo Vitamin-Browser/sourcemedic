@@ -519,7 +519,28 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
     const recheck = cr?.ok && checkJsFormalEquivalence(co.code, cr.code);
     if (recheck?.formally_equivalent) {
       const { own, callee } = splitRenames(proven.origToCand, proven.kinds);
-      return { ...result, tier: 'proven', proof: proven.proof, code: rebound, verified_code: rebound, own_renames: own, callee_proposals: callee };
+      // Extract exact local/param rename map so downstream repair, stats, and RL can see
+      // every local renamed (or missed) on `proven` rewrites too.
+      let provenLocals = {};
+      try {
+        const origIds = extractUnitIdentifiers(origCode);
+        const rebIds = extractUnitIdentifiers(rebound);
+        const ob = (origIds.ordered_bindings || []).map((b) => b.id);
+        const rb = (rebIds.ordered_bindings || []).map((b) => b.id);
+        if (ob.length && ob.length === rb.length) {
+          for (let i = 0; i < ob.length; i++) {
+            if (ob[i] && rb[i] && ob[i] !== rb[i] && !provenLocals[ob[i]]) provenLocals[ob[i]] = rb[i];
+          }
+        } else {
+          const salv = salvageNames(origCode, candCode);
+          if (salv?.locals) {
+            for (const [k, v] of Object.entries(salv.locals)) {
+              if (k && v && k !== v) provenLocals[k] = v;
+            }
+          }
+        }
+      } catch { /* ignore */ }
+      return { ...result, tier: 'proven', proof: proven.proof, code: rebound, verified_code: rebound, own_renames: own, callee_proposals: callee, local_renames: provenLocals };
     }
     result.issues.push({ kind: 'binding', message: 'A local in your code has the same name as something defined outside this unit; rename the local.' });
   } else {
@@ -1434,7 +1455,7 @@ export function extractUnitIdentifiers(origCode) {
       if (!orderedSeen.has(b)) {
         orderedSeen.add(b);
         const kind = paramSet.has(name) || b.kind === 'param' ? 'param' : 'local';
-        if (orderedBindings.length < 48) {
+        if (orderedBindings.length < 48 && !orderedBindings.some((x) => x.id === name)) {
           orderedBindings.push({ id: name, kind, hint: bindingHint(b, name) });
         }
       }

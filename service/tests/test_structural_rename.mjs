@@ -302,3 +302,17 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(applied.own_renames.ARCHIVE, undefined, `must not rename readable global ARCHIVE: ${JSON.stringify(applied.own_renames)}`);
   console.log('PASS applyUnitRenameManifest preserves readable top-level data globals');
 }
+
+// assessUnit populates local_renames on `proven` rewrites & extractUnitIdentifiers deduplicates repeated callback IDs.
+{
+  const { assessUnit, extractUnitIdentifiers } = await import('../src/structural_rename.mjs');
+  const orig = 'function f(e, t) { const n = e + t; return n * 2; }';
+  const cand = 'function doubleSum(left, right) { const sum = left + right; return sum * 2; }';
+  const a = assessUnit(orig, cand, { allowTested: false });
+  assert.equal(a.tier, 'proven');
+  assert.deepEqual(a.local_renames, { e: 'left', t: 'right', n: 'sum' });
+  const multiCb = 'a.addEventListener("click", (e) => { const t = e.target; }); b.addEventListener("click", (e) => { const t = e.target; });';
+  const ids = extractUnitIdentifiers(multiCb);
+  assert.deepEqual(ids.ordered_bindings.map((x) => x.id), ['e', 't']);
+  console.log('PASS assessUnit reports local_renames on proven rewrites and deduplicates callback binding IDs');
+}
