@@ -15,3 +15,6 @@ research/spa/benchmarks/**/capture/
 research/spa/benchmarks/**/evaluator-only/
 research/spa/benchmarks/browser/
 research/benchmarks/fixtures/
+
+# Local harness comparison runner (not part of the published tree)
+benchmarks/harness_comparison/
