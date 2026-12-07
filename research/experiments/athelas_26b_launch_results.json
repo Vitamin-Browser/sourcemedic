@@ -1,0 +1,193 @@
+{
+  "model": "athelas-26b",
+  "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+  "promoted_sampler_uri": "tinker://e0a047a1-73c7-5a41-a93d-5e43786d55d7:train:0/sampler_weights/athelas-26b",
+  "training_state_uri": "tinker://fc26a6c4-bb46-54dc-9ec0-2989c5365f37:train:0/weights/athelas-v2-3b-rl-state",
+  "cluster_mode_default": "auto",
+  "training_summary": {
+    "sft_rows": 2625,
+    "sft_primary_rows": 2148,
+    "sft_fixup_rows": 477,
+    "sft_unique_repos": 175,
+    "rl_auto_rows": 1026,
+    "rl_property_rich_rows": 486,
+    "train_dev_repo_overlap": 0,
+    "heldout_touched": false,
+    "capabilities": [
+      "dual_mode_rewrite_and_rename_manifest",
+      "family_id_property_names",
+      "shadow_disambiguated_bindings",
+      "closure_mini_ssa_and_push_call",
+      "swc_es5_for_of_lifting",
+      "js_confuser_base91_lifting",
+      "enclosing_bindings_top_level_const_let",
+      "multi_binding_top_level_units",
+      "exact_match_and_anti_verbosity_rl"
+    ]
+  },
+  "unseen_dev_evals": {
+    "dev_oss_manifest_31_clusters_17_repos": {
+      "base": {
+        "json_ok": 0.7097,
+        "p1_proven": 1.0,
+        "mean_reward": 1.0943,
+        "name_f1": 0.3326,
+        "soft_name_f1": 0.3689,
+        "local_f1": 0.4387,
+        "local_cov": 0.9758,
+        "callee_f1": 0.127,
+        "type_f1": 0.2478,
+        "elapsed_s": 107.5
+      },
+      "athelas_26b": {
+        "json_ok": 1.0,
+        "p1_proven": 1.0,
+        "p2_resolved": 1.0,
+        "mean_reward": 2.0818,
+        "name_f1": 0.4178,
+        "soft_name_f1": 0.4607,
+        "local_f1": 0.3215,
+        "local_soft_f1": 0.4061,
+        "local_cov": 0.9981,
+        "callee_f1": 0.2889,
+        "type_f1": 0.1722,
+        "judge_model": "Qwen/Qwen3.6-35B-A3B",
+        "judge_semantic_score": 0.445,
+        "elapsed_s": 50.0
+      }
+    },
+    "dev_props_manifest_18_clusters_6_apps": {
+      "base": {
+        "json_ok": 0.8333,
+        "p1_proven": 1.0,
+        "mean_reward": 1.3421,
+        "name_f1": 0.1614,
+        "soft_name_f1": 0.2481,
+        "local_f1": 0.0921,
+        "prop_f1": 0.1209,
+        "soft_prop_f1": 0.1784,
+        "bad_prop_rate": 0.0,
+        "elapsed_s": 158.0
+      },
+      "athelas_26b": {
+        "json_ok": 1.0,
+        "p1_proven": 1.0,
+        "mean_reward": 1.9206,
+        "name_f1": 0.2222,
+        "soft_name_f1": 0.3148,
+        "local_f1": 0.131,
+        "local_soft_f1": 0.1389,
+        "local_cov": 0.9921,
+        "prop_f1": 0.1799,
+        "soft_prop_f1": 0.2504,
+        "bad_prop_rate": 0.0,
+        "type_f1": 0.25,
+        "elapsed_s": 43.1
+      }
+    },
+    "dev_oss_rewrite_33_clusters_17_repos": {
+      "athelas_26b": {
+        "json_ok": 1.0,
+        "p1_proven_tested": 0.9067,
+        "after_p2_proven_tested": 0.9733,
+        "p2_resolved": 0.7143,
+        "mean_reward": 1.5143,
+        "name_f1": 0.4515,
+        "soft_name_f1": 0.5391,
+        "prop_f1": 0.1666,
+        "soft_prop_f1": 0.2917,
+        "callee_f1": 0.2536
+      }
+    },
+    "dev_props_rewrite_18_clusters_6_apps": {
+      "athelas_26b": {
+        "json_ok": 1.0,
+        "p1_proven": 1.0,
+        "mean_reward": 1.4701,
+        "name_f1": 0.2037,
+        "soft_name_f1": 0.2778,
+        "prop_f1": 0.0568,
+        "soft_prop_f1": 0.1258,
+        "bad_prop_rate": 0.0,
+        "type_f1": 0.25
+      }
+    }
+  },
+  "wide_bench_42_assets_auto_mode": {
+    "base_inkling_2_mini_effort_0_5": {
+      "overall": {
+        "vF1": 0.46,
+        "exact_match": 0.323,
+        "prop_f1": 0.313,
+        "proven_tested_unit_rate": 0.905,
+        "mean_wall_s": 68.8,
+        "mean_completion_tokens": 22100,
+        "repair_calls": 164
+      },
+      "by_split": {
+        "v0": { "vF1": 0.527, "exact_match": 0.411, "prop_f1": 0.357, "proven_tested": 0.902, "mean_wall_s": 90.0 },
+        "dev_unseen": { "vF1": 0.219, "exact_match": 0.107, "prop_f1": 0.225, "proven_tested": 0.838, "mean_wall_s": 35.0 },
+        "v2_archetypes": { "vF1": 0.483, "exact_match": 0.303, "proven_tested": 0.958, "mean_wall_s": 75.3 }
+      }
+    },
+    "athelas_26b_effort_0_0": {
+      "overall": {
+        "vF1": 0.496,
+        "exact_match": 0.44,
+        "prop_f1": 0.214,
+        "proven_tested_unit_rate": 0.995,
+        "mean_wall_s": 30.2,
+        "mean_completion_tokens": 6900,
+        "repair_calls": 33,
+        "strict_valid_rate": 1.0,
+        "rename_check_passed": 42
+      },
+      "by_split": {
+        "v0": { "vF1": 0.396, "exact_match": 0.339, "prop_f1": 0.262, "proven_tested": 0.99, "mean_wall_s": 38.2 },
+        "dev_unseen": { "vF1": 0.183, "exact_match": 0.1, "prop_f1": 0.119, "proven_tested": 1.0, "mean_wall_s": 12.3 },
+        "v2_archetypes": { "vF1": 0.799, "exact_match": 0.757, "proven_tested": 1.0, "mean_wall_s": 38.2 }
+      }
+    },
+    "athelas_26b_effort_0_5": {
+      "overall": {
+        "vF1": 0.522,
+        "exact_match": 0.463,
+        "prop_f1": 0.204,
+        "proven_tested_unit_rate": 0.991,
+        "mean_wall_s": 30.2,
+        "mean_completion_tokens": 7000,
+        "repair_calls": 43,
+        "strict_valid_rate": 1.0,
+        "rename_check_passed": 42
+      },
+      "by_split": {
+        "v0": { "vF1": 0.416, "exact_match": 0.359, "prop_f1": 0.241, "proven_tested": 0.984, "mean_wall_s": 38.9 },
+        "dev_unseen": { "vF1": 0.196, "exact_match": 0.112, "prop_f1": 0.13, "proven_tested": 1.0, "mean_wall_s": 19.1 },
+        "v2_archetypes": { "vF1": 0.84, "exact_match": 0.793, "proven_tested": 1.0, "mean_wall_s": 30.1 }
+      }
+    }
+  },
+  "chrome_v0_24_apps": {
+    "verified": 24,
+    "browser_passed_before_archive_guard": 23,
+    "archive_global_guard_added": true,
+    "grounded": 2360,
+    "renamed": 2083,
+    "unobserved": 12,
+    "rename_coverage": 0.8826,
+    "family_macro_rename_coverage": 0.8917,
+    "exact_match": 0.3513,
+    "subtoken_f1": 0.4091,
+    "strict_f1_over_grounded": 0.4146,
+    "soft_f1_over_grounded": 0.4703,
+    "soft_f1_over_renamed": 0.5329,
+    "judge_model": "Qwen/Qwen3.6-35B-A3B",
+    "judge_semantic_over_renamed": 0.5798,
+    "judge_good_or_exact_rate": 0.5938,
+    "by_profile": {
+      "minified": { "rename_coverage": 0.9079, "exact_match": 0.3624, "subtoken_f1": 0.4353 },
+      "compiled": { "rename_coverage": 0.8109, "exact_match": 0.2949, "subtoken_f1": 0.353 },
+      "obfuscated": { "rename_coverage": 0.9395, "exact_match": 0.4063, "subtoken_f1": 0.446 }
+    }
+  }
+}

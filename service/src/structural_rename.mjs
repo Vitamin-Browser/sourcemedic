@@ -1509,11 +1509,20 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
   const rejectedNames = {};
   const propProposals = {};
 
+  const firstStmt = ast.program.body[0];
+  const isNonFnTopVar = firstStmt?.type === 'VariableDeclaration' && !(
+    firstStmt.declarations?.length === 1 &&
+    (firstStmt.declarations[0].init?.type === 'ArrowFunctionExpression' || firstStmt.declarations[0].init?.type === 'FunctionExpression')
+  );
+  const isReadableGlobalVar = (n) => Boolean(
+    isNonFnTopVar && typeof n === 'string' && n.length >= 4 && !/_0x[0-9a-f]{3,}/i.test(n) && !/^[$_][A-Za-z0-9]{0,2}\$?$/.test(n)
+  );
   const restoredName = typeof manifest.restored_name === 'string' ? manifest.restored_name.trim() : '';
   const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
-  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && isUsableName(restoredName)) {
+  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && isUsableName(restoredName) && !isReadableGlobalVar(ownName)) {
     // Map single-binding unit's `restored_name` -> `ownRenames[ownName]` unless `renames` explicitly
-    // targets `ownName` as a program binding (not a shadowed local).
+    // targets `ownName` as a program binding (not a shadowed local), and never clobber readable
+    // cross-script top-level data globals (e.g. `const ARCHIVE = [...]`).
     if (!rawRenames[ownName] || localBindingsByName.has(ownName)) ownRenames[ownName] = restoredName;
   }
 

@@ -90,6 +90,49 @@ RENAMABLE_PROPS_RE = re.compile(
 )
 
 
+def detect_cluster_mode(row: dict[str, Any]) -> str:
+    """Detect whether a cluster row uses `rename_manifest` or `rewrite` mode."""
+    cm = str(row.get("cluster_mode") or "").strip()
+    if cm in ("rename_manifest", "rewrite"):
+        return cm
+    msgs = row.get("messages") or []
+    if msgs and msgs[0].get("role") == "system":
+        sys_txt = str(msgs[0].get("content") or "")
+        if "compact rename manifest JSON" in sys_txt or "Do NOT rewrite the JavaScript code body" in sys_txt:
+            return "rename_manifest"
+    return "rewrite"
+
+
+def extract_renamable_families_from_row(row: dict[str, Any]) -> dict[str, str]:
+    """Extract `{family_id: mangled_key}` (e.g. `{'f0': 'h'}`) from the cluster prompt."""
+    entries: list[dict[str, Any]] = []
+    if isinstance(row.get("renamable_properties"), list):
+        entries = [p for p in row["renamable_properties"] if isinstance(p, dict)]
+    else:
+        msgs = row.get("messages") or []
+        user_text = ""
+        for m in msgs:
+            if m.get("role") == "user":
+                c = m.get("content")
+                if isinstance(c, str):
+                    user_text = c
+                elif isinstance(c, list):
+                    user_text = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                break
+        m = RENAMABLE_PROPS_RE.search(user_text)
+        if m:
+            try:
+                arr = json.loads(m.group(1))
+                entries = [p for p in arr if isinstance(p, dict)]
+            except Exception:
+                entries = []
+    return {
+        str(p["family"]): str(p["key"])
+        for p in entries
+        if p.get("family") and p.get("key")
+    }
+
+
 def extract_renamable_keys_from_row(row: dict[str, Any]) -> set[str]:
     """Extract the set of value-flow-safe renamable property keys exposed in the cluster prompt."""
     if isinstance(row.get("renamable_properties"), list):
@@ -191,11 +234,20 @@ def assess_cluster_response(
     allow_tested: bool = True,
     unit_subset: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Run production `structural-verify-unit` (`assessUnit` + `unitFeedback`) for each unit in a cluster."""
+    """Run production `structural-verify-unit` (rewrite) or `structural-apply-unit-renames` (rename_manifest)."""
     target = json.loads(row["assistant_target"]) if isinstance(row.get("assistant_target"), str) else (row.get("assistant_target") or {})
     target_units: dict[str, Any] = target.get("units") or {}
     pred_units: dict[str, Any] = parsed.get("units") if isinstance(parsed.get("units"), dict) else {}
     orig_units = extract_original_units_from_row(row)
+    mode = detect_cluster_mode(row)
+    family_to_key = extract_renamable_families_from_row(row)
+    pred_family_props = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
+    prop_renames_from_families: dict[str, str] = {}
+    for fid, raw_pname in pred_family_props.items():
+        mangled = family_to_key.get(str(fid))
+        pname_str = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
+        if mangled and isinstance(pname_str, str) and pname_str.strip():
+            prop_renames_from_families[mangled] = pname_str.strip()
     rpc = rpc or get_rpc_pool(size=2)
 
     uids = list(unit_subset) if unit_subset is not None else list(target_units.keys())
@@ -204,6 +256,53 @@ def assess_cluster_response(
         emitted = uid.split("::", 1)[-1].split("@", 1)[0]
         orig_code = orig_units.get(uid, "")
         pspec = pred_units.get(uid) or pred_units.get(emitted)
+        if mode == "rename_manifest":
+            if not isinstance(pspec, dict) or (not str(pspec.get("restored_name") or "").strip() and not isinstance(pspec.get("renames"), dict)):
+                out[uid] = {
+                    "ok": False,
+                    "tier": "original",
+                    "effective_tier": "original",
+                    "feedback": f"### {uid} (original)\n- Missing unit manifest entry for `{uid}`.",
+                    "issues": [{"kind": "missing", "message": "missing unit manifest"}],
+                    "pred_name": "",
+                    "pred_code": "",
+                    "orig_code": orig_code,
+                    "pred_renames": {},
+                }
+                continue
+            pname = str(pspec.get("restored_name") or "").strip()
+            prenames = pspec.get("renames") if isinstance(pspec.get("renames"), dict) else {}
+            v = rpc.call(
+                "structural-apply-unit-renames",
+                {
+                    "unit_id": uid,
+                    "orig_code": orig_code,
+                    "manifest": {
+                        "restored_name": pname,
+                        "renames": prenames,
+                        "prop_renames": prop_renames_from_families,
+                    },
+                    "renamable_keys": sorted(extract_renamable_keys_from_row(row)),
+                },
+            )
+            eff_tier = tier_of(v)
+            v["effective_tier"] = eff_tier
+            v["pred_name"] = pname
+            v["pred_code"] = str(v.get("code") or "")
+            v["orig_code"] = orig_code
+            v["pred_renames"] = dict(prenames)
+            # Synthesize actionable feedback if any binding was rejected by scope collision/shadowing
+            if v.get("rejected_names") and not v.get("feedback"):
+                rej_lines = [
+                    f"- Rejected rename `{k}` -> `{info.get('proposed')}`: `{info.get('reason')}`."
+                    for k, info in list((v.get("rejected_names") or {}).items())[:6]
+                    if isinstance(info, dict)
+                ]
+                if rej_lines:
+                    v["feedback"] = f"### {uid} ({eff_tier})\n" + "\n".join(rej_lines)
+            out[uid] = v
+            continue
+
         if not isinstance(pspec, dict) or not str(pspec.get("code") or "").strip():
             out[uid] = {
                 "ok": False,
@@ -229,6 +328,12 @@ def assess_cluster_response(
                 "renamable_keys": ren_keys,
             },
         )
+        # Merge family-ID `property_names` proposals alongside inline `prop_proposals`
+        if prop_renames_from_families:
+            merged_props = dict(v.get("prop_proposals") or {})
+            for mk, mv in prop_renames_from_families.items():
+                merged_props.setdefault(mk, mv)
+            v["prop_proposals"] = merged_props
         eff_tier = tier_of(v)
         v["effective_tier"] = eff_tier
         v["pred_name"] = pname
@@ -268,11 +373,15 @@ def score_cluster_rollout(
     if not target_units:
         return {"reward": 0.0, "json_ok": True, "tier_score": 0.0, "pass_frac": 0.0, "proven_tested_frac": 0.0, "copy_rate": 0.0, "weak_units": [], "feedback_blocks": []}
 
+    mode = detect_cluster_mode(row)
     assessments = assess_cluster_response(parsed, row, rpc=rpc, allow_tested=allow_tested)
     orig_units = extract_original_units_from_row(row)
     renamable_keys = extract_renamable_keys_from_row(row)
+    family_to_key = extract_renamable_families_from_row(row)
     prompt_callees = extract_prompt_callees_from_row(row)
-    gold_props_by_unit = get_gold_prop_proposals(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
+    target_family_props: dict[str, str] = target.get("property_names") if isinstance(target.get("property_names"), dict) else {}
+    pred_family_props: dict[str, str] = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
+    gold_props_by_unit = {} if (mode == "rename_manifest" or target_family_props) else get_gold_prop_proposals(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
     total = len(target_units)
 
     tier_scores: list[float] = []
@@ -280,8 +389,15 @@ def score_cluster_rollout(
     non_original = 0
     name_f1s: list[float] = []
     soft_name_f1s: list[float] = []
+    exact_hits: list[float] = []
+    verbose_hits = 0
+    local_f1s: list[float] = []
+    local_soft_f1s: list[float] = []
+    local_covs: list[float] = []
     prop_f1s: list[float] = []
     soft_prop_f1s: list[float] = []
+    bare_str_prop_hits = 0
+    bare_str_prop_total = 0
     bad_prop_hits = 0
     local_generic_hits = 0
     clean_rename_hits = 0
@@ -302,10 +418,39 @@ def score_cluster_rollout(
         pcode = a.get("pred_code") or ""
         orig_code = a.get("orig_code") or ""
 
-        is_lazy_copy = bool(orig_code and pcode and _norm_ws(pcode) == _norm_ws(orig_code) and tname and tname != emitted)
         local_renames = a.get("local_renames") or {}
-        n_renames = len(local_renames) + len(a.get("own_renames") or {})
+        own_renames = a.get("own_renames") or {}
+        n_renames = len(local_renames) + len(own_renames)
         n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
+
+        gold_renames = tspec.get("renames") if isinstance(tspec.get("renames"), dict) else {}
+        if mode == "rename_manifest":
+            is_lazy_copy = bool(n_renames == 0 and (len(gold_renames) > 0 or (tname and tname != emitted)))
+        else:
+            is_lazy_copy = bool(orig_code and pcode and _norm_ws(pcode) == _norm_ws(orig_code) and tname and tname != emitted)
+
+        # Score per-binding local/param naming accuracy & coverage when gold `renames` is present (`rename_manifest` mode)
+        if gold_renames:
+            applied_map = {**own_renames, **local_renames}
+            u_lf1: list[float] = []
+            u_lsf1: list[float] = []
+            hit_cnt = 0
+            for gk, gv in gold_renames.items():
+                pv = str(applied_map.get(gk) or "").strip()
+                if pv and pv != gk:
+                    hit_cnt += 1
+                    u_lf1.append(_ident_f1(pv, str(gv)))
+                    u_lsf1.append(soft_ident_f1(pv, str(gv)))
+                    exact_hits.append(1.0 if pv.lower() == str(gv).lower() else 0.0)
+                    if len(_subtokens(pv)) >= 4 and len(_subtokens(str(gv))) <= 2:
+                        verbose_hits += 1
+                else:
+                    u_lf1.append(0.0)
+                    u_lsf1.append(0.0)
+                    exact_hits.append(0.0)
+            local_f1s.append(sum(u_lf1) / len(gold_renames))
+            local_soft_f1s.append(sum(u_lsf1) / len(gold_renames))
+            local_covs.append(hit_cnt / len(gold_renames))
 
         # Local generic-stub penalty (e.g., naming multiple locals `item`/`val`/`_`)
         if local_renames:
@@ -316,7 +461,7 @@ def score_cluster_rollout(
         # Property-key renaming reward & escaped-key / split-brain mutation penalty
         gold_props = gold_props_by_unit.get(uid) or {}
         pred_props = a.get("prop_proposals") or {}
-        if gold_props:
+        if gold_props and not target_family_props:
             u_prop_scores = []
             u_soft_prop_scores = []
             for gk, gname in gold_props.items():
@@ -332,11 +477,11 @@ def score_cluster_rollout(
             bad_prop_hits += 1
 
         t_sc = TIER_SCORE.get(eff_tier, 0.0)
-        if is_lazy_copy and n_renames == 0 and not pred_props:
+        if is_lazy_copy and n_renames == 0 and not pred_props and not pred_family_props:
             # Close the verbatim-echo loophole: minified copy is trivially `proven`, so cap its tier credit.
             t_sc = min(t_sc, 0.15)
             copy_hits += 1
-        elif pname == emitted and tname != emitted and n_renames == 0 and not pred_props:
+        elif pname == emitted and tname != emitted and n_renames == 0 and not pred_props and not pred_family_props:
             copy_hits += 1
 
         tier_scores.append(t_sc)
@@ -347,26 +492,64 @@ def score_cluster_rollout(
             if pname:
                 name_f1s.append(_ident_f1(pname, tname))
                 soft_name_f1s.append(soft_ident_f1(pname, tname))
+                exact_hits.append(1.0 if pname.lower() == tname.lower() else 0.0)
+                if len(_subtokens(pname)) >= 4 and len(_subtokens(tname)) <= 2:
+                    verbose_hits += 1
                 if pname.lower() in PLACEHOLDER_NAMES or (len(pname) <= 2 and len(tname) >= 4):
                     placeholder_hits += 1
-            if (n_renames > 0 or pred_props) and n_rejected == 0:
+            if (n_renames > 0 or pred_props or pred_family_props) and n_rejected == 0:
                 clean_rename_hits += 1
         if n_rejected > 0:
             rejected_hits += 1
 
-        if eff_tier in ("original", "names_only", "partial") and a.get("feedback"):
+        if (eff_tier in ("original", "names_only", "partial") or (mode == "rename_manifest" and n_rejected > 0)) and a.get("feedback"):
             weak_units.append(uid)
             feedback_blocks.append(str(a["feedback"]))
+
+    # Family-ID `property_names` scoring (`{"f0": "rowHeight"}`) across the cluster
+    if target_family_props:
+        f_strict: list[float] = []
+        f_soft: list[float] = []
+        for fid, gname in target_family_props.items():
+            raw_p = pred_family_props.get(fid)
+            if raw_p is not None:
+                bare_str_prop_total += 1
+                if isinstance(raw_p, str):
+                    bare_str_prop_hits += 1
+            pval = str(raw_p.get("name") if isinstance(raw_p, dict) else (raw_p or "")).strip()
+            if not pval and family_to_key.get(fid):
+                # Fall back to inline `prop_proposals` for that family's mangled key in rewrite mode
+                mkey = family_to_key[fid]
+                for a in assessments.values():
+                    if mkey in (a.get("prop_proposals") or {}):
+                        pval = str(a["prop_proposals"][mkey])
+                        break
+            f_strict.append(_ident_f1(pval, str(gname)) if pval else 0.0)
+            f_soft.append(soft_ident_f1(pval, str(gname)) if pval else 0.0)
+            if pval:
+                exact_hits.append(1.0 if pval.lower() == str(gname).lower() else 0.0)
+                if len(_subtokens(pval)) >= 4 and len(_subtokens(str(gname))) <= 2:
+                    verbose_hits += 1
+        prop_f1s.append(sum(f_strict) / len(target_family_props))
+        soft_prop_f1s.append(sum(f_soft) / len(target_family_props))
+    if pred_family_props and family_to_key:
+        unknown_fams = [fid for fid in pred_family_props if str(fid) not in family_to_key and str(fid) not in target_family_props]
+        if unknown_fams:
+            bad_prop_hits += 1
 
     mean_tier = sum(tier_scores) / total
     proven_tested_frac = proven_or_tested / total
     pass_frac = non_original / total
     mean_name_f1 = sum(name_f1s) / total if name_f1s else 0.0
     mean_soft_name_f1 = sum(soft_name_f1s) / total if soft_name_f1s else 0.0
+    has_gold_locals = bool(local_f1s)
+    mean_local_f1 = sum(local_f1s) / len(local_f1s) if local_f1s else 0.0
+    mean_local_soft_f1 = sum(local_soft_f1s) / len(local_soft_f1s) if local_soft_f1s else 0.0
+    mean_local_cov = sum(local_covs) / len(local_covs) if local_covs else 0.0
     has_gold_props = bool(prop_f1s)
     mean_prop_f1 = sum(prop_f1s) / len(prop_f1s) if prop_f1s else 0.0
     mean_soft_prop_f1 = sum(soft_prop_f1s) / len(soft_prop_f1s) if soft_prop_f1s else 0.0
-    bad_prop_rate = bad_prop_hits / total
+    bad_prop_rate = min(1.0, bad_prop_hits / total)
     local_generic_rate = local_generic_hits / total
     clean_rename_rate = clean_rename_hits / total
     placeholder_rate = placeholder_hits / total
@@ -415,21 +598,33 @@ def score_cluster_rollout(
 
     path_score = _ident_f1(str(parsed.get("module_path") or ""), str(target.get("module_path") or ""))
     blended_name_f1 = 0.5 * mean_name_f1 + 0.5 * mean_soft_name_f1
+    blended_local_f1 = 0.5 * mean_local_f1 + 0.5 * mean_local_soft_f1
     blended_prop_f1 = 0.5 * mean_prop_f1 + 0.5 * mean_soft_prop_f1
+
+    has_any_pred_props = bool(pred_family_props) or any(bool((a.get("prop_proposals") or {})) for a in assessments.values())
+    empty_prop_penalty = 0.45 if (has_gold_props and not has_any_pred_props) else 0.0
+    exact_match_rate = sum(exact_hits) / len(exact_hits) if exact_hits else 0.0
+    verbose_rate = min(1.0, verbose_hits / max(1, len(exact_hits)))
+    bare_str_prop_bonus = 0.08 * (bare_str_prop_hits / bare_str_prop_total) if bare_str_prop_total else 0.0
 
     reward = (
         1.10 * mean_tier
         + 0.45 * blended_name_f1
-        + (0.35 * blended_prop_f1 if has_gold_props else 0.0)
+        + 0.25 * exact_match_rate
+        + (0.70 * blended_local_f1 + 0.25 * mean_local_cov if has_gold_locals else 0.0)
+        + (0.90 * blended_prop_f1 if has_gold_props else 0.0)
+        + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
         + 0.30 * type_f1
         + 0.10 * path_score
         - 0.35 * placeholder_rate
         - 0.15 * local_generic_rate
+        - 0.20 * verbose_rate
         - 0.45 * copy_rate
         - 0.35 * rejected_rate
         - 0.30 * bad_prop_rate
+        - empty_prop_penalty
         - excess_callee_penalty
     )
     if pass_frac == 0.0:
@@ -437,12 +632,17 @@ def score_cluster_rollout(
 
     out: dict[str, Any] = {
         "reward": round(reward, 4),
+        "cluster_mode": mode,
         "json_ok": True,
         "tier_score": round(mean_tier, 4),
         "proven_tested_frac": round(proven_tested_frac, 4),
         "pass_frac": round(pass_frac, 4),
         "name_f1": round(mean_name_f1, 4),
         "soft_name_f1": round(mean_soft_name_f1, 4),
+        "has_gold_locals": has_gold_locals,
+        "local_f1": round(mean_local_f1, 4),
+        "local_soft_f1": round(mean_local_soft_f1, 4),
+        "local_cov": round(mean_local_cov, 4),
         "has_gold_props": has_gold_props,
         "prop_f1": round(mean_prop_f1, 4),
         "soft_prop_f1": round(mean_soft_prop_f1, 4),
@@ -740,8 +940,8 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                         datums.append(d)
 
         if datums:
-            tc.forward_backward(datums, loss_fn="importance_sampling").result(timeout=240.0)
-            tc.optim_step(types.AdamParams(learning_rate=args.lr)).result(timeout=120.0)
+            tc.forward_backward(datums, loss_fn="importance_sampling").result(timeout=360.0)
+            tc.optim_step(types.AdamParams(learning_rate=args.lr)).result(timeout=360.0)
 
         rec = {
             "step": step,
@@ -757,8 +957,8 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
         history.append(rec)
         print(json.dumps(rec), flush=True)
 
-    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=180.0).path
-    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=180.0).path
+    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=360.0).path
+    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=360.0).path
     summary = {
         "ok": True,
         "prefix": args.prefix,

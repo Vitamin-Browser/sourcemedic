@@ -293,3 +293,12 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(ctx.enclosing_bindings?.s, JSON.stringify(ctx.enclosing_bindings));
   console.log('PASS BundleContextEngine populates enclosing_bindings for top-level const/let variables');
 }
+
+// Guard: never clobber a readable non-minified top-level data global (e.g. `const ARCHIVE = [...]`) in manifest mode.
+{
+  const { applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+  const dataGlobal = 'const ARCHIVE = [{ id: "mara-bell", title: "Before the boats came in" }];';
+  const applied = applyUnitRenameManifest(dataGlobal, { restored_name: 'handleSearch', renames: {} });
+  assert.equal(applied.own_renames.ARCHIVE, undefined, `must not rename readable global ARCHIVE: ${JSON.stringify(applied.own_renames)}`);
+  console.log('PASS applyUnitRenameManifest preserves readable top-level data globals');
+}

@@ -82,6 +82,9 @@ def main() -> None:
         rewards: list[float] = []
         name_f1s: list[float] = []
         soft_name_f1s: list[float] = []
+        local_f1s: list[float] = []
+        local_soft_f1s: list[float] = []
+        local_covs: list[float] = []
         prop_f1s: list[float] = []
         soft_prop_f1s: list[float] = []
         bad_prop_rates: list[float] = []
@@ -125,6 +128,10 @@ def main() -> None:
             p1_pt.append(sc1["proven_tested_frac"])
             name_f1s.append(sc1.get("name_f1", 0.0))
             soft_name_f1s.append(sc1.get("soft_name_f1", sc1.get("name_f1", 0.0)))
+            if sc1.get("has_gold_locals"):
+                local_f1s.append(sc1.get("local_f1", 0.0))
+                local_soft_f1s.append(sc1.get("local_soft_f1", 0.0))
+                local_covs.append(sc1.get("local_cov", 0.0))
             if sc1.get("has_gold_props"):
                 prop_f1s.append(sc1.get("prop_f1", 0.0))
                 soft_prop_f1s.append(sc1.get("soft_prop_f1", sc1.get("prop_f1", 0.0)))
@@ -194,6 +201,9 @@ def main() -> None:
             "after_p2_proven_tested_unit_rate": round(p2_pt_unit, 4),
             "mean_name_f1": round(sum(name_f1s) / n, 4),
             "mean_soft_name_f1": round(sum(soft_name_f1s) / n, 4),
+            **({"mean_local_f1": round(sum(local_f1s) / len(local_f1s), 4),
+                "mean_local_soft_f1": round(sum(local_soft_f1s) / len(local_soft_f1s), 4),
+                "mean_local_cov": round(sum(local_covs) / len(local_covs), 4)} if local_f1s else {}),
             "prop_clusters": len(prop_f1s),
             "mean_prop_f1": round(sum(prop_f1s) / len(prop_f1s), 4) if prop_f1s else None,
             "mean_soft_prop_f1": round(sum(soft_prop_f1s) / len(soft_prop_f1s), 4) if soft_prop_f1s else None,
