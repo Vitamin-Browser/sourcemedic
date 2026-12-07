@@ -563,7 +563,21 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
       result.issues.push({ kind: 'binding', message: `Your code uses ${unknown.slice(0, 5).map((n) => `\`${n}\``).join(', ')}, which the original does not define or use.` });
     } else if (functions.length) {
       const rebound = rebindGlobals(candCode, candToOrig);
-      if (rebound) {
+      const reboundAst = rebound ? parse(rebound) : null;
+      let shadowsOuter = false;
+      if (reboundAst) {
+        traverse(reboundAst, {
+          Scopable(scPath) {
+            if (scPath.isProgram() || shadowsOuter) return;
+            for (const name of Object.keys(scPath.scope.bindings)) {
+              if (known.has(name)) { shadowsOuter = true; return; }
+            }
+          },
+        });
+      }
+      if (shadowsOuter) {
+        result.issues.push({ kind: 'binding', message: 'A local or parameter in your code has the same name as something defined outside this unit; rename the local.' });
+      } else if (rebound) {
         const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
         if (diff.ok) return { ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) };
         const message = describeCounterexample(diff);

@@ -144,4 +144,13 @@ function render(el){if(!(w(${s1.length + s2.length},${s3.length}) in emptyOpaque
   assert.equal(isObfuscatorScaffoldingUnit({ code: 'function render(el) { el.textContent = "Hello"; }' }), false);
 }
 
+// 9. `tested` tier must reject local/param shadowing an outer free name even when already shadowed in candidate
+{
+  const orig = 'function f(e = u()) { return t.filter(e => { const [n, a] = p(e.e, e.n, e); return n >= 0 && a >= 0; }); }';
+  const candDirect = 'function visiblePlaces(sheet = activeSheet()) { return t.filter(p => { const [x, y] = p(p.e, p.n, sheet); return x >= 0 && y >= 0; }); }';
+  const resDirect = assessUnit(orig, candDirect, { allowTested: true });
+  assert.notEqual(resDirect.tier, 'tested', 'tested tier must reject local param p shadowing outer free function p');
+  assert.ok(!resDirect.code.includes('p(p.e'), 'output must never call local param p as outer function p');
+}
+
 console.log('test_hard_deobf_lift: ALL PASSED');
