@@ -645,10 +645,10 @@ def score_cluster_rollout(
 
     reward = (
         1.10 * mean_tier
-        + 0.45 * blended_name_f1
-        + 0.25 * exact_match_rate
-        + (0.70 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
-        + (0.90 * blended_prop_f1 if has_gold_props else 0.0)
+        + 0.55 * blended_name_f1
+        + 0.30 * exact_match_rate
+        + (0.75 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
+        + (0.95 * blended_prop_f1 if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
@@ -982,8 +982,12 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                         datums.append(d)
 
         if datums:
-            tc.forward_backward(datums, loss_fn="importance_sampling").result(timeout=360.0)
+            tc.forward_backward(datums, loss_fn=args.loss_fn).result(timeout=360.0)
             tc.optim_step(types.AdamParams(learning_rate=args.lr)).result(timeout=360.0)
+
+        if args.save_every > 0 and step < args.steps and step % args.save_every == 0:
+            mid_sampler = tc.save_weights_for_sampler(name=f"{args.prefix}-step{step}-sampler").result(timeout=360.0).path
+            print(json.dumps({"checkpoint_step": step, "sampler_path": mid_sampler}), flush=True)
 
         rec = {
             "step": step,
@@ -1028,6 +1032,8 @@ def main() -> None:
     ap.add_argument("--group-size", type=int, default=4)
     ap.add_argument("--fixup-group-size", type=int, default=2)
     ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--loss-fn", default="importance_sampling", choices=["importance_sampling", "ppo", "cispo", "gspo"], help="Tinker RL loss function")
+    ap.add_argument("--save-every", type=int, default=0, help="Optional intermediate sampler checkpoint cadence (steps)")
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--effort", type=float, default=0.0)
     ap.add_argument("--hybrid-effort", action="store_true", help="Sample 50%% effort=0.5 CoT + 50%% effort=0.0 direct rollouts per batch")

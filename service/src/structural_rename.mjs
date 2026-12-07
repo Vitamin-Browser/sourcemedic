@@ -1038,24 +1038,32 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     siteMetaByStart.set(s.start, s);
     if (s.quoted) siteMetaByStart.set(s.start - 1, s);
   }
-  const sampleForFamily = (fSites) => {
-    // Prefer an object-literal initializer site (`{ h: "2026-11-18", day: "Wednesday" }`) over a
-    // bare property read (`k.h`) so the LLM sees sibling keys and literal values.
-    let chosen = fSites[0];
-    let chosenMeta = siteMetaByStart.get(chosen.start) || null;
+  const sampleForFamily = (fSites, key) => {
+    // Prefer an object-literal initializer with concrete string/number values (`{ h: "2026-11-18" }`)
+    // over a copy-through literal (`{ h: b.h }`) or bare property read (`k.h`).
+    const copyPat = new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*[A-Za-z_$][\\w$]*\\.${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+    const litValPat = new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*(?:"[^"]*"|'[^']*'|-?\\d|\\[)`);
+    let bestText = '';
+    let bestScore = -1;
     for (const s of fSites) {
       const m = siteMetaByStart.get(s.start);
-      if (m?.isObjLit) { chosen = s; chosenMeta = m; break; }
+      let text;
+      let sc = 0;
+      if (m?.isObjLit) {
+        const st = Math.max(m.objStart, s.start - 14);
+        const en = Math.min(m.objEnd, s.start + 64);
+        text = code.slice(st, en).replace(/\s+/g, ' ').trim();
+        sc = 2;
+        if (litValPat.test(text)) sc = 5;
+        else if (copyPat.test(text)) sc = 1;
+      } else {
+        const st = Math.max(0, s.start - 16);
+        const en = Math.min(code.length, s.start + 24);
+        text = code.slice(st, en).replace(/\s+/g, ' ').trim();
+      }
+      if (sc > bestScore) { bestScore = sc; bestText = text; }
     }
-    const pos = chosen.start;
-    if (chosenMeta?.isObjLit) {
-      const s = Math.max(chosenMeta.objStart, pos - 14);
-      const e = Math.min(chosenMeta.objEnd, pos + 58);
-      return code.slice(s, e).replace(/\s+/g, ' ').trim();
-    }
-    const s = Math.max(0, pos - 16);
-    const e = Math.min(code.length, pos + 24);
-    return code.slice(s, e).replace(/\s+/g, ' ').trim();
+    return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
   };
 
   const families = [];
@@ -1080,11 +1088,14 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
       }
       unitOccs[sp.id] = occs;
     }
+    const sInfo = sampleForFamily(f.sites, f.key);
     const rec = {
       family: `f${i}`,
       key: f.key,
       sites: f.sites.length,
-      sample: sampleForFamily(f.sites),
+      sample: sInfo.sample,
+      _isCopyThrough: sInfo.isCopyThrough,
+      _hasConcreteLiteral: sInfo.hasConcreteLiteral,
       ...(aliasHint ? { alias_hint: aliasHint } : {}),
       ...(Object.keys(unitOccs).length ? { unit_occs: unitOccs } : {}),
     };
@@ -1093,6 +1104,23 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
       (byUnit[uid] ||= []).push(rec);
     }
   });
+  // Link copy-through families (`{ i: b.i }`) to a concrete-literal peer family of the same mangled key
+  // (`{ i: "PIER-A4" }`) so downstream clusters see concrete domain values instead of blind pass-throughs.
+  const concreteByKey = new Map();
+  for (const rec of families) {
+    if (rec._hasConcreteLiteral && !concreteByKey.has(rec.key)) concreteByKey.set(rec.key, rec);
+  }
+  for (const rec of families) {
+    if (rec._isCopyThrough) {
+      const peer = concreteByKey.get(rec.key);
+      if (peer && peer !== rec) {
+        rec.peer_family = peer.family;
+        rec.sample = `${rec.sample}  // from ${peer.family}: ${peer.sample}`;
+      }
+    }
+    delete rec._isCopyThrough;
+    delete rec._hasConcreteLiteral;
+  }
   for (const uid of Object.keys(byUnit)) {
     byUnit[uid].sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
     if (byUnit[uid].length > maxPerCluster) byUnit[uid] = byUnit[uid].slice(0, maxPerCluster);

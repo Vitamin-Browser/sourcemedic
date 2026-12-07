@@ -95,9 +95,11 @@ def main() -> None:
     ap.add_argument("--train-jsonl", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset/train.jsonl")
     ap.add_argument("--dev-dir", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset")
     ap.add_argument("--out", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-4-dataset/cot_distilled.jsonl")
+    ap.add_argument("--teacher", default=DEFAULT_MODEL, help="Teacher base model (e.g. thinkingmachines/Inkling-2-Small)")
     ap.add_argument("--max-candidates", type=int, default=650)
     ap.add_argument("--batch-size", type=int, default=12)
     ap.add_argument("--effort", type=float, default=0.5)
+    ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=202612)
     args = ap.parse_args()
 
@@ -122,11 +124,25 @@ def main() -> None:
     all_rows = [json.loads(l) for l in args.train_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
     all_rows = [r for r in all_rows if str(r.get("repo") or "") not in forbidden]
 
-    # Prioritize hard clusters: ALL property-bearing + ALL hard compilers (Closure/SWC/js_confuser/obf) + diverse OSS
+    # Prioritize hard clusters: ALL property-bearing + ALL hard compilers (Closure/SWC/js_confuser/obf/webpack5) + diverse OSS
+    done_keys: set[tuple[str, str, str, str]] = set()
+    if args.resume and args.out.is_file():
+        for l in args.out.read_text(encoding="utf-8").splitlines():
+            if not l.strip():
+                continue
+            try:
+                d = json.loads(l)
+                done_keys.add((str(d.get("repo") or ""), str(d.get("asset") or ""), str(d.get("cluster_id") or ""), str(d.get("cluster_mode") or "")))
+            except Exception:
+                pass
+
     prop_rows = []
     hard_rows = []
     oss_rows = []
     for r in all_rows:
+        rkey = (str(r.get("repo") or ""), str(r.get("asset") or ""), str(r.get("cluster_id") or ""), str(r.get("cluster_mode") or ""))
+        if rkey in done_keys:
+            continue
         t = json.loads(r["assistant_target"])
         p_chars = sum(len(str(m.get("content") or "")) for m in (r.get("messages") or []))
         if p_chars > 18000:
@@ -134,7 +150,7 @@ def main() -> None:
         prof = str(r.get("compiler_variant") or "")
         if t.get("property_names"):
             prop_rows.append(r)
-        elif prof in ("closure_advanced", "terser_mangle_props", "es5_downleveled_swc", "js_confuser", "obfuscated_extreme", "webpack_mangle_exports", "webpack_mangle_props"):
+        elif prof in ("closure_advanced", "closure_simple", "terser_mangle_props", "es5_downleveled_swc", "swc_es5", "js_confuser", "obfuscated_extreme", "obf_extreme", "obf_mangled_sa", "webpack_mangle_exports", "webpack5_mangle_exports", "webpack_mangle_props"):
             hard_rows.append(r)
         else:
             oss_rows.append(r)
@@ -142,16 +158,19 @@ def main() -> None:
     rng.shuffle(prop_rows)
     rng.shuffle(hard_rows)
     rng.shuffle(oss_rows)
-    cands = prop_rows[:300] + hard_rows[:180] + oss_rows[: max(0, args.max_candidates - min(300, len(prop_rows)) - min(180, len(hard_rows)))]
+    n_prop = min(int(args.max_candidates * 0.45), len(prop_rows))
+    n_hard = min(int(args.max_candidates * 0.40), len(hard_rows))
+    n_oss = max(0, args.max_candidates - n_prop - n_hard)
+    cands = prop_rows[:n_prop] + hard_rows[:n_hard] + oss_rows[:n_oss]
     rng.shuffle(cands)
-    print(f"Distilling effort={args.effort} CoT from base Inkling-2-Mini on {len(cands)} train-only hard clusters (prop={min(300,len(prop_rows))}, hard={min(180,len(hard_rows))})", flush=True)
+    print(f"Distilling effort={args.effort} CoT from teacher={args.teacher} on {len(cands)} train-only clusters (prop={n_prop}, hard={n_hard}, oss={min(n_oss, len(oss_rows))}, resumed={len(done_keys)})", flush=True)
 
-    tok = get_tokenizer(DEFAULT_MODEL)
-    ip = image_processing_utils.get_image_processor(DEFAULT_MODEL)
-    renderer = get_renderer(model_info.get_recommended_renderer_name(DEFAULT_MODEL), tok, image_processor=ip)
+    tok = get_tokenizer(args.teacher)
+    ip = image_processing_utils.get_image_processor(args.teacher)
+    renderer = get_renderer(model_info.get_recommended_renderer_name(args.teacher), tok, image_processor=ip)
     stop_seqs = renderer.get_stop_sequences()
     sc = tinker.ServiceClient()
-    sampler = sc.create_sampling_client(base_model=DEFAULT_MODEL).result(timeout=180.0)
+    sampler = sc.create_sampling_client(base_model=args.teacher).result(timeout=180.0)
     rpc = get_rpc_pool(size=1)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +178,7 @@ def main() -> None:
     stats = Counter()
     t0 = time.time()
 
-    with args.out.open("w", encoding="utf-8") as fh:
+    with args.out.open("a" if args.resume else "w", encoding="utf-8") as fh:
         for b0 in range(0, len(cands), args.batch_size):
             batch = cands[b0 : b0 + args.batch_size]
             futs = []

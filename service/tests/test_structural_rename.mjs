@@ -316,3 +316,34 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.deepEqual(ids.ordered_bindings.map((x) => x.id), ['e', 't']);
   console.log('PASS assessUnit reports local_renames on proven rewrites and deduplicates callback binding IDs');
 }
+
+// Built-in primitive `.constructor.name` (e.g. `"".__proto__.constructor.name` from js-confuser) must NOT block renaming user functions.
+{
+  const { applyProgramRenames } = await import('../src/structural_rename.mjs');
+  const code = [
+    'const tag = "".__proto__.constructor.name;',
+    'function b(x) { return x + 1; }',
+    'function z() { return b(41) + tag.length; }',
+    'console.log(z());',
+  ].join('\n');
+  const res = applyProgramRenames(code, { b: 'increment', z: 'computeAnswer' });
+  assert.equal(res.applied.b, 'increment', `expected b renamed, skipped=${JSON.stringify(res.skipped)}`);
+  assert.equal(res.applied.z, 'computeAnswer', `expected z renamed, skipped=${JSON.stringify(res.skipped)}`);
+  console.log('PASS built-in primitive .constructor.name does not falsely block user function renames');
+}
+
+// Copy-through property family (`{ i: b.i }`) inherits concrete peer sample (`{ i: "PIER-A4" }`) for the same mangled key.
+{
+  const { analyzeRenamableProperties } = await import('../src/structural_rename.mjs');
+  const code = [
+    'function h(b) { return { i: b.i, j: b.j, o: b.j * 2 }; }',
+    'function g(rows) { return rows.map(h).map(r => r.i + ":" + r.o); }',
+    'const data = [{ i: "PIER-A4", j: 44 }, { i: "PIER-B2", j: 32 }];',
+    'console.log(g(data));',
+  ].join('\n');
+  const analyzed = analyzeRenamableProperties(code);
+  const copyFam = analyzed.families.find((f) => f.key === 'i' && f.peer_family);
+  assert.ok(copyFam, `expected copy-through family for key i to link peer_family: ${JSON.stringify(analyzed.families)}`);
+  assert.ok(copyFam.sample.includes('PIER-A4'), `expected concrete peer sample in copy-through family: ${copyFam.sample}`);
+  console.log('PASS analyzeRenamableProperties enriches copy-through families with concrete peer samples');
+}

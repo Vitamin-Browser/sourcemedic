@@ -12,6 +12,29 @@ export function protectedRenameBindings(ast) {
   return memo.get(ast);
 }
 
+const BUILTIN_PROTOTYPE_CONSTRUCTORS = new Set([
+  'String', 'Number', 'Boolean', 'Array', 'Object', 'RegExp', 'Function', 'Symbol', 'BigInt',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'Date', 'Error', 'Promise', 'Int8Array', 'Uint8Array',
+  'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array',
+]);
+
+function isBuiltinLiteralReceiver(node, scope) {
+  if (!node) return false;
+  if (t.isStringLiteral(node) || t.isNumericLiteral(node) || t.isBooleanLiteral(node)
+      || t.isBigIntLiteral(node) || t.isTemplateLiteral(node) || t.isRegExpLiteral(node)
+      || t.isArrayExpression(node) || t.isObjectExpression(node)) {
+    return true;
+  }
+  if ((t.isMemberExpression(node) || t.isOptionalMemberExpression(node)) && !node.computed && t.isIdentifier(node.property)) {
+    if (node.property.name === '__proto__') return isBuiltinLiteralReceiver(node.object, scope);
+    if (node.property.name === 'prototype' && t.isIdentifier(node.object)
+        && BUILTIN_PROTOTYPE_CONSTRUCTORS.has(node.object.name) && !scope?.getBinding(node.object.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function computeProtectedBindings(ast) {
   const bindings = new Set();
   const seenScopes = new Set();
@@ -53,7 +76,8 @@ function computeProtectedBindings(ast) {
             nameReflection = constructorNameReflection = true;
           } else if (t.isMetaProperty(object)
               || ((t.isMemberExpression(object) || t.isOptionalMemberExpression(object)) && !object.computed
-                && ['constructor', 'callee'].includes(object.property.name))) {
+                && ['constructor', 'callee'].includes(object.property.name)
+                && !(object.property.name === 'constructor' && isBuiltinLiteralReceiver(object.object, p.scope)))) {
             nameReflection = constructorNameReflection = true;
           }
         }
