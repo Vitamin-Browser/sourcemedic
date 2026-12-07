@@ -3,7 +3,7 @@
 
 Closes all model gaps unlocked by the expanded harness (`value_flow.mjs` per-family escape analysis,
 Webpack 4/5 linking, `flow.aliases()`, `renamable_properties` prompts, cross-wave `known_prop_names`,
-and `prior_build.mjs` incremental reuse):
+and previous-build reuse):
 
   1. Real Webpack 5 (`mangleExports: 'size'`, `concatenateModules: false`) + `webpack_mangle_props`
      train clusters (with live screenshots, DOM triggers, and `renamable_properties` + `alias_hint`).

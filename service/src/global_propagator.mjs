@@ -66,6 +66,7 @@ export class GlobalBeliefPropagator {
     functionsOnly = true,
     resolution = 1.0,
     architect = null,
+    anchors = null,
   } = {}) {
     this.engine = bundleInput instanceof BundleContextEngine
       ? bundleInput
@@ -82,6 +83,8 @@ export class GlobalBeliefPropagator {
     this.resolution = resolution;
     this.strategy = 'top_down';
     this.architect = architect;
+    // Units matched to known library files (`unit_fingerprint.matchUnits`): their modules.
+    this.anchors = anchors;
 
     this.typeRegistry = new LatentTypeRegistry();
     this.partition = null;
@@ -101,6 +104,7 @@ export class GlobalBeliefPropagator {
       resolution: this.resolution,
       functionsOnly: false,
       architect: this.architect,
+      anchors: this.anchors,
     });
     this.moduleById.clear();
     for (const m of this.partition.modules) {

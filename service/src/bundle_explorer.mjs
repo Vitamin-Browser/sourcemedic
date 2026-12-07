@@ -91,6 +91,133 @@ function tarjanBottomUp(unitIds, edgesOf) {
   return sccs;
 }
 
+/**
+ * The units of a parsed file: top-level functions, classes and variables (exported or not), and
+ * the outermost named functions and classes inside anonymous bundle wrappers. Every consumer
+ * (the context engine, fingerprinting, library indexes, previous builds) cuts units this way.
+ * @returns {{units: {name: string, kind: string, node: object, fnNode: object|null}[], exports: [string, string][], imports: [string, {source: string, imported: string}][]}}
+ */
+// `(() => {...})()`, `!function(){...}()`, `(function(){...}).call(this)`: a bundle wrapper, whose
+// inner functions are the units.
+function isWrapperCall(node) {
+  let n = node;
+  while (n && (n.type === 'UnaryExpression' || n.type === 'ParenthesizedExpression' || n.type === 'SequenceExpression')) {
+    n = n.type === 'SequenceExpression' ? n.expressions[n.expressions.length - 1] : (n.argument ?? n.expression);
+  }
+  if (!n || (n.type !== 'CallExpression' && n.type !== 'NewExpression')) return false;
+  let callee = n.callee;
+  if (callee?.type === 'MemberExpression' && !callee.computed && ['call', 'apply'].includes(callee.property.name)) callee = callee.object;
+  while (callee?.type === 'ParenthesizedExpression') callee = callee.expression;
+  return callee?.type === 'FunctionExpression' || callee?.type === 'ArrowFunctionExpression';
+}
+
+export function discoverUnits(ast) {
+  const units = [];
+  const exports = [];
+  const imports = [];
+  const registerUnit = (name, kind, node, fnNode = null) => {
+    if (!name || node.start == null || node.end == null) return;
+    units.push({name, kind, node, fnNode});
+  };
+  const addExport = (local, exp) => exports.push([local, exp]);
+  for (const stmt of ast.program.body) {
+    if (stmt.type === 'ImportDeclaration') {
+      const src = stmt.source?.value || '';
+      for (const spec of stmt.specifiers || []) {
+        const local = spec.local?.name;
+        if (!local) continue;
+        const imported = spec.type === 'ImportDefaultSpecifier' ? 'default'
+          : spec.type === 'ImportNamespaceSpecifier' ? '*'
+          : (spec.imported?.name || spec.imported?.value || local);
+        imports.push([local, {source: src, imported}]);
+      }
+    } else if (stmt.type === 'ExportNamedDeclaration') {
+      if (stmt.declaration) {
+        const d = stmt.declaration;
+        if (d.type === 'FunctionDeclaration' && d.id?.name) {
+          registerUnit(d.id.name, 'FunctionDeclaration', d, d);
+          addExport(d.id.name, d.id.name);
+        } else if (d.type === 'ClassDeclaration' && d.id?.name) {
+          registerUnit(d.id.name, 'ClassDeclaration', d, null);
+          addExport(d.id.name, d.id.name);
+        } else if (d.type === 'VariableDeclaration') {
+          for (const decl of d.declarations) {
+            if (decl.id?.type === 'Identifier' && decl.init && !isWrapperCall(decl.init)) {
+              const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
+              registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
+              addExport(decl.id.name, decl.id.name);
+            }
+          }
+        }
+      }
+      for (const spec of stmt.specifiers || []) {
+        const local = spec.local?.name;
+        const exp = spec.exported?.name || spec.exported?.value;
+        if (local && exp) addExport(local, exp);
+      }
+    } else if (stmt.type === 'ExportDefaultDeclaration') {
+      const d = stmt.declaration;
+      if (d.type === 'Identifier') addExport(d.name, 'default');
+      else if (d.type === 'FunctionDeclaration' && d.id?.name) {
+        registerUnit(d.id.name, 'FunctionDeclaration', d, d);
+        addExport(d.id.name, 'default');
+      }
+    } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+      registerUnit(stmt.id.name, 'FunctionDeclaration', stmt, stmt);
+    } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
+      registerUnit(stmt.id.name, 'ClassDeclaration', stmt, null);
+    } else if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations) {
+        if (decl.id?.type === 'Identifier' && decl.init && !isWrapperCall(decl.init)) {
+          const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
+          registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
+        }
+      }
+    } else if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'AssignmentExpression') {
+      // CommonJS `exports.foo = bar` / `module.exports = ...`
+      const {left, right} = stmt.expression;
+      if (left.type === 'MemberExpression' && !left.computed && left.object.type === 'Identifier' && left.object.name === 'exports' && left.property.type === 'Identifier' && right.type === 'Identifier') {
+        addExport(right.name, left.property.name);
+      }
+    }
+  }
+
+  // Bundles wrap their code (IIFEs, webpack/rollup module factories, UMD): the outermost named
+  // functions inside anonymous wrappers are units too, so a wrapped app is not one giant unit.
+  const topLevel = units.map((u) => u.node).sort((x, y) => x.start - y.start);
+  const covered = (start) => {
+    let lo = 0, hi = topLevel.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (start < topLevel[mid].start) hi = mid - 1;
+      else if (start >= topLevel[mid].end) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  };
+  traverse(ast, {
+    Function(p) {
+      const n = p.node;
+      if (n.start == null || covered(n.start)) { p.skip(); return; }
+      if (p.isFunctionDeclaration() && n.id?.name) {
+        registerUnit(n.id.name, 'FunctionDeclaration', n, n);
+        p.skip();
+      } else if (p.parentPath.isVariableDeclarator() && p.parent.id?.type === 'Identifier' && p.parent.init === n) {
+        registerUnit(p.parent.id.name, 'FunctionExpression', p.parent, n);
+        p.skip();
+      }
+    },
+    Class(p) {
+      const n = p.node;
+      if (n.start == null || covered(n.start)) { p.skip(); return; }
+      if (p.isClassDeclaration() && n.id?.name) { registerUnit(n.id.name, 'ClassDeclaration', n, null); p.skip(); }
+    },
+  });
+
+  units.sort((x, y) => x.node.start - y.node.start);
+  return {units, exports, imports};
+}
+
 export class BundleContextEngine {
   /**
    * @param {string | Record<string, string>} input - single chunk string or `{filename: code}` bundle map
@@ -194,99 +321,10 @@ export class BundleContextEngine {
       this.byName.set(name, arr);
     };
 
-    for (const stmt of ast.program.body) {
-      if (stmt.type === 'ImportDeclaration') {
-        const src = stmt.source?.value || '';
-        for (const spec of stmt.specifiers || []) {
-          const local = spec.local?.name;
-          if (!local) continue;
-          const imported = spec.type === 'ImportDefaultSpecifier' ? 'default'
-            : spec.type === 'ImportNamespaceSpecifier' ? '*'
-            : (spec.imported?.name || spec.imported?.value || local);
-          this.imports.set(local, {source: src, imported});
-        }
-      } else if (stmt.type === 'ExportNamedDeclaration') {
-        if (stmt.declaration) {
-          const d = stmt.declaration;
-          if (d.type === 'FunctionDeclaration' && d.id?.name) {
-            registerUnit(d.id.name, 'FunctionDeclaration', d, d);
-            this._addToSetMap(this.exports, d.id.name, d.id.name);
-          } else if (d.type === 'ClassDeclaration' && d.id?.name) {
-            registerUnit(d.id.name, 'ClassDeclaration', d, null);
-            this._addToSetMap(this.exports, d.id.name, d.id.name);
-          } else if (d.type === 'VariableDeclaration') {
-            for (const decl of d.declarations) {
-              if (decl.id?.type === 'Identifier' && decl.init) {
-                const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
-                registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
-                this._addToSetMap(this.exports, decl.id.name, decl.id.name);
-              }
-            }
-          }
-        }
-        for (const spec of stmt.specifiers || []) {
-          const local = spec.local?.name;
-          const exp = spec.exported?.name || spec.exported?.value;
-          if (local && exp) this._addToSetMap(this.exports, local, exp);
-        }
-      } else if (stmt.type === 'ExportDefaultDeclaration') {
-        const d = stmt.declaration;
-        if (d.type === 'Identifier') this._addToSetMap(this.exports, d.name, 'default');
-        else if (d.type === 'FunctionDeclaration' && d.id?.name) {
-          registerUnit(d.id.name, 'FunctionDeclaration', d, d);
-          this._addToSetMap(this.exports, d.id.name, 'default');
-        }
-      } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
-        registerUnit(stmt.id.name, 'FunctionDeclaration', stmt, stmt);
-      } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
-        registerUnit(stmt.id.name, 'ClassDeclaration', stmt, null);
-      } else if (stmt.type === 'VariableDeclaration') {
-        for (const decl of stmt.declarations) {
-          if (decl.id?.type === 'Identifier' && decl.init) {
-            const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
-            registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
-          }
-        }
-      } else if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'AssignmentExpression') {
-        // CommonJS `exports.foo = bar` / `module.exports = ...`
-        const {left, right} = stmt.expression;
-        if (left.type === 'MemberExpression' && !left.computed && left.object.type === 'Identifier' && left.object.name === 'exports' && left.property.type === 'Identifier' && right.type === 'Identifier') {
-          this._addToSetMap(this.exports, right.name, left.property.name);
-        }
-      }
-    }
-
-    // Bundles wrap their code (IIFEs, webpack/rollup module factories, UMD): the outermost named
-    // functions inside anonymous wrappers are units too, so a wrapped app is not one giant unit.
-    const topLevel = [...fileUnits].sort((x, y) => x.start - y.start);
-    const covered = (start) => {
-      let lo = 0, hi = topLevel.length - 1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (start < topLevel[mid].start) hi = mid - 1;
-        else if (start >= topLevel[mid].end) lo = mid + 1;
-        else return true;
-      }
-      return false;
-    };
-    traverse(ast, {
-      Function(p) {
-        const n = p.node;
-        if (n.start == null || covered(n.start)) { p.skip(); return; }
-        if (p.isFunctionDeclaration() && n.id?.name) {
-          registerUnit(n.id.name, 'FunctionDeclaration', n, n);
-          p.skip();
-        } else if (p.parentPath.isVariableDeclarator() && p.parent.id?.type === 'Identifier' && p.parent.init === n) {
-          registerUnit(p.parent.id.name, 'FunctionExpression', p.parent, n);
-          p.skip();
-        }
-      },
-      Class(p) {
-        const n = p.node;
-        if (n.start == null || covered(n.start)) { p.skip(); return; }
-        if (p.isClassDeclaration() && n.id?.name) { registerUnit(n.id.name, 'ClassDeclaration', n, null); p.skip(); }
-      },
-    });
+    const found = discoverUnits(ast);
+    for (const [local, info] of found.imports) this.imports.set(local, info);
+    for (const [local, exp] of found.exports) this._addToSetMap(this.exports, local, exp);
+    for (const u of found.units) registerUnit(u.name, u.kind, u.node, u.fnNode);
 
     // Helper to locate which unit owns a source offset
     fileUnits.sort((a, b) => a.start - b.start);

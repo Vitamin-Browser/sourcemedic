@@ -58,6 +58,18 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   Source text read with `toString` protects the stringified functions, not
   the file, and normalization prints them exactly as shipped. Top-level
   bindings read off the global object in a classic script are protected.
+- Known units: every unit is fingerprinted (exact, alpha-equivalent,
+  canonical, MinHash) and looked up in library indexes (`--library-index`),
+  recovery caches (`--recovery-cache`, which also receive what recovery
+  proves) and the previous build, as files or index services. Candidates are
+  assessed like model answers, so library code and unchanged code skip the
+  model. `service/scripts/build_library_index.mjs` indexes npm packages;
+  `--serve-index` hosts `/v1/index/lookup` and `/v1/index/publish`.
+- Modules are cut by bundler wrappers, then library anchors, then contiguous
+  segmentation in bundle order (replacing Louvain clustering). Against the
+  authored files of six fixture apps, segmentation alone raised the adjusted
+  Rand index from 0.32 to 0.50, and a library index of their frameworks raised
+  it to 0.77.
 - `prior: {code, source_map}`: a previous build and its map. Units the new build
   did not change reuse their previous recovery once it verifies again, keeping
   names stable across deploys and skipping the model. `sourcemedic map --prior
@@ -73,7 +85,8 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   backoff and `Retry-After`; expose the service request ID as
   `SourceMedicError.requestId`; add `retries`, `maxRepairs`, `allowTested` and
   `prior`.
-- Service: serve only `/v1/health`, `/v1/map` and `/metrics`, read
+- Service: serve `/v1/health`, `/v1/map`, `/metrics` and, when hosting an
+  index, `/v1/index/*`; read
   `SOURCEMEDIC_*` environment variables (legacy `SLIVERBACK_*` names still
   work), self-check Bubblewrap isolation at startup and report it in health,
   emit JSON access logs with request IDs, expose Prometheus metrics, drain

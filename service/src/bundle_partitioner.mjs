@@ -7,13 +7,20 @@
  *        - Shared module-scope state/variable references (`w = 2.0`)
  *        - Shared latent domain types from `LatentTypeRegistry` (`w = 1.5`)
  *        - Shared domain string/error tokens (`w = 1.0`)
- *        - Bundle adjacency proximity (`w = 0.8` — bundlers emit same-file declarations contiguously!)
- *   2. Runs deterministic Louvain modularity optimization to partition the bundle into cohesive modules.
+ *        - Bundle adjacency proximity (bundlers emit same-file declarations contiguously)
+ *   2. Cuts modules in order of certainty: module wrappers (webpack/browserify factories, lazy
+ *      initializers, with their paths when kept), library anchors (units matched to a known package
+ *      file by `unit_fingerprint`), then contiguous segments of the remaining runs, chosen by
+ *      dynamic programming over cut points to maximize modularity.
  *   3. Provides `refinePartitionsWithArchitect()` so an Agentic Architect can name each recovered
  *      module (`path`, `summary`, `exports`), split overloaded clusters, or merge tiny helper shards.
  *   4. Exports exact `evaluatePartitionMetrics()` (Adjusted Rand Index, Normalized Mutual Information,
  *      Homogeneity, Completeness, V-measure) for objective benchmarking against private source maps.
  */
+import {parse as babelParse} from '@babel/parser';
+import traverseModule from '@babel/traverse';
+
+const traverse = traverseModule.default || traverseModule;
 
 const STOP_TOKENS = new Set([
   'the', 'and', 'for', 'not', 'with', 'from', 'this', 'that', 'cannot', 'must', 'error',
@@ -136,86 +143,8 @@ export function buildAffinityGraph(engine, typeRegistry = null, {
 }
 
 /**
- * Deterministic Louvain modularity optimization over an undirected weighted graph.
- * Returns `{nodeToComm: Map<id, commId>, communities: Map<commId, id[]>, modularity}`.
+ * Partition a compiled bundle into semantically cohesive modules + optional Agentic Architect pass.
  */
-export function runLouvain(unitIds, adj, {resolution = 1.0, maxPasses = 20} = {}) {
-  const degree = new Map();
-  let twoM = 0;
-  for (const u of unitIds) {
-    let k = 0;
-    for (const w of (adj.get(u) || new Map()).values()) k += w;
-    degree.set(u, k);
-    twoM += k;
-  }
-  const nodeToComm = new Map(unitIds.map((id, i) => [id, i]));
-  const commTot = new Map(unitIds.map((id, i) => [i, degree.get(id) || 0]));
-
-  if (twoM > 0) {
-    for (let pass = 0; pass < maxPasses; pass++) {
-      let moved = false;
-      for (const u of unitIds) {
-        const kU = degree.get(u) || 0;
-        if (kU === 0) continue;
-        const curC = nodeToComm.get(u);
-        // Compute weights from u to each neighboring community
-        const weightsToComm = new Map();
-        for (const [v, w] of (adj.get(u) || new Map()).entries()) {
-          const cv = nodeToComm.get(v);
-          weightsToComm.set(cv, (weightsToComm.get(cv) || 0) + w);
-        }
-        // Temporarily remove u from curC
-        commTot.set(curC, (commTot.get(curC) || 0) - kU);
-        const kInCur = weightsToComm.get(curC) || 0;
-        let bestC = curC;
-        let bestGain = kInCur - resolution * (commTot.get(curC) * kU) / twoM;
-
-        for (const [candC, kInCand] of weightsToComm.entries()) {
-          const gain = kInCand - resolution * (commTot.get(candC) * kU) / twoM;
-          if (gain > bestGain + 1e-9 || (Math.abs(gain - bestGain) <= 1e-9 && candC < bestC && candC !== curC)) {
-            bestGain = gain;
-            bestC = candC;
-          }
-        }
-        nodeToComm.set(u, bestC);
-        commTot.set(bestC, (commTot.get(bestC) || 0) + kU);
-        if (bestC !== curC) moved = true;
-      }
-      if (!moved) break;
-    }
-  }
-
-  // Compact community IDs deterministically in order of first appearance
-  const remap = new Map();
-  const communities = new Map();
-  for (const u of unitIds) {
-    const raw = nodeToComm.get(u);
-    if (!remap.has(raw)) remap.set(raw, remap.size);
-    const cid = remap.get(raw);
-    nodeToComm.set(u, cid);
-    const list = communities.get(cid) || [];
-    list.push(u);
-    communities.set(cid, list);
-  }
-
-  // Compute modularity Q
-  let q = 0;
-  if (twoM > 0) {
-    for (const u of unitIds) {
-      const cu = nodeToComm.get(u);
-      const ku = degree.get(u) || 0;
-      for (const [v, w] of (adj.get(u) || new Map()).entries()) {
-        if (nodeToComm.get(v) === cu) {
-          q += w - resolution * (ku * (degree.get(v) || 0)) / twoM;
-        }
-      }
-    }
-    q /= twoM;
-  }
-
-  return {nodeToComm, communities, modularity: Number(q.toFixed(4))};
-}
-
 function defaultModulePath(idx, members, engine) {
   // Derive a sensible deterministic initial path from exported names or dominant domain strings
   const exported = [];
@@ -238,21 +167,171 @@ function defaultModulePath(idx, members, engine) {
 }
 
 /**
- * Partition a compiled bundle into semantically cohesive modules + optional Agentic Architect pass.
+ * Module wrappers in a bundle file: functions that are one module each. Webpack and browserify
+ * factories (function values of an object or array literal with several of them, passed to a
+ * call or held in a variable keyed by module ids or paths), and lazy module initializers (`var x = __commonJS({"path"(e, t) {...}})`,
+ * `var x = c((e, t) => {...})`: the same callee given a function in two or more `var`
+ * initializers). `[{start, end, path?}]`, outermost first.
+ */
+export function moduleWrappers(code) {
+  let ast;
+  try { ast = babelParse(code, {sourceType: 'unambiguous', errorRecovery: true, plugins: ['jsx']}); } catch { return []; }
+  const out = [];
+  const isFn = (n) => n && (n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression' || n.type === 'ObjectMethod');
+  const lazy = new Map(); // callee name -> [{start, end, path}]
+  traverse(ast, {
+    'ObjectExpression|ArrayExpression'(path) {
+      const isObject = path.node.type === 'ObjectExpression';
+      const items = isObject ? path.node.properties.map((p) => (p.type === 'ObjectMethod' ? p : p.value)) : path.node.elements;
+      const fns = items.filter(isFn);
+      if (fns.length < 2 || fns.length < items.length * 0.6 || fns.some((f) => f.params.length > 3)) return;
+      const parent = path.parentPath;
+      const inCall = parent.isCallExpression() || (parent.isArrayExpression() && parent.parentPath.isCallExpression());
+      // A module map held in a variable (webpack 5) is keyed by module ids or paths, unlike a
+      // table of handlers.
+      const held = parent.isVariableDeclarator() || parent.isAssignmentExpression();
+      const moduleKeys = isObject && path.node.properties.every((p) => p.key?.type === 'NumericLiteral' || (p.key?.type === 'StringLiteral' && /[./]|^\d+$/.test(p.key.value)));
+      if (!inCall && !(held && moduleKeys)) return;
+      for (const f of fns) out.push({start: f.start, end: f.end});
+    },
+    CallExpression(path) {
+      const {callee, arguments: args} = path.node;
+      if (callee.type !== 'Identifier' || args.length !== 1 || !path.parentPath.isVariableDeclarator()) return;
+      const arg = args[0];
+      let fn = null; let modPath = null;
+      if (isFn(arg)) fn = arg;
+      else if (arg.type === 'ObjectExpression' && arg.properties.length === 1) {
+        const p = arg.properties[0];
+        const v = p.type === 'ObjectMethod' ? p : p.value;
+        if (isFn(v)) { fn = v; if (p.key?.type === 'StringLiteral') modPath = p.key.value; }
+      }
+      if (!fn) return;
+      const list = lazy.get(callee.name) || [];
+      list.push({start: fn.start, end: fn.end, ...(modPath ? {path: modPath} : {})});
+      lazy.set(callee.name, list);
+    },
+  });
+  for (const list of lazy.values()) if (list.length >= 2) out.push(...list);
+  out.sort((x, y) => x.start - y.start || y.end - x.end);
+  // Outermost only: a wrapper inside another is part of that module.
+  const outer = [];
+  for (const w of out) if (!outer.length || w.start >= outer[outer.length - 1].end) outer.push(w);
+  return outer;
+}
+
+/**
+ * Best partition of a run of units in bundle order into contiguous segments (bundlers emit each
+ * source file's code contiguously): dynamic programming over cut points. A segment scores its
+ * internal edge weight less `density` times the average weighted degree per pair of its units
+ * (the constant Potts model: unlike modularity, the same on a small file as on a large bundle).
+ */
+export function segmentRun(ids, adj, {twoM, degree, density = 0.01, maxLen = 96} = {}) {
+  const n = ids.length;
+  if (n <= 1 || !twoM) return n ? [ids.slice()] : [];
+  const gamma = density * (twoM / Math.max(1, degree.size));
+  const pos = new Map(ids.map((id, i) => [id, i]));
+  const best = new Float64Array(n + 1).fill(-Infinity);
+  const cut = new Int32Array(n + 1);
+  best[0] = 0;
+  for (let j = 1; j <= n; j++) {
+    // Segment ids[i..j-1]; grow it leftwards from j-1.
+    let inner = 0;
+    for (let i = j - 1; i >= Math.max(0, j - maxLen); i--) {
+      for (const [v, w] of adj.get(ids[i]) || []) { const k = pos.get(v); if (k !== undefined && k > i && k < j) inner += w; }
+      const len = j - i;
+      const q = inner - gamma * (len * (len - 1)) / 2;
+      if (best[i] + q > best[j]) { best[j] = best[i] + q; cut[j] = i; }
+    }
+  }
+  const segs = [];
+  for (let j = n; j > 0; j = cut[j]) segs.unshift(ids.slice(cut[j], j));
+  return segs;
+}
+
+/**
+ * Partition the bundle's units into modules, in order of certainty: module wrappers (webpack and
+ * browserify factories, lazy initializers; a path when the bundler kept one); library anchors
+ * (units matched to a known package file, `anchors: {unitId: {package, file}}`); then each run of
+ * the remaining units, cut into contiguous segments by modularity over the affinity graph. A short
+ * run between two units of the same library file belongs to that file. `resolution` scales how
+ * finely runs are cut (1: the default, tuned against bundles with known source files).
  */
 export async function partitionBundle(engine, {
   typeRegistry = null,
   resolution = 1.0,
   functionsOnly = false,
   architect = null,
+  anchors = null,
 } = {}) {
-  const {unitList, adj} = buildAffinityGraph(engine, typeRegistry, {functionsOnly});
-  const unitIds = unitList.map(u => u.id);
-  const {nodeToComm, communities, modularity} = runLouvain(unitIds, adj, {resolution});
+  const {unitList, adj} = buildAffinityGraph(engine, typeRegistry, {functionsOnly, proximityWeight: 0.5, proximityWindow: 1});
+  const degree = new Map();
+  let twoM = 0;
+  for (const u of unitList) { let k = 0; for (const w of adj.get(u.id).values()) k += w; degree.set(u.id, k); twoM += k; }
+  const groups = []; // {key, path?, members}
+  const groupOf = new Map();
+  const join = (key, uid, path = null) => {
+    let g = groupOf.get(key);
+    if (!g) { g = {key, path, members: []}; groupOf.set(key, g); groups.push(g); }
+    if (path && !g.path) g.path = path;
+    g.members.push(uid);
+  };
+  const byFile = new Map();
+  for (const u of unitList) { if (!byFile.has(u.file)) byFile.set(u.file, []); byFile.get(u.file).push(u); }
+  for (const [file, units] of byFile) {
+    const wrappers = moduleWrappers(engine.files?.[file] ?? '');
+    const wrapperAt = (pos) => {
+      let lo = 0, hi = wrappers.length - 1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; const w = wrappers[mid]; if (pos < w.start) hi = mid - 1; else if (pos >= w.end) lo = mid + 1; else return mid; }
+      return -1;
+    };
+    // Each unit's fixed group, if any.
+    const fixed = units.map((u) => {
+      const a = anchors?.[u.id];
+      if (a?.file) return {key: `lib:${a.package ?? ''}/${a.file}`, path: a.package ? `node_modules/${a.package}/${a.file}` : a.file};
+      const w = wrapperAt(u.start);
+      if (w >= 0) return {key: `wrap:${file}:${w}`, path: wrappers[w].path ? String(wrappers[w].path).replace(/^(\.\.?\/)+/, '') : null};
+      return null;
+    });
+    // Short free runs between two units of the same fixed group join it.
+    for (let i = 0; i < units.length; i++) {
+      if (fixed[i]) continue;
+      let j = i;
+      while (j < units.length && !fixed[j]) j++;
+      if (i > 0 && j < units.length && j - i <= 3 && fixed[i - 1].key === fixed[j].key) for (let k = i; k < j; k++) fixed[k] = fixed[i - 1];
+      i = j;
+    }
+    let run = [];
+    let segIdx = 0;
+    const flush = () => {
+      for (const seg of segmentRun(run, adj, {twoM, degree, density: 0.01 * resolution})) {
+        const key = `seg:${file}:${segIdx++}`;
+        for (const uid of seg) join(key, uid);
+      }
+      run = [];
+    };
+    units.forEach((u, i) => {
+      if (fixed[i]) { flush(); join(fixed[i].key, u.id, fixed[i].path); } else run.push(u.id);
+    });
+    flush();
+  }
+  // Modularity of the final partition, for reporting.
+  const nodeToComm = new Map();
+  groups.forEach((g, i) => { for (const uid of g.members) nodeToComm.set(uid, i); });
+  let modularity = 0;
+  if (twoM) {
+    const tot = new Map(); const inner = new Map();
+    for (const u of unitList) {
+      const c = nodeToComm.get(u.id);
+      tot.set(c, (tot.get(c) || 0) + degree.get(u.id));
+      for (const [v, w] of adj.get(u.id)) if (nodeToComm.get(v) === c) inner.set(c, (inner.get(c) || 0) + w);
+    }
+    for (const [c, k] of tot) modularity += (inner.get(c) || 0) / twoM - (k / twoM) ** 2;
+  }
 
   /** @type {Map<string, object>} modId -> module object */
   const modules = new Map();
-  for (const [cid, members] of communities.entries()) {
+  groups.forEach((g, cid) => {
+    const members = g.members;
     const modId = `mod_${cid}`;
     const exportsSet = new Set();
     const strings = [];
@@ -261,21 +340,22 @@ export async function partitionBundle(engine, {
       const u = engine.units.get(uid);
       if (!u) continue;
       for (const e of (engine.exports.get(u.name) || [])) exportsSet.add(e);
-      for (const s of u.strings.slice(0, 3)) if (strings.length < 10 && !strings.includes(s)) strings.push(s);
+      for (const str of u.strings.slice(0, 3)) if (strings.length < 10 && !strings.includes(str)) strings.push(str);
       if (typeRegistry) {
         for (const t of typeRegistry.typesForUnit(uid)) latentTypes.add(t.display_name);
       }
     }
     modules.set(modId, {
       id: modId,
-      path: defaultModulePath(cid, members, engine),
+      path: g.path || defaultModulePath(cid, members, engine),
+      ...(g.key.startsWith('lib:') ? {library: true} : {}),
       summary: null,
       unitIds: [...members],
       exports: [...exportsSet].sort(),
       strings,
       latentTypes: [...latentTypes],
     });
-  }
+  });
 
   // Optional Agentic Architect refinement: may emit `{rename: {modId: {path, summary}}, merge: [[m1, m2]], move: [{unitId, toModId}]}`
   let architectApplied = [];

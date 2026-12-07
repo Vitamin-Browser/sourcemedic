@@ -123,8 +123,13 @@ class StructuralRestorer:
         max_repairs: int = 1,
         allow_tested: bool = True,
         temperature: float = 0.0,
+        indexes: list[Any] | None = None,
     ) -> None:
+        """`indexes`: resolvers of known units (`unit_fingerprint.createResolver` specs): library
+        index files, recovery caches, remote index services. A spec with `publish: true` receives
+        the units this restorer proves or tests."""
         self.client = client
+        self.indexes = list(indexes or [])
         self.rpc = rpc_pool or get_rpc_pool(size=4)
         self.max_tokens = int(max_tokens)
         self.max_cluster_units = max(1, int(max_cluster_units))
@@ -291,9 +296,10 @@ class StructuralRestorer:
     ) -> dict[str, Any]:
         """Everything before assembly: lift, cluster, ask the model, assess every unit."""
         default_vp = _default_virtual_path(filename)
-        prep = self.rpc.call("structural-prepare", prepare_request(
+        prep = self.rpc.call("structural-prepare", {**prepare_request(
             code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
-            max_cluster_units=self.max_cluster_units, max_cluster_chars=self.max_cluster_chars))
+            max_cluster_units=self.max_cluster_units, max_cluster_chars=self.max_cluster_chars),
+            "indexes": self.indexes, **({"prior": prior} if prior else {})})
         if not prep.get("ok"):
             return {"ok": False, "error": prep.get("error") or "structural_prepare_failed"}
 
@@ -307,6 +313,7 @@ class StructuralRestorer:
 
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
+        library_refs: dict[str, dict[str, Any]] = {}  # unit -> the known file it was matched to
         # Name proposals per (unit, identifier as the unit sees it); assembly resolves each to its
         # binding from the unit's position and pools proposals for the same binding.
         symbol_renames: dict[str, dict[str, Any]] = {}
@@ -364,7 +371,7 @@ class StructuralRestorer:
                 "issues": sorted({i.get("kind") for i in a.get("issues") or []})[:6],
                 "names": len(a.get("local_renames") or {}) + len(a.get("own_renames") or {}),
                 "rejected_names": len(a.get("rejected_names") or {}),
-                **({"from_prior": True} if a.get("from_prior") else {}),
+                **({"known": a["known_origin"]} if a.get("known_origin") else {}),
             }
             gain = False
             for orig, new in (a.get("own_renames") or {}).items():
@@ -391,26 +398,48 @@ class StructuralRestorer:
                     symbol_renames[ext_key] = {"key": ext_key, "unit": uid, "from": orig, "to": new, "rank": max(0, rank - 1)}
             return gain
 
-        # A previous build's recovery of units this build did not change, verified like a model
-        # answer. A unit it proves (or tests, where allowed) is done; the model sees the rest, with
-        # the names the previous build carried as known names.
+        # Known units (library code, an earlier recovery, the previous build), matched by
+        # fingerprint when the asset was prepared and verified here like model answers. A unit a
+        # candidate proves (or tests, where allowed) is done; one it only names keeps those names
+        # until the model does better.
         settled: set[str] = set()
-        if prior:
-            found = self.rpc.call("prior-candidates", {"shipped": code, "unit_spans": unit_spans,
-                                                        "prior_code": prior.get("code"), "prior_map": prior.get("source_map")})
+        known = prep.get("known_candidates") or {}
+        if known:
             cid_of = {uid: c["id"] for c in clusters for uid in c.get("unitIds") or []}
-            stats["prior_units_changed"] = int(found.get("changed") or 0)
-            for uid, cand in (found.get("candidates") or {}).items():
+
+            def settle(uid: str) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
                 span = unit_spans.get(uid) or {}
                 if not span.get("code"):
+                    return uid, None, None
+                fallback = None
+                for cand in known[uid][:3]:
+                    a = self._assess({"unit_id": uid}, span["code"], cand.get("code"))
+                    a["known_origin"] = cand.get("origin") or "library"
+                    if cand.get("ref"):
+                        a["known_ref"] = cand["ref"]
+                    if tier_of(a) in ("proven", "tested"):
+                        return uid, a, cand
+                    if fallback is None and tier_of(a) == "names_only" and (a.get("local_renames") or a.get("own_renames")):
+                        fallback = a
+                return uid, fallback, None
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                outcomes = list(pool.map(settle, [uid for uid in known if uid in unit_spans]))
+            for uid, a, cand in outcomes:
+                if a is None:
                     continue
-                a = self._assess({"unit_id": uid}, span["code"], cand)
-                a["from_prior"] = True
-                stats["prior_units_matched"] += 1
-                if tier_of(a) in ("proven", "tested"):
-                    record(cid_of.get(uid, "prior"), uid, a)
+                origin = a["known_origin"]
+                stats[f"{origin}_units_matched"] += 1
+                if cand is not None:
+                    record(cid_of.get(uid, origin), uid, a)
                     settled.add(uid)
-                    stats["prior_units_reused"] += 1
+                    stats[f"{origin}_units_reused"] += 1
+                    if cand.get("ref"):
+                        library_refs[uid] = cand["ref"]
+                else:
+                    record(cid_of.get(uid, origin), uid, a)
+            if prior:
+                stats["prior_units_changed"] = max(0, len(unit_spans) - stats.get("prior_units_reused", 0))
             for c in clusters:
                 pack = packs_by_cid.get(c["id"])
                 if pack is not None:
@@ -554,6 +583,8 @@ class StructuralRestorer:
             "clusters": clusters,
             "unit_results": unit_results,
             "unit_outcomes": unit_outcomes,
+            "library_refs": library_refs,
+            "unit_spans": unit_spans,
             "stats": stats,
             "prior": bool(prior),
             "assemble": {
@@ -569,6 +600,33 @@ class StructuralRestorer:
                 "type_registry": type_registry,
             },
         }
+
+    def _publish(self, ctx: dict[str, Any], renames: dict[str, str]) -> int:
+        """Give the units the model's rewrites proved or tested to every index that takes them (a
+        recovery cache): the next asset containing the same unit reuses it without a model call.
+        Units that came from an index are not given back."""
+        targets = [spec for spec in self.indexes if isinstance(spec, dict) and spec.get("publish")]
+        if not targets:
+            return 0
+        spans = ctx.get("unit_spans") or {}
+        units = [{"code": spans[uid]["code"], "readable": r["code"], "origin": "cache",
+                  "names": {k.split("|", 1)[1]: v for k, v in renames.items() if k.startswith(f"{uid}|")}}
+                 for uid, r in (ctx.get("unit_results") or {}).items()
+                 if r.get("tier") in ("proven", "tested") and (spans.get(uid) or {}).get("code")
+                 and not (ctx.get("unit_outcomes") or {}).get(uid, {}).get("known")
+                 and r["code"] != spans[uid]["code"]]
+        if not units:
+            return 0
+        added = 0
+        for spec in targets:
+            if spec.get("url"):
+                fps = self.rpc.call("fingerprint", {"codes": [u["code"] for u in units]}).get("fingerprints") or []
+                entries = [{"fp": fp, "code": u["readable"], "origin": "cache"} for fp, u in zip(fps, units) if fp]
+                out = self.rpc.call("index-publish-remote", {"spec": spec, "entries": entries})
+            else:
+                out = self.rpc.call("index-publish", {"file": spec.get("path"), "units": units})
+            added += int(out.get("added") or 0)
+        return added
 
     def _complete(self, ctx: dict[str, Any], assembled: dict[str, Any], *, verify_parity: bool = False,
                   parity_harness: str = "", function_probes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -601,6 +659,9 @@ class StructuralRestorer:
                 return {"ok": False, "error": f"runtime_parity_failed: {reason}", "verification": verification, "parity": parity}
             verification["runtime_parity"] = "passed"
 
+        published = self._publish(ctx, assembled.get("renames") or {})
+        if published:
+            stats["units_published"] = published
         return {
             "ok": True,
             "code": assembled["code"],
@@ -611,6 +672,10 @@ class StructuralRestorer:
             "stats": {
                 **{k: stats.get(k, 0) for k in ("model_calls", "repair_calls", "tokens", "types_named", "callee_hints_emitted", "units_improved_by_repair")},
                 **({k: stats.get(k, 0) for k in ("prior_units_matched", "prior_units_reused", "prior_units_changed")} if prior else {}),
+                **{k: v for k, v in stats.items() if k.endswith(("_units_matched", "_units_reused")) and not k.startswith("prior_")},
+                "known_match": prep.get("known_stats") or None,
+                **({"units_published": stats.get("units_published", 0)} if any(isinstance(i, dict) and i.get("publish") for i in self.indexes) else {}),
+                "library_modules": sorted({m.get("path") for m in assembled.get("modules") or [] if str(m.get("path", "")).startswith("node_modules/")})[:50],
                 "clusters": len(clusters),
                 "renames_applied": whole.get("renames_applied", 0),
                 "renames_skipped": len(whole.get("renames_skipped") or {}),

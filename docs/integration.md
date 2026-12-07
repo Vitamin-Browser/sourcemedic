@@ -51,6 +51,32 @@ unchanged code costs no model calls. `stats.prior_units_matched`,
 app, matching scripts by path with content hashes in file names ignored
 (`app.3f9a1c2e.js` matches `app.7b2d9e10.js`).
 
+## Library indexes and recovery caches
+
+Library code needs no model: index the packages sites ship and give the index
+to the service.
+
+```sh
+node service/scripts/build_library_index.mjs -o libs.jsonl.gz --install preact@10 --install lit@3
+node service/scripts/build_library_index.mjs -o libs.jsonl.gz --node-modules ./node_modules
+python3 service/serve.py --library-index libs.jsonl.gz --recovery-cache cache.jsonl
+```
+
+Each package is bundled the ways sites ship it (ES module, IIFE and CommonJS,
+ES2015 to ESNext, with and without syntax minification); units of a shipped
+asset that match are proven against the package's own code and land in
+`node_modules/<package>/<file>`. A recovery cache also receives every unit a
+recovery proves or tests, so the next asset that contains it skips the model.
+
+Either can be an index service instead of a file:
+`--library-index https://index.example` (with `--index-api-key` or
+`SOURCEMEDIC_INDEX_API_KEY`). `serve.py --serve-index <dir>` hosts one:
+`POST /v1/index/lookup {fingerprints, namespaces}` reads the namespaces stored
+as `<dir>/<namespace>.jsonl[.gz]` (default `public`), and
+`POST /v1/index/publish {namespace, entries}` appends to a writable namespace
+(`public` and `--index-read-only` ones refuse). Lookups carry fingerprints, not
+code.
+
 ## Client API
 
 `createClient({ baseUrl, apiKey, timeoutMs, retries, fetch })` accepts optional

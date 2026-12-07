@@ -47,6 +47,27 @@ def _env(name: str, legacy: str | None = None, default: str = "") -> str:
     return str(value if value is not None else default).strip()
 
 
+def index_specs(args: Any) -> list[dict[str, Any]]:
+    """Resolvers of known units from `--library-index` (read) and `--recovery-cache` (read and
+    publish), each a JSONL index path or the URL of an index service."""
+    key = str(getattr(args, "index_api_key", "") or _env("INDEX_API_KEY") or "") or None
+    out: list[dict[str, Any]] = []
+    for spec, publish in [*((s, False) for s in getattr(args, "library_index", None) or []),
+                          *((s, True) for s in getattr(args, "recovery_cache", None) or [])]:
+        spec = str(spec).strip()
+        if not spec:
+            continue
+        if re.match(r"^https?://", spec):
+            out.append({"kind": "remote", "url": spec, "api_key": key, "publish": publish})
+        else:
+            out.append({"kind": "file", "path": str(Path(spec).resolve()), "publish": publish, **({"origin": "cache"} if publish else {})})
+    return out
+
+
+INDEX_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+MAX_INDEX_ITEMS = 20000
+
+
 def _env_number(name: str, legacy: str | None, default: float) -> float:
     raw = _env(name, legacy)
     try:
@@ -117,8 +138,13 @@ class ModelServerRuntime:
         self.responses: dict[tuple[str, int], int] = {}
         self.in_flight = 0
         self.draining = False
+        self.indexes = index_specs(args)
+        # Hosting an index service: namespaces are `<dir>/<namespace>.jsonl`; `public` and any
+        # `--index-read-only` namespace cannot be published to over HTTP.
+        self.index_dir = str(getattr(args, "serve_index", "") or "")
+        self.index_read_only = set(getattr(args, "index_read_only", None) or ["public"])
         self.map_service = MapService(
-            get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens,
+            get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens, indexes=self.indexes,
             provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model})
 
         if not self.mock_mode:
@@ -220,6 +246,9 @@ class ModelServerRuntime:
                 "runtime_isolation": self.isolation.get("available"),
                 "runtime_isolation_error": None if self.isolation.get("available") else self.isolation.get("error"),
                 "app_mapping": True,
+                "library_indexes": sum(1 for i in self.indexes if not i.get("publish")),
+                "recovery_caches": sum(1 for i in self.indexes if i.get("publish")),
+                "index_hosting": bool(self.index_dir),
             },
             "release_manifest": (
                 {
@@ -271,6 +300,41 @@ class ModelServerRuntime:
     @isolation.setter
     def isolation(self, value: dict[str, Any]) -> None:
         self.map_service.isolation = value
+
+    def handle_index(self, route: str, body: dict[str, Any]) -> dict[str, Any]:
+        """A hosted index: `lookup {fingerprints, namespaces?}` reads the namespaces (default
+        `public`); `publish {entries, namespace}` appends to a writable namespace."""
+        from node_rpc_pool import get_rpc_pool
+        if not isinstance(body, dict):
+            raise BadRequestError("body must be a JSON object")
+        root = Path(self.index_dir)
+
+        def file_of(ns: Any) -> Path:
+            if not isinstance(ns, str) or not INDEX_NAMESPACE_RE.match(ns) or ns.startswith("."):
+                raise BadRequestError("namespace must match [A-Za-z0-9_.-]{1,64}")
+            gz = root / f"{ns}.jsonl.gz"
+            return gz if gz.exists() else root / f"{ns}.jsonl"
+
+        if route == "/v1/index/lookup":
+            fps = body.get("fingerprints")
+            if not isinstance(fps, list) or len(fps) > MAX_INDEX_ITEMS:
+                raise BadRequestError(f"fingerprints must be an array of at most {MAX_INDEX_ITEMS}")
+            namespaces = body.get("namespaces", ["public"])
+            if not isinstance(namespaces, list) or not namespaces or len(namespaces) > 16:
+                raise BadRequestError("namespaces must be a nonempty array of at most 16")
+            files = [str(f) for f in (file_of(ns) for ns in namespaces) if f.exists()]
+            out = get_rpc_pool().call("index-lookup", {"files": files, "fingerprints": fps})
+            return {"ok": True, "results": out.get("results") or [[] for _ in fps]}
+        ns = body.get("namespace")
+        if ns in self.index_read_only:
+            raise PermissionError(f"namespace_read_only:{ns}")
+        entries = body.get("entries")
+        if not isinstance(entries, list) or len(entries) > MAX_INDEX_ITEMS:
+            raise BadRequestError(f"entries must be an array of at most {MAX_INDEX_ITEMS}")
+        target = file_of(ns)
+        root.mkdir(parents=True, exist_ok=True)
+        out = get_rpc_pool().call("index-publish", {"file": str(target), "entries": entries})
+        return {"ok": bool(out.get("ok")), "added": int(out.get("added") or 0)}
 
     def handle_map(self, body: dict[str, Any]) -> dict[str, Any]:
         # `{assets: [...]}` maps an app's scripts together; otherwise one asset.
@@ -405,12 +469,30 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             else:
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other")
 
+        def _handle_index(self, route: str) -> None:
+            try:
+                body = self._read_json_body()
+                out = runtime.handle_index(route, body)
+            except PayloadTooLargeError as exc:
+                self._send_json(413, {"ok": False, "error": f"payload_too_large: {exc}"}, route, close_conn=True)
+                return
+            except (BadRequestError, ValueError) as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)}, route)
+                return
+            except PermissionError as exc:
+                self._send_json(403, {"ok": False, "error": str(exc)}, route)
+                return
+            self._send_json(200, out, route)
+
         def do_POST(self) -> None:
             self._start()
             path = self.path.split("?", 1)[0]
             authed, auth_err = runtime.is_request_authorized(self.headers)
             if not authed:
                 self._send_json(401, {"ok": False, "error": auth_err}, "other", close_conn=True)
+                return
+            if path in ("/v1/index/lookup", "/v1/index/publish") and runtime.index_dir:
+                self._handle_index(path)
                 return
             if path != "/v1/map":
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other", close_conn=True)
@@ -512,6 +594,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="Exit at startup unless the Bubblewrap runtime-isolation self-check passes")
     ap.add_argument("--skip-isolation-check", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--mock-mode", action="store_true", help="Zero-network deterministic mock mode for CI/testing")
+    ap.add_argument("--library-index", action="append", default=[],
+                    help="Index of known units (library-of-libraries JSONL path, or an index service URL); repeatable")
+    ap.add_argument("--recovery-cache", action="append", default=[],
+                    help="Index that also receives every unit recovery proves or tests (JSONL path or service URL); repeatable")
+    ap.add_argument("--index-api-key", default="", help="Bearer key for index service URLs (or SOURCEMEDIC_INDEX_API_KEY)")
+    ap.add_argument("--serve-index", default="", help="Host /v1/index/lookup and /v1/index/publish from <dir>/<namespace>.jsonl[.gz]")
+    ap.add_argument("--index-read-only", action="append", default=None,
+                    help="Hosted namespace that cannot be published to over HTTP (default: public); repeatable")
     return ap.parse_args(argv)
 
 

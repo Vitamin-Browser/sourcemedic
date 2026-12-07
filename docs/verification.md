@@ -165,12 +165,49 @@ returning `height`) takes that name when no proposal names it.
 `stats.properties_renamed` and
 `properties_skipped` (by reason) report the outcome.
 
-## A previous build
+## Known units
 
-With `prior: { code, source_map }`, each unit of the new build is matched token
-by token to the previous build (identifiers may differ, nothing else). The
-previous recovery of an unchanged unit is assessed exactly like a model answer,
-so a stale or mismatched one costs a check and nothing else.
+Before any model call, every unit is fingerprinted and looked up in the known
+units available to the request (`service/src/unit_fingerprint.mjs`):
+
+- library indexes (`--library-index`): units of published packages, built by
+  `service/scripts/build_library_index.mjs` the ways sites bundle them, with
+  the package's own names and `{package, version, file, line}`;
+- recovery caches (`--recovery-cache`): units that earlier recoveries proved
+  or tested, published back with their final names;
+- the previous build (`prior: { code, source_map }`), each unit paired with
+  the code its map points at.
+
+A fingerprint has four levels: `exact` (tokens with identifiers erased),
+`alpha` (the syntax tree with bindings numbered and built-ins, property keys
+and literals kept), `canon` (alpha after canonicalization, so minifier
+rewrites such as `if (a) b()` → `a && b()` match) and a MinHash signature for
+similar units. Small units are often ambiguous, so matching propagates: a
+candidate gains weight for each neighbour (callers, callees, units nearby in
+the bundle) matched from the same file or package.
+
+A candidate is a proposal, never a result. It is assessed exactly like a
+model answer: `proven` and `tested` settle the unit without the model,
+`names_only` is kept as a floor for the model to beat, and anything else costs
+a check and nothing more. `stats.{library,cache,prior}_units_matched` and
+`_units_reused` report the outcome, `stats.library_modules` the package files
+found. An index can be a local JSONL file or an index service: lookups send
+fingerprints only, which identify code without containing it.
+
+## Modules
+
+Each unit is placed in a module, the file of the recovered source it lands in:
+
+1. Bundler wrappers: webpack and browserify module factories and lazy
+   initializers (`__commonJS`, `__esm`; their path when they carry one) are
+   one module each.
+2. Library anchors: units matched to a library file become
+   `node_modules/<package>/<file>`, and short runs between two units of the
+   same file join it.
+3. The rest is segmented in bundle order: bundlers concatenate modules, so a
+   module is a contiguous run. Dynamic programming picks the cut points that
+   maximize the affinity inside segments (calls, shared state and types,
+   domain strings, adjacency) minus a size penalty (the Constant Potts Model).
 
 ## Runtime parity
 

@@ -1,7 +1,9 @@
 """`/v1/map`: native, whole-bundle structurally recovered, and Layer-1 normalized source maps."""
 import json
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 import threading
 import unittest
@@ -168,6 +170,53 @@ class MapTests(unittest.TestCase):
         status, body = self.post(url, {"assets": [{"code": "var a=1", "filename": "a.js"}, {"code": "var b=a", "filename": "b.js"}]})
         self.assertEqual(status, 200, body)
         self.assertEqual([r["origin"] for r in body["results"]], ["normalized", "normalized"])
+
+    def test_library_units_come_from_the_index_without_the_model(self):
+        # A package indexed ahead of time; a site that ships it minified with its own code.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pkg = tmp / "node_modules" / "tiny-fmt"
+        (pkg / "src").mkdir(parents=True)
+        (pkg / "package.json").write_text(json.dumps({"name": "tiny-fmt", "version": "1.2.3", "module": "src/index.js"}))
+        (pkg / "src" / "index.js").write_text(
+            "const UNITS = ['B', 'KB', 'MB', 'GB'];\n"
+            "export function formatBytes(bytes, digits = 1) { let size = bytes; let unit = 0; while (size >= 1024 && unit < UNITS.length - 1) { size /= 1024; unit++; } return size.toFixed(unit ? digits : 0) + ' ' + UNITS[unit]; }\n"
+            "export function padLeft(text, width, fill = ' ') { let out = String(text); while (out.length < width) out = fill + out; return out; }\n")
+        index = tmp / "libs.jsonl.gz"
+        service = Path(__file__).resolve().parents[1]
+        subprocess.run(["node", "scripts/build_library_index.mjs", "-o", str(index), "--quick", "--package", str(pkg)],
+                       cwd=service, check=True, capture_output=True)
+        (tmp / "main.js").write_text("import { formatBytes, padLeft } from 'tiny-fmt';\nfunction a(b){return b+1}\nconsole.log(padLeft(formatBytes(a(2048)), 12));\n")
+        built = subprocess.run(
+            ["node", "-e", "const r=require('esbuild').buildSync({entryPoints:[process.argv[1]],bundle:true,minify:true,format:'iife',target:'es2015',write:false,absWorkingDir:process.argv[2]});process.stdout.write(r.outputFiles[0].text)",
+             str(tmp / "main.js"), str(tmp)], cwd=service, check=True, capture_output=True, text=True).stdout
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture", "--library-index", str(index)])
+        status, body = self.post(url, {"code": built, "filename": "site.min.js"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["origin"], "recovered")
+        self.assertEqual(body["stats"]["library_units_reused"], 2, body["stats"])
+        self.assertIn("node_modules/tiny-fmt/src/index.js", body["stats"]["library_modules"])
+        sources = "\n".join(body["source_map"]["sourcesContent"])
+        self.assertIn("function formatBytes(bytes", sources)
+        self.assertIn("function padLeft(text, width", sources)
+        self.assertEqual(body["verification"]["source_map"], "passed")
+
+    def test_a_recovery_cache_serves_the_next_asset_with_the_same_units(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cache = tmp / "cache.jsonl"
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture", "--recovery-cache", str(cache)])
+        status, first = self.post(url, {"code": SHIPPED, "filename": "one.min.js"})
+        self.assertEqual(status, 200, first)
+        self.assertGreaterEqual(first["stats"]["units_published"], 1)
+        # Another asset with the same unit, renamed by its minifier: no model call for it.
+        other = SHIPPED.replace("a(b){return b+1}", "q(z){return z+1}").replace("a(2)", "q(2)")
+        status, second = self.post(url, {"code": other, "filename": "two.min.js"})
+        self.assertEqual(status, 200, second)
+        self.assertEqual((second["stats"]["cache_units_reused"], second["stats"]["model_calls"]), (1, 0))
+        self.assertIn("function addOne(amount)", second["source_map"]["sourcesContent"][0])
 
     def test_a_new_build_reuses_the_previous_recovery_of_unchanged_units(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)

@@ -225,12 +225,15 @@ class MapService:
         max_tokens: int = 4096,
         provenance: dict[str, Any] | None = None,
         isolation: dict[str, Any] | None = None,
+        indexes: list[dict[str, Any]] | None = None,
     ) -> None:
         self.get_client = get_client
         self.mock_mode = bool(mock_mode)
         self.max_tokens = int(max_tokens)
         self.provenance = dict(provenance or {})
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
+        # Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.
+        self.indexes = list(indexes or [])
 
     def map_app(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
         """Map every script of one app together: `{assets: [...], page?, mode?, ...}`.
@@ -278,6 +281,7 @@ class MapService:
                     max_revisits=int(body.get("max_revisits", 2)),
                     max_repairs=int(body.get("max_repairs", 1)),
                     allow_tested=bool(body.get("allow_tested", True)),
+                    indexes=self.indexes,
                 )
                 restored = restorer.restore_app(
                     [{"code": requests[i]["code"], "filename": str(requests[i].get("filename") or "app.js"),
@@ -372,6 +376,7 @@ class MapService:
                         max_revisits=int(body.get("max_revisits", 2)),
                         max_repairs=int(body.get("max_repairs", 1)),
                         allow_tested=bool(body.get("allow_tested", True)),
+                        indexes=self.indexes,
                     )
                     res = restorer.restore_asset(
                         code,

@@ -29,14 +29,18 @@ const MAX_MYERS_COST = 4_000_000;
 export function lexJs(code) {
   const text = String(code ?? '');
   let ast = null;
-  for (const sourceType of ['unambiguous', 'script', 'module']) {
-    try {
-      ast = parse(text, {
-        tokens: true, sourceType, errorRecovery: true, allowReturnOutsideFunction: true,
-        allowAwaitOutsideFunction: true, allowImportExportEverywhere: true,
-      });
-      break;
-    } catch { /* try the next source type */ }
+  // Without JSX first (`a < b > c` stays operators); lifted code may contain JSX.
+  for (const plugins of [[], ['jsx']]) {
+    for (const sourceType of ['unambiguous', 'script', 'module']) {
+      try {
+        ast = parse(text, {
+          tokens: true, sourceType, errorRecovery: true, allowReturnOutsideFunction: true,
+          allowAwaitOutsideFunction: true, allowImportExportEverywhere: true, plugins,
+        });
+        break;
+      } catch { /* try the next source type */ }
+    }
+    if (ast) break;
   }
   if (!ast?.tokens) return null;
   const out = [];

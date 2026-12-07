@@ -11,8 +11,8 @@ import readline from 'node:readline';
 import { normalizeJs } from './js_normalizer.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
-import { priorCandidates } from './prior_build.mjs';
-import { buildShippedMap, buildReadableMap, checkNativeMap, lexJs, alignTokens } from './source_map_tools.mjs';
+import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, makeEntry, fingerprint, FINGERPRINT_VERSION } from './unit_fingerprint.mjs';
+import { buildShippedMap, buildReadableMap, checkNativeMap } from './source_map_tools.mjs';
 import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
@@ -84,6 +84,12 @@ async function dispatch(method, params = {}) {
       }
       const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true });
       const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
+      const liftedFor = async (code) => {
+        let c = code;
+        if (params.deobfuscate !== false && detectObfuscation(c)) { const d = await deobfuscateJs(c); if (d.deobfuscated && d.code) c = d.code; }
+        const l = liftDeterministic(c, { simplify: true, normalizeCf: true, liftJsx: true });
+        return l.ok && l.changed ? l.code : c;
+      };
 
       const htmlStr = String(params.html || '');
       const table = params.symbol_table ? SharedSymbolTable.fromJSON(params.symbol_table) : new SharedSymbolTable();
@@ -95,9 +101,30 @@ async function dispatch(method, params = {}) {
         screenshotPath: params.screenshot_path || null,
         screenshotDataUrl: params.screenshot_data_url || null,
       });
+      // Known units: library indexes, recovery caches and the previous build of this asset are
+      // resolvers; every unit is fingerprinted and matched bottom-up (neighbours in the bundle and
+      // the call graph). Candidates are proposals, verified by the caller like model answers;
+      // units matched to a library file anchor module cutting.
+      const resolvers = [];
+      for (const spec of params.indexes || []) { try { resolvers.push(createResolver(spec)); } catch { /* skip a bad spec */ } }
+      let priorUnits = 0;
+      if (params.prior?.code && params.prior?.source_map) {
+        const pr = priorResolver({ code: params.prior.code, source_map: params.prior.source_map }, { lifted: await liftedFor(params.prior.code) });
+        priorUnits = pr.units;
+        resolvers.push(pr);
+      }
+      let known = { matches: {}, anchors: {}, stats: null };
+      if (resolvers.length) {
+        const ordered = [...engine.units.values()].sort((a, b) => a.start - b.start);
+        known = await matchUnits(ordered.map((u) => ({
+          id: u.id, code: u.code,
+          neighbors: [...u.callees, ...u.callers].flatMap((n) => engine.byName.get(n) || (engine.units.has(n) ? [n] : [])),
+        })), resolvers);
+      }
       const prop = new GlobalBeliefPropagator(engine, {
         functionsOnly: true,
         resolution: Number(params.resolution ?? 1.0),
+        anchors: known.anchors,
       });
       await prop.prepare();
       let { clusters } = prop.buildTranslationClusters({
@@ -148,29 +175,7 @@ async function dispatch(method, params = {}) {
       }
       // Where each unit came from in the shipped bytes (lifting moves offsets): training data
       // matches units to ground truth there.
-      if (liftedCode === shipped) {
-        for (const sp of Object.values(unitSpans)) Object.assign(sp, { shipped_start: sp.start, shipped_end: sp.end });
-      } else {
-        const lt = lexJs(liftedCode);
-        const st = lexJs(shipped);
-        if (lt && st) {
-          const pairs = alignTokens(lt, st); // sorted by lifted token index
-          // First pair whose lifted token starts at or after `offset`.
-          const lowerBound = (offset) => {
-            let lo = 0, hi = pairs.length;
-            while (lo < hi) { const mid = (lo + hi) >> 1; if (lt[pairs[mid][0]].start < offset) lo = mid + 1; else hi = mid; }
-            return lo;
-          };
-          for (const sp of Object.values(unitSpans)) {
-            const a = lowerBound(sp.start);
-            const b = lowerBound(sp.end) - 1;
-            if (a > b || lt[pairs[b][0]].end > sp.end) continue;
-            const first = st[pairs[a][1]];
-            const last = st[pairs[b][1]];
-            if (last.end > first.start) Object.assign(sp, { shipped_start: first.start, shipped_end: last.end });
-          }
-        }
-      }
+      shippedSpans(liftedCode, shipped, Object.values(unitSpans));
       if (fallbackEntry) {
         const uid = clusterPacks[0].units[0].unit_id;
         unitSpans[uid] = { id: uid, name: '__entry__', start: 0, end: liftedCode.length, isFunction: false, code: liftedCode };
@@ -208,13 +213,50 @@ async function dispatch(method, params = {}) {
         symbol_table: engine.symbolTable.toJSON(),
         type_registry: prop.typeRegistry.toJSON(),
         dom_event_graph: engine.domEventGraph.toJSON(),
+        // Candidates for units from known code, best first: `{unitId: [{code, origin, ref, level, score}]}`.
+        known_candidates: known.matches,
+        known_stats: known.stats ? { ...known.stats, prior_units: priorUnits } : null,
       };
     }
-    case 'prior-candidates': {
-      // Units the new build shares with a previous one, and the previous recovery of each.
-      return { ok: true, ...priorCandidates({ shipped: String(params.shipped || ''), unitSpans: params.unit_spans || {},
-        priorCode: params.prior_code, priorMap: params.prior_map }) };
+    case 'index-lookup':
+      // A hosted index: candidates for fingerprints from the given index files (namespaces).
+      return { ok: true, results: await serveLookup((params.files || []).map(String), params.fingerprints || []) };
+    case 'index-publish': {
+      // Entries into an index file: given whole (`entries`), or built from recovered units
+      // (`units: [{code, readable}]`, fingerprinted here).
+      const file = String(params.file || '');
+      if (!file) return { ok: false, error: 'file_required' };
+      const r = createResolver({ path: file, publish: true });
+      const entries = [];
+      for (const e of params.entries || []) {
+        if (e?.fp?.v === FINGERPRINT_VERSION && typeof e.fp.mh === 'string' && typeof e.code === 'string' && e.code.length <= 200_000) {
+          entries.push({ fp: e.fp, code: e.code, origin: String(e.origin || 'cache'), ...(e.ref && typeof e.ref === 'object' ? { ref: e.ref } : {}) });
+        }
+      }
+      for (const u of params.units || []) {
+        // The unit's own declaration takes the name assembly gave it (`names: {from: to}`).
+        let readable = String(u.readable || '');
+        const names = Object.entries(u.names || {}).filter(([a, b]) => a && b && a !== b);
+        if (names.length) {
+          for (const prefix of ['', 'var ']) {
+            const r = applyScopedRenames(prefix + readable, names.map(([from, to]) => ({ key: from, from, to })));
+            if (r.ok && Object.keys(r.applied).length) { readable = r.code.slice(prefix.length); break; }
+          }
+        }
+        const e = makeEntry(String(u.code || ''), readable, { origin: String(u.origin || params.origin || 'cache'), ref: u.ref || null });
+        if (e && e.code) entries.push(e);
+      }
+      return { ok: true, added: await r.publish(entries) };
     }
+    case 'index-publish-remote': {
+      // Entries to a remote index service that takes them (a tenant's recovery cache).
+      try {
+        const r = createResolver({ ...params.spec, publish: true, kind: 'remote' });
+        return { ok: true, added: await r.publish(params.entries || []) };
+      } catch (error) { return { ok: false, error: String(error.message || error), added: 0 }; }
+    }
+    case 'fingerprint':
+      return { ok: true, fingerprints: (params.codes || []).map((c) => { try { return fingerprint(String(c)); } catch { return null; } }) };
     case 'structural-verify-unit': {
       // What to keep from the model's rewrite of one unit, and feedback for a repair round.
       const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), { allowTested: params.allow_tested !== false });

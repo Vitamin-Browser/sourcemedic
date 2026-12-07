@@ -94,6 +94,29 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
         status, _, text = self.call(url + "/v1/map", {"code": "function a(){return 1}"})
         self.assertEqual((status, json.loads(text)["error"]), (503, "server_draining"))
 
+    def test_hosted_index_lookup_and_publish_by_namespace(self):
+        import subprocess
+        import tempfile
+        directory = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, directory, True)
+        _, url = self.start("--serve-index", directory)
+        fp = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "import {fingerprint} from './src/unit_fingerprint.mjs'; process.stdout.write(JSON.stringify(fingerprint('function a(b){return b*2}')))"],
+            cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True).stdout)
+        entry = {"fp": fp, "code": "function double(value){return value*2}", "origin": "cache"}
+        status, _, text = self.call(url + "/v1/index/publish", {"namespace": "public", "entries": [entry]})
+        self.assertEqual(status, 403, text)
+        self.assertEqual(self.call(url + "/v1/index/publish", {"namespace": "../x", "entries": [entry]})[0], 400)
+        status, _, text = self.call(url + "/v1/index/publish", {"namespace": "tenant-1", "entries": [entry, {"fp": {"v": 0}, "code": "x"}]})
+        self.assertEqual((status, json.loads(text)["added"]), (200, 1))
+        status, _, text = self.call(url + "/v1/index/lookup", {"fingerprints": [fp], "namespaces": ["public", "tenant-1"]})
+        hit = json.loads(text)["results"][0][0]
+        self.assertEqual((status, hit["level"], hit["code"]), (200, "exact", entry["code"]))
+        self.assertEqual(json.loads(self.call(url + "/v1/index/lookup", {"fingerprints": [fp]})[2])["results"], [[]])
+        health = json.loads(self.call(url + "/v1/health")[2])
+        self.assertIs(health["capabilities"]["index_hosting"], True)
+
     def test_isolation_failure_rejects_parity_before_inference(self):
         service = MapService(get_client=lambda: None, isolation={"available": False, "error": "bwrap missing"})
         out = service.map_asset({"code": "function a(){return 1}", "mode": "recovered", "verify_parity": True})
@@ -104,7 +127,7 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
     spec = json.loads((Path(__file__).resolve().parents[2] / "docs/openapi.json").read_text())
 
     def test_documented_paths_are_exactly_the_served_ones(self):
-        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/metrics"})
+        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/metrics", "/v1/index/lookup", "/v1/index/publish"})
 
     def test_documented_field_types_match_server_validation(self):
         _, url = self.start()

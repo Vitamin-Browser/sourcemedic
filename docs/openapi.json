@@ -55,6 +55,18 @@
                         "app_mapping": {
                           "type": "boolean",
                           "description": "/v1/map takes app requests ({assets: [...]})."
+                        },
+                        "library_indexes": {
+                          "type": "integer",
+                          "description": "Library indexes recovery consults (--library-index)."
+                        },
+                        "recovery_caches": {
+                          "type": "integer",
+                          "description": "Indexes that also receive recovered units (--recovery-cache)."
+                        },
+                        "index_hosting": {
+                          "type": "boolean",
+                          "description": "/v1/index/lookup and /v1/index/publish are served."
                         }
                       }
                     }
@@ -198,6 +210,202 @@
           },
           "401": {
             "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/index/lookup": {
+      "post": {
+        "summary": "Candidates for unit fingerprints from a hosted index (served with --serve-index)",
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "fingerprints": {
+                    "type": "array",
+                    "maxItems": 20000,
+                    "items": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/Fingerprint"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "namespaces": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                    },
+                    "default": [
+                      "public"
+                    ]
+                  }
+                },
+                "required": [
+                  "fingerprints"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Up to four candidates per fingerprint, best first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "results": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "$ref": "#/components/schemas/IndexCandidate"
+                        }
+                      }
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "results"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/index/publish": {
+      "post": {
+        "summary": "Add entries to a writable namespace of a hosted index (a recovery cache)",
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "namespace": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+                  },
+                  "entries": {
+                    "type": "array",
+                    "maxItems": 20000,
+                    "items": {
+                      "$ref": "#/components/schemas/IndexEntry"
+                    }
+                  }
+                },
+                "required": [
+                  "namespace",
+                  "entries"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Entries added (malformed entries are skipped)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "added": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "added"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only namespace (public, or --index-read-only)",
             "content": {
               "application/json": {
                 "schema": {
@@ -623,6 +831,107 @@
         "required": [
           "ok",
           "results"
+        ]
+      },
+      "Fingerprint": {
+        "type": "object",
+        "description": "Structural fingerprints of one unit (service/src/unit_fingerprint.mjs `fingerprint`): hashes at three levels of invariance and a MinHash signature. They identify code without containing it.",
+        "properties": {
+          "v": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "exact": {
+            "type": "string"
+          },
+          "alpha": {
+            "type": "string"
+          },
+          "canon": {
+            "type": "string"
+          },
+          "mh": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "v",
+          "size",
+          "exact",
+          "alpha",
+          "canon",
+          "mh"
+        ]
+      },
+      "IndexCandidate": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Readable code proposed for the unit; the caller verifies it."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "library",
+              "cache",
+              "prior"
+            ]
+          },
+          "ref": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "{package, version, file, line} for library code."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "alpha",
+              "canon",
+              "fuzzy"
+            ]
+          },
+          "score": {
+            "type": "number"
+          },
+          "also_at": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "code",
+          "origin",
+          "level",
+          "score"
+        ]
+      },
+      "IndexEntry": {
+        "type": "object",
+        "properties": {
+          "fp": {
+            "$ref": "#/components/schemas/Fingerprint"
+          },
+          "code": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "fp",
+          "code"
         ]
       }
     },

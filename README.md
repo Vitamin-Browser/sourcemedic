@@ -57,7 +57,9 @@ Shipped JS (+ optional HTML & screenshot)
   │
   ├─► 3. Whole-Bundle & UI/DOM Indexing
   │      DOM/JSX event-trigger graph + page/screenshot context +
-  │      call/callback graph + latent domain types + Louvain module partitioning
+  │      call/callback graph + latent domain types + known units from library
+  │      indexes, recovery caches and the previous build + module cutting by
+  │      bundler wrappers, library anchors and contiguous segments
   │
   ├─► 4. Wave-Parallel Agentic Restoration & Repair Loop
   │      ┌──────────────────────────────────────────────────────────────┐
