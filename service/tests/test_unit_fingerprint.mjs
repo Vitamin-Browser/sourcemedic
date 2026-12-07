@@ -9,8 +9,8 @@ import {
   fingerprint, similarity, embeddingSimilarity, FingerprintIndex, makeEntry, matchUnits, transferBindingNames, cutUnits, priorResolver,
   fileResolver, serveLookup, serveFiles, remoteResolver, wireCandidates, nestedFunctions, adoptNames, fileKey,
 } from '../src/unit_fingerprint.mjs';
-import { libraryModuleMap, lexJs, alignTokens } from '../src/source_map_tools.mjs';
-import { indexPackage, liftForUnits, entryPoints } from '../src/library_index.mjs';
+import { libraryModuleMap, lexJs, alignTokens, packPos, unpackPos } from '../src/source_map_tools.mjs';
+import { indexPackage, liftForUnits, entryPoints, buildIndex } from '../src/library_index.mjs';
 import { assessUnit } from '../src/structural_rename.mjs';
 import { BundleContextEngine, discoverUnits } from '../src/bundle_explorer.mjs';
 import { partitionBundle, moduleWrappers, segmentRun, evaluatePartitionMetrics, exportMaps } from '../src/bundle_partitioner.mjs';
@@ -136,7 +136,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   assert.deepEqual(entryPoints(pkg).map((f) => path.basename(f)), ['index.js']);
   const { entries, stats } = await indexPackage(pkg, { variants: [{ format: 'iife', target: 'es2015', minifySyntax: true }, { format: 'esm', target: 'esnext', minifySyntax: false }] });
   assert.equal(stats.builds, 2);
-  assert.ok(entries.every((e) => Array.isArray(e.pos) && e.pos.length >= 3), 'every entry places its tokens');
+  assert.ok(entries.every((e) => typeof e.pos === 'string' && unpackPos(e.pos).length >= 3), 'every entry places its tokens');
+  const sample = [0, 1, 0, 1, 1, 9, 2, 1, 4, 5, 3, 2, 7, 3, 0];
+  assert.deepEqual(unpackPos(packPos(sample)), sample);
   const byFile = new Set(entries.map((e) => `${e.ref.package}@${e.ref.version}/${e.ref.file}`));
   assert.ok(byFile.has('tiny-fmt@1.2.3/src/bytes.js') && byFile.has('tiny-fmt@1.2.3/src/index.js'));
   // A site's minified build of the package matches, and the candidate is proven.
@@ -148,6 +150,21 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   assert.equal(cand.ref.file, 'src/bytes.js');
   assert.equal(assessUnit(units[0].code, cand.code, { allowTested: false }).tier, 'proven');
   assert.match(cand.code, /formatBytes\(bytes/);
+  // Built gently: a shard per package in a child process; an existing index is kept, a built
+  // package is not built again, and the merged index has both.
+  const out = path.join(tmp, 'gentle.jsonl.gz');
+  new FingerprintIndex([makeEntry('function a(b){return b*2}', 'function double(value){return value*2}')]).save(out);
+  const variants = [{ format: 'esm', target: 'esnext', minifySyntax: true }];
+  const first = await buildIndex([pkg], out, { variants, minFreeMb: 0 });
+  assert.ok(first.packages[0].entriesAdded > 0 && !first.packages[0].error, JSON.stringify(first.packages));
+  assert.deepEqual(fs.readdirSync(`${out}.shards`).sort(), ['_existing.jsonl.gz', 'tiny-fmt@1.2.3.jsonl.gz']);
+  const second = await buildIndex([pkg], out, { variants, minFreeMb: 0 });
+  assert.equal(second.packages[0].resumed, true);
+  assert.equal(second.entries, first.entries);
+  const merged = FingerprintIndex.load(out);
+  assert.equal(merged.size, first.entries);
+  assert.ok(merged.entries.some((e) => e.code.includes('double')));
+  assert.match(merged.file('tiny-fmt@1.2.3/src/bytes.js'), /export function formatBytes/);
   console.log('PASS library indexes are built from packages and match minified builds of them');
 }
 

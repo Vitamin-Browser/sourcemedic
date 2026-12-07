@@ -25,7 +25,9 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 import json
+import os
 import re
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -77,7 +79,10 @@ def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any]
 
 def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None,
                 callee_votes: dict[str, list[dict[str, Any]]] | None = None,
+                callee_votes_by_uid: dict[str, list[dict[str, Any]]] | None = None,
                 known_connected: dict[str, dict[str, Any]] | None = None,
+                unit_known: dict[str, dict[str, Any]] | None = None,
+                unit_spans: dict[str, dict[str, Any]] | None = None,
                 known_prop_names: dict[str, str] | None = None,
                 inbox: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The cluster pack as the model sees it on a visit (training rows use the first visit)."""
@@ -87,7 +92,7 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
         u_copy = dict(u)
         if rewritten and u["unit_id"] in rewritten:
             u_copy["code"] = rewritten[u["unit_id"]]
-        votes = (callee_votes or {}).get(u.get("emitted_name") or "")
+        votes = (callee_votes_by_uid or {}).get(u["unit_id"]) or (callee_votes or {}).get(u.get("emitted_name") or "")
         if votes:
             name, count = Counter(v["name"] for v in votes).most_common(1)[0]
             roles = [v.get("role") for v in votes if v["name"] == name and v.get("role")]
@@ -98,6 +103,25 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
     mentioned = set(IDENT_RE.findall(" ".join(u.get("code") or "" for u in units) + json.dumps(
         [u.get("caller_sites") for u in units] + [pack.get("external_callees_to_name")], default=str)))
     connected = {**(pack.get("connected_names") or {}), **(known_connected or {})}
+    if unit_known and unit_spans:
+        pack_uids = {u["unit_id"] for u in units}
+        pack_scopes = {(unit_spans.get(uid) or {}).get("scope") for uid in pack_uids if uid in unit_spans}
+        scoped_candidates: dict[str, set[str]] = {}
+        for uid in pack_uids:
+            sp = unit_spans.get(uid) or {}
+            for tid in sp.get("callee_ids") or []:
+                if tid not in pack_uids and tid in unit_known:
+                    nm = (unit_spans.get(tid) or {}).get("name")
+                    if nm:
+                        scoped_candidates.setdefault(nm, set()).add(tid)
+        for sid, sp in unit_spans.items():
+            if sid in pack_uids or sid not in unit_known:
+                continue
+            if sp.get("scope") in pack_scopes and sp.get("name"):
+                scoped_candidates.setdefault(sp["name"], set()).add(sid)
+        for nm, tids in scoped_candidates.items():
+            if len(tids) == 1:
+                connected[nm] = unit_known[next(iter(tids))]
     pack["connected_names"] = dict(list({k: v for k, v in connected.items() if k in mentioned}.items())[:MAX_CONNECTED])
     renamable_keys = {p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")}
     prop_scope = renamable_keys | mentioned
@@ -175,16 +199,19 @@ class StructuralRestorer:
             "tokens": int(sample.get("tokens") or 0),
         }
 
-    def _assess(self, unit: dict[str, Any], original: str, candidate: Any) -> dict[str, Any]:
+    def _assess(self, unit: dict[str, Any], original: str, candidate: Any, *, renamable_keys: list[str] | None = None) -> dict[str, Any]:
         cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
         if not isinstance(cand_code, str) or not cand_code.strip():
             message = "No code was returned for this unit."
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "missing", "message": message}],
                     "feedback": f"### {unit['unit_id']} (original)\n- {message}"}
-        v = self.rpc.call("structural-verify-unit", {
+        req: dict[str, Any] = {
             "unit_id": unit["unit_id"], "orig_code": original, "cand_code": cand_code, "allow_tested": self.allow_tested,
-        })
+        }
+        if renamable_keys is not None:
+            req["renamable_keys"] = renamable_keys
+        v = self.rpc.call("structural-verify-unit", req)
         if not v.get("ok"):
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "internal", "message": str(v.get("error"))}],
@@ -327,18 +354,65 @@ class StructuralRestorer:
         known_prop_names: dict[str, str] = {}
         known_prop_rank: dict[str, int] = {}
         known_connected: dict[str, dict[str, Any]] = {}
+        unit_known: dict[str, dict[str, Any]] = {}
         callee_hints_store: dict[str, list[dict[str, Any]]] = {}
+        callee_hints_by_uid: dict[str, list[dict[str, Any]]] = {}
 
-        for emitted, rec in ((prep.get("symbol_table") or {}).get("entries") or {}).items():
-            if rec.get("restoredName"):
-                known_connected[emitted] = {"restored_name": rec["restoredName"], "summary": rec.get("summary"), "pinned": bool(rec.get("pinned"))}
-
+        uid_to_cid: dict[str, str] = {}
         sym_to_cids: dict[str, set[str]] = {}
+        name_to_uids: dict[str, list[str]] = {}
+        scope_name_to_uids: dict[tuple[str | None, str], list[str]] = {}
+        callers_of_uid: dict[str, set[str]] = {}
+        for uid, sp in unit_spans.items():
+            nm = sp.get("name")
+            if nm:
+                name_to_uids.setdefault(nm, []).append(uid)
+                scope_name_to_uids.setdefault((sp.get("scope"), nm), []).append(uid)
+            for tid in sp.get("callee_ids") or []:
+                callers_of_uid.setdefault(tid, set()).add(uid)
         for c in clusters:
             for uid in c.get("unitIds") or []:
+                uid_to_cid[uid] = c["id"]
                 sp = unit_spans.get(uid)
                 if sp and sp.get("name"):
                     sym_to_cids.setdefault(sp["name"], set()).add(c["id"])
+
+        def is_top_level_unique(name: str) -> bool:
+            cands = name_to_uids.get(name) or []
+            if not cands:
+                return True
+            if len(cands) > 1:
+                return False
+            return str((unit_spans.get(cands[0]) or {}).get("scope") or "").endswith("::0")
+
+        def resolve_callee_uid(from_uid: str | None, name: str) -> str | None:
+            if not name:
+                return None
+            if from_uid and from_uid in unit_spans:
+                cands = [tid for tid in (unit_spans[from_uid].get("callee_ids") or [])
+                         if (unit_spans.get(tid) or {}).get("name") == name]
+                if len(cands) == 1:
+                    return cands[0]
+                if cands:
+                    return None
+                same_scope = scope_name_to_uids.get((unit_spans[from_uid].get("scope"), name), [])
+                if len(same_scope) == 1:
+                    return same_scope[0]
+                global_cands = name_to_uids.get(name, [])
+                if len(global_cands) == 1 and str((unit_spans[global_cands[0]].get("scope") or "")).endswith("::0"):
+                    return global_cands[0]
+                return None
+            global_cands = name_to_uids.get(name, [])
+            return global_cands[0] if len(global_cands) == 1 else None
+
+        for emitted, rec in ((prep.get("symbol_table") or {}).get("entries") or {}).items():
+            if rec.get("restoredName"):
+                entry_rec = {"restored_name": rec["restoredName"], "summary": rec.get("summary"), "pinned": bool(rec.get("pinned"))}
+                cands = name_to_uids.get(emitted) or []
+                if len(cands) == 1:
+                    unit_known[cands[0]] = entry_rec
+                if is_top_level_unique(emitted):
+                    known_connected[emitted] = entry_rec
 
         dirty: dict[str, dict[str, Any]] = {c["id"]: {"priority": float(c.get("initialPriority", 0.0)), "inbox": []} for c in clusters}
         visits: dict[str, int] = {}
@@ -351,7 +425,9 @@ class StructuralRestorer:
             if sp.get("name") and sp["name"] != exported:
                 key = f"{uid}|{sp['name']}"
                 symbol_renames[key] = {"key": key, "unit": uid, "from": sp["name"], "to": exported, "rank": 1}
-                known_connected.setdefault(sp["name"], {"restored_name": exported, "summary": None, "verified": False})
+                unit_known.setdefault(uid, {"restored_name": exported, "summary": None, "verified": False})
+                if is_top_level_unique(sp["name"]):
+                    known_connected.setdefault(sp["name"], {"restored_name": exported, "summary": None, "verified": False})
                 stats["export_names"] += 1
 
 
@@ -364,8 +440,10 @@ class StructuralRestorer:
                 target_units = (packs_by_cid.get(target_cid) or {}).get("units") or []
                 all_proven = bool(target_units) and all((unit_results.get(u["unit_id"]) or {}).get("tier") == "proven" for u in target_units)
                 if all_proven:
+                    tgt_uid = note.get("target_uid")
                     tgt_sym = note.get("target") if note.get("direction") == "top_down" else None
-                    cur_name = (known_connected.get(tgt_sym) or {}).get("restored_name") if tgt_sym else None
+                    cur_rec = unit_known.get(tgt_uid) if tgt_uid else (known_connected.get(tgt_sym) if tgt_sym else None)
+                    cur_name = (cur_rec or {}).get("restored_name")
                     if not tgt_sym or (cur_name and len(cur_name) > 2 and cur_name != tgt_sym):
                         return
             entry = dirty.setdefault(target_cid, {"priority": priority, "inbox": []})
@@ -394,7 +472,11 @@ class StructuralRestorer:
                 key = f"{uid}|{orig}"
                 if (symbol_renames.get(key) or {}).get("to") != new:
                     symbol_renames[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
-                    known_connected[orig] = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
+                    rec_info = {"restored_name": new, "summary": a.get("summary"), "verified": tier in ("proven", "partial", "tested")}
+                    if orig == (unit_spans.get(uid) or {}).get("name"):
+                        unit_known[uid] = rec_info
+                    if is_top_level_unique(orig):
+                        known_connected[orig] = rec_info
                     gain = True
             for orig, new in (a.get("prop_proposals") or {}).items():
                 property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank, "unit": uid}
@@ -405,11 +487,20 @@ class StructuralRestorer:
             # names given to non-function module-scope bindings (e.g. DOM refs, state vars)
             # are pooled into whole-file scoped renames (gated by `checkWholeFile`).
             for orig, new in (a.get("callee_proposals") or {}).items():
-                callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
-                if orig in sym_to_cids:
-                    for target in sym_to_cids.get(orig, ()):
-                        wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": orig, "proposed_name": new})
+                target_uid = resolve_callee_uid(uid, orig)
+                if target_uid:
+                    callee_hints_by_uid.setdefault(target_uid, []).append({"from": cid, "name": new, "role": None})
+                    target_cid = uid_to_cid.get(target_uid)
+                    if target_cid:
+                        wake(target_cid, cid, 3.0, {"direction": "top_down", "from": cid, "target": orig, "target_uid": target_uid, "proposed_name": new})
+                elif not (name_to_uids.get(orig) or []):
+                    callee_hints_store.setdefault(orig, []).append({"from": cid, "name": new, "role": None})
+                    if rank >= 1:
+                        ext_key = f"ext|{uid}|{orig}"
+                        symbol_renames[ext_key] = {"key": ext_key, "unit": uid, "from": orig, "to": new, "rank": max(0, rank - 1)}
                 elif rank >= 1:
+                    # `orig` collides with another module's unit name, yet resolves to a non-unit lexical
+                    # binding in `uid` (e.g. an imported module var or outer-scope array): rename only `uid`'s binding.
                     ext_key = f"ext|{uid}|{orig}"
                     symbol_renames[ext_key] = {"key": ext_key, "unit": uid, "from": orig, "to": new, "rank": max(0, rank - 1)}
             return gain
@@ -499,8 +590,9 @@ class StructuralRestorer:
 
             originals = {u["unit_id"]: (unit_spans.get(u["unit_id"]) or {}).get("code") or u["code"] for u in units}
             by_id = {u["unit_id"]: u for u in units}
+            renamable_keys = [p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")]
             cands = candidates(parsed)
-            assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid]) for uid in unit_ids}
+            assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid], renamable_keys=renamable_keys) for uid in unit_ids}
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
             # Repair: units whose rewrite was not kept get their feedback and one more try.
@@ -520,7 +612,7 @@ class StructuralRestorer:
                 for uid in weak:
                     if retry_cands.get(uid) is None:
                         continue
-                    again = self._assess(by_id[uid], originals[uid], retry_cands[uid])
+                    again = self._assess(by_id[uid], originals[uid], retry_cands[uid], renamable_keys=renamable_keys)
                     if TIER_RANK[tier_of(again)] > TIER_RANK[tier_of(assessed[uid])] or (
                             TIER_RANK[tier_of(again)] == TIER_RANK[tier_of(assessed[uid])]
                             and len(again.get("local_renames") or {}) + len(again.get("own_renames") or {})
@@ -528,6 +620,13 @@ class StructuralRestorer:
                         assessed[uid] = again
                 for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
                     parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
+            # Filter hallucinated / repeated callee_hints keys to prompt-listed external callees when available
+            prompt_callees = {c["emitted"] for c in (pack.get("external_callees_to_name") or []) if isinstance(c, dict) and c.get("emitted")}
+            if isinstance(parsed.get("callee_hints"), dict):
+                if prompt_callees:
+                    parsed["callee_hints"] = {k: v for k, v in parsed["callee_hints"].items() if k in prompt_callees}
+                elif len(parsed["callee_hints"]) > 24:
+                    parsed["callee_hints"] = dict(list(parsed["callee_hints"].items())[:24])
 
             return {
                 "cid": cid, "pack": pack, "units": units, "unit_ids": unit_ids, "parsed": parsed,
@@ -536,8 +635,15 @@ class StructuralRestorer:
                 "prompt_tokens": local_prompt_tokens, "tokens": local_tokens,
             }
 
-        wave_width = 3
+        wave_width = 6 if len(clusters) > 6 else 3
+        wave_started = time.monotonic()
+        budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 210.0)
+        waves_done = 0
         while dirty:
+            if waves_done > 0 and budget_s > 0 and (time.monotonic() - wave_started) >= budget_s:
+                stats["budget_cutoff"] += 1
+                break
+            waves_done += 1
             # Pop up to `wave_width` highest-priority dirty clusters and sample/verify them in parallel,
             # then merge their verified discoveries in deterministic priority order.
             wave_items: list[tuple[str, dict[str, Any]]] = []
@@ -548,7 +654,8 @@ class StructuralRestorer:
                 if not packs_by_cid[cid].get("units"):
                     continue
                 pack = prompt_pack(packs_by_cid[cid], rewritten={k: v["code"] for k, v in unit_results.items()},
-                                   callee_votes=callee_hints_store, known_connected=known_connected,
+                                   callee_votes=callee_hints_store, callee_votes_by_uid=callee_hints_by_uid,
+                                   known_connected=known_connected, unit_known=unit_known, unit_spans=unit_spans,
                                    known_prop_names=known_prop_names, inbox=entry["inbox"])
                 wave_items.append((cid, pack))
             if not wave_items:
@@ -596,22 +703,47 @@ class StructuralRestorer:
                     if tier_of(assessed[uid]) != first_tiers[uid]:
                         stats["units_improved_by_repair"] += 1
 
+                ext_uid_by_emitted = {
+                    c["emitted"]: c["unit_id"]
+                    for c in (pack.get("external_callees_to_name") or [])
+                    if isinstance(c, dict) and c.get("emitted") and c.get("unit_id")
+                }
                 for callee_sym, hinfo in (parsed.get("callee_hints") or {}).items():
                     hname = hinfo.get("name") if isinstance(hinfo, dict) else (hinfo if isinstance(hinfo, str) else None)
                     if not hname:
                         continue
                     hrole = hinfo.get("role") if isinstance(hinfo, dict) else None
-                    callee_hints_store.setdefault(callee_sym, []).append({"from": cid, "name": str(hname), "role": hrole})
+                    targets_uid = {t for uid in unit_ids for t in [resolve_callee_uid(uid, callee_sym)] if t}
+                    if not targets_uid and callee_sym in ext_uid_by_emitted:
+                        targets_uid = {ext_uid_by_emitted[callee_sym]}
                     stats["callee_hints_emitted"] += 1
-                    known_connected.setdefault(callee_sym, {"restored_name": str(hname), "role": hrole, "verified": False})
-                    for target in sym_to_cids.get(callee_sym, ()):
-                        wake(target, cid, 3.0, {"direction": "top_down", "from": cid, "target": callee_sym, "proposed_name": str(hname), "role": hrole})
+                    if targets_uid:
+                        for tid in targets_uid:
+                            callee_hints_by_uid.setdefault(tid, []).append({"from": cid, "name": str(hname), "role": hrole})
+                            unit_known.setdefault(tid, {"restored_name": str(hname), "role": hrole, "verified": False})
+                            tcid = uid_to_cid.get(tid)
+                            if tcid:
+                                wake(tcid, cid, 3.0, {"direction": "top_down", "from": cid, "target": callee_sym, "target_uid": tid, "proposed_name": str(hname), "role": hrole})
+                    elif not (name_to_uids.get(callee_sym) or []):
+                        callee_hints_store.setdefault(callee_sym, []).append({"from": cid, "name": str(hname), "role": hrole})
+                        known_connected.setdefault(callee_sym, {"restored_name": str(hname), "role": hrole, "verified": False})
 
                 if cluster_gain and len(clusters) > 1:
                     for u in units:
-                        for cs in (u.get("caller_sites") or []):
-                            for target in sym_to_cids.get(cs.get("caller") or "", ()):
-                                wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "restored": (known_connected.get(u["emitted_name"]) or {}).get("restored_name")})
+                        uid = u["unit_id"]
+                        restored_u = (unit_known.get(uid) or known_connected.get(u["emitted_name"]) or {}).get("restored_name")
+                        cids_done: set[str] = set()
+                        for caller_uid in callers_of_uid.get(uid, ()):
+                            tcid = uid_to_cid.get(caller_uid)
+                            if tcid and tcid not in cids_done:
+                                cids_done.add(tcid)
+                                wake(tcid, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "from_unit": uid, "restored": restored_u})
+                        if not callers_of_uid.get(uid):
+                            for cs in (u.get("caller_sites") or []):
+                                for target in sym_to_cids.get(cs.get("caller") or "", ()):
+                                    if target not in cids_done:
+                                        cids_done.add(target)
+                                        wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "from_unit": uid, "restored": restored_u})
 
         return {
             "ok": True,

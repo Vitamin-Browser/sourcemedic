@@ -9,6 +9,15 @@
 // Without `-o`, the index is the default one (`~/.cache/sourcemedic/library-index.jsonl.gz`, or
 // SOURCEMEDIC_LIBRARY_INDEX), which the service reads unless told otherwise. `--quick` builds 10
 // variants per entry point instead of 22.
+//
+// The build is gentle on the machine and resumable: each package is indexed in a child process
+// with a capped heap (`--heap-mb`, default 1536), one at a time, and only while `--min-free-mb`
+// (default 8192, or a third of the machine's memory if less) is available; each lands in its own shard (`<index>.shards/`), so an
+// interrupted build picks up where it stopped (`--fresh` starts over), and the index is merged
+// from the shards by streaming. For a hard ceiling, run it in its own cgroup:
+//
+//   systemd-run --user --unit sourcemedic-index -p MemoryHigh=3G -p MemoryMax=4G -p MemorySwapMax=0 \
+//     -p CPUWeight=20 -p IOWeight=20 -p Nice=10 node scripts/build_library_index.mjs --default
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -23,6 +32,9 @@ const { values } = parseArgs({
     quick: { type: 'boolean', default: false },
     fresh: { type: 'boolean', default: false },
     default: { type: 'boolean', default: false },
+    'heap-mb': { type: 'string', default: '1536' },
+    'min-free-mb': { type: 'string' },
+    'packages-dir': { type: 'string' },
   },
 });
 values.out ||= DEFAULT_INDEX_PATH;
@@ -41,10 +53,13 @@ for (const nm of values['node-modules']) {
     else dirs.push(full);
   }
 }
-if (values.install.length) dirs.push(...installPackages(values.install));
+// Installed packages are kept next to the index, so a resumed build does not install them again.
+if (values.install.length) dirs.push(...installPackages(values.install, { dir: values['packages-dir'] || `${path.resolve(values.out)}.packages` }));
 const variants = values.quick ? DEFAULT_VARIANTS.filter((v) => v.target !== 'es2020' && v.format !== 'cjs') : DEFAULT_VARIANTS;
 const res = await buildIndex(dirs.filter((d) => fs.existsSync(path.join(d, 'package.json'))), values.out, {
-  variants, append: !values.fresh,
-  onPackage: (s) => console.error(`${s.package}@${s.version ?? '?'}: ${s.added} new entries from ${s.builds ?? 0} builds${s.error ? ` (${s.error})` : ''}`),
+  variants, append: !values.fresh, heapMb: Number(values['heap-mb']), ...(values['min-free-mb'] ? { minFreeMb: Number(values['min-free-mb']) } : {}),
+  onPackage: (s) => console.error(s.waiting != null ? `${s.package}: waiting for memory (${s.waiting} MiB available)`
+    : s.resumed ? `${s.package}: already built`
+      : `${s.package}${s.version ? `@${s.version}` : ''}: ${s.entriesAdded ?? 0} entries, ${s.files ?? 0} files from ${s.builds ?? 0} builds${s.error ? ` (${s.error})` : ''}`),
 });
 console.log(JSON.stringify({ index: values.out, entries: res.entries, packages: res.packages.length }));

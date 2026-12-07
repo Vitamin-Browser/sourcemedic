@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import re
+import time
 from typing import Any
 import urllib.error
 import urllib.request
@@ -327,22 +329,38 @@ class UnifiedManifestClient:
         headers = {"Content-Type": "application/json", **(extra_headers or {})}
         if self.api_key and "x-goog-api-key" not in {k.lower() for k in headers}:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = ""
+        body = json.dumps(payload).encode("utf-8")
+        max_retries = 5
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers=headers,
+                method="POST",
+            )
             try:
-                detail = exc.read().decode("utf-8", errors="replace")[:500]
-            except Exception:
-                pass
-            raise RuntimeError(f"HTTP {exc.code} from {url}: {detail or exc.reason}") from exc
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace")[:500]
+                except Exception:
+                    pass
+                if exc.code in (429, 502, 503, 504) and attempt < max_retries:
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        delay = float(retry_after) if retry_after else min(30.0, (2.0 ** attempt) * 1.5 + random.uniform(0.2, 1.0))
+                    except ValueError:
+                        delay = min(30.0, (2.0 ** attempt) * 1.5 + random.uniform(0.2, 1.0))
+                    time.sleep(min(30.0, max(0.5, delay)))
+                    continue
+                raise RuntimeError(f"HTTP {exc.code} from {url}: {detail or exc.reason}") from exc
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if attempt < max_retries:
+                    time.sleep(min(20.0, (2.0 ** attempt) * 1.2 + random.uniform(0.2, 0.8)))
+                    continue
+                raise RuntimeError(f"Network error from {url}: {exc}") from exc
 
     def _chat_completions_url(self) -> str:
         if self.base_url.endswith(("/v1", "/openai")):
@@ -457,7 +475,14 @@ class UnifiedManifestClient:
         eff_messages = self._attach_image_to_messages(messages, image_path)
         if self.backend == "tinker":
             pmi = self._renderer.build_generation_prompt(eff_messages, effort=self.effort)
-            prompt_tokens = len(pmi.to_ints())
+            try:
+                _len = getattr(pmi, "length", None)
+                prompt_tokens = int(_len() if callable(_len) else _len)
+            except Exception:
+                prompt_tokens = sum(
+                    int((getattr(c, "length")() if callable(getattr(c, "length", None)) else getattr(c, "length", 0)) or 0)
+                    for c in getattr(pmi, "chunks", ())
+                )
             sres = self._sampler.sample(
                 prompt=pmi,
                 num_samples=num_samples,
@@ -587,8 +612,13 @@ class UnifiedManifestClient:
                     if "HTTP 400" not in str(exc) or "responseJsonSchema" not in payload["generationConfig"]:
                         raise
                     payload["generationConfig"].pop("responseJsonSchema", None)
-                    payload["generationConfig"].pop("thinkingConfig", None)
-                    data = self._http_post_json(endpoint, payload, timeout_s=240, extra_headers=headers)
+                    try:
+                        data = self._http_post_json(endpoint, payload, timeout_s=240, extra_headers=headers)
+                    except RuntimeError as exc2:
+                        if "HTTP 400" not in str(exc2) or "thinkingConfig" not in payload["generationConfig"]:
+                            raise
+                        payload["generationConfig"].pop("thinkingConfig", None)
+                        data = self._http_post_json(endpoint, payload, timeout_s=240, extra_headers=headers)
                 cands = data.get("candidates") or []
                 txt = ""
                 if cands:

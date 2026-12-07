@@ -547,7 +547,7 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
 }
 
 /** Feedback for one unit in the repair prompt. */
-export function unitFeedback(unitId, assessment) {
+export function unitFeedback(unitId, assessment, { renamableKeys = null } = {}) {
   const lines = [];
   for (const issue of assessment.issues.slice(0, 8)) lines.push(`- ${issue.message}`);
   if (assessment.counterexample) lines.push(`- ${assessment.counterexample.message}`);
@@ -557,6 +557,12 @@ export function unitFeedback(unitId, assessment) {
       ? `could not tell which of ${(r.candidates || []).map((c) => `\`${c}\``).join(' or ')} stands for \`${from}\``
       : `\`${r.proposed}\` for \`${from}\` (${r.reason.replace(/_/g, ' ')})`);
     lines.push(`- Names not used: ${rejected.slice(0, 8).map(why).join('; ')}.`);
+  }
+  const hasPropProblem = (assessment.issues || []).some((i) => i.kind === 'property' || i.kind === 'prop_split_brain');
+  if (hasPropProblem && Array.isArray(renamableKeys)) {
+    lines.push(renamableKeys.length
+      ? `- Only rename property keys listed in Safe Renamable Property Keys (${renamableKeys.slice(0, 16).map((k) => `\`${k}\``).join(', ')}); keep every other property name exact and use one consistent name per key.`
+      : '- This unit has no safe renamable property keys: keep every property name exact.');
   }
   const kept = { ...assessment.local_renames, ...assessment.own_renames };
   if (Object.keys(kept).length && assessment.tier === 'names_only') {

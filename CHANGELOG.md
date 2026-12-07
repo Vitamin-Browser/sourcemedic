@@ -69,6 +69,10 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   and publish to (`index: {namespaces, publish}`).
 - A default library index of about 150 popular packages, bundled by esbuild
   and terser (`build_library_index.mjs --default`), is read whenever present.
+  The build runs one package at a time in a heap-capped child process, waits
+  for free memory, and resumes from per-package shards. Loaded indexes keep
+  token positions packed and long code compressed (react-dom: 33 KB per entry
+  in memory down to 5 KB).
 - Fingerprints add a path-context embedding with LSH lookup (`embed`), and a
   function unit is fingerprinted without its name and declaration form.
 - Similar matches are salvaged: their names are carried over as a verified

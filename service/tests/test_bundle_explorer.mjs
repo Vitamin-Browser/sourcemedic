@@ -91,3 +91,23 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   assert.deepEqual([...webpack.units.values()].map((u) => u.name).sort(), ['a', 'c']);
   console.log('PASS wrapped bundles are split into units');
 }
+
+// Colliding helper names across webpack closures and shadowed locals do not cross-link call graphs.
+{
+  const collide = `(()=>{var t={
+    1(m,ex,req){function o(x){return x+1}function r(u){return o(u)}req.d(ex,{a:()=>r})},
+    2(m,ex,req){function o(y){const o=y*2;return o}function r(u){return o(u)}req.d(ex,{a:()=>r})}
+  };const n={};function e(i){var u=n[i]={exports:{}};return t[i](u,u.exports,e),u.exports}
+  function u(){return e(1).a(3)+e(2).a(4)}window.go=u;})();`;
+  const eng = new BundleContextEngine({ 'app.js': collide }, {});
+  const byNm = [...eng.units.values()];
+  const mod1O = byNm.find(u => u.name === 'o' && u.start < collide.indexOf('2(m,ex'));
+  const mod2O = byNm.find(u => u.name === 'o' && u.start > collide.indexOf('2(m,ex'));
+  const mod1R = byNm.find(u => u.name === 'r' && u.start < collide.indexOf('2(m,ex'));
+  const mod2R = byNm.find(u => u.name === 'r' && u.start > collide.indexOf('2(m,ex'));
+  assert.deepEqual([...mod1O.callers], [mod1R.id]);
+  assert.deepEqual([...mod2O.callers], [mod2R.id]);
+  assert.equal(eng.buildRichUnitContext(mod1O.id).caller_sites.length, 1);
+  assert.equal(eng.buildRichUnitContext(mod1O.id).caller_sites[0].caller, 'r');
+  console.log('PASS colliding closure units and shadowed locals stay isolated in call graph');
+}

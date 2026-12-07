@@ -505,6 +505,7 @@ const { values: flags } = parseArgs({
     model: { type: 'string', default: 'inkling-2-mini' },
     harnesses: { type: 'string', default: 'sourcemedic,pi,opencode' },
     slice: { type: 'string', default: 'wide' }, // 'all' (272), 'wide' (42), 'smoke' (14)
+    cases: { type: 'string', default: '' },
     concurrency: { type: 'string', default: '3' },
     'timeout-s': { type: 'string', default: '300' },
   },
@@ -516,11 +517,14 @@ const jsonlPath = join(outDir, 'results.jsonl');
 await mkdir(outDir, { recursive: true });
 
 const manifest = JSON.parse(await readFile(join(CORPUS, 'manifest.json'), 'utf8'));
-const sliceSet = flags.slice === 'wide'
-  ? new Set(manifest.slices.wideIds)
-  : flags.slice === 'smoke'
-    ? new Set(manifest.slices.smokeIds)
-    : null;
+const explicitCases = flags.cases ? new Set(flags.cases.split(',').map((s) => s.trim()).filter(Boolean)) : null;
+const sliceSet = explicitCases
+  ? explicitCases
+  : flags.slice === 'wide'
+    ? new Set(manifest.slices.wideIds)
+    : flags.slice === 'smoke'
+      ? new Set(manifest.slices.smokeIds)
+      : null;
 
 const selectedCases = sliceSet ? manifest.cases.filter((c) => sliceSet.has(c.id)) : manifest.cases;
 const items = [];

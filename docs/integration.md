@@ -59,6 +59,22 @@ of about 150 popular packages (`service/data/library_packages.json`) at
 `~/.cache/sourcemedic/library-index.jsonl.gz` (or `SOURCEMEDIC_LIBRARY_INDEX`);
 the service reads it whenever it exists, unless `--no-default-index`.
 
+The build is gentle and resumable. Each package is indexed in a child process
+with a capped heap (`--heap-mb`, default 1536), one at a time, and only while
+`--min-free-mb` (default 8192, or a third of the machine's memory if less) is
+available. Each package lands in its own shard (`<index>.shards/`), so an
+interrupted build continues where it stopped (`--fresh` starts over). For a
+hard ceiling, run it in its own cgroup:
+
+```sh
+systemd-run --user --unit sourcemedic-index -p MemoryHigh=3G -p MemoryMax=4G \
+  -p MemorySwapMax=0 -p CPUQuota=300% -p CPUWeight=20 -p IOWeight=20 -p Nice=10 \
+  node service/scripts/build_library_index.mjs --default
+```
+
+An index is loaded by streaming, with token positions packed and long code
+kept compressed in memory; formatting variants of one unit are stored once.
+
 ```sh
 node service/scripts/build_library_index.mjs --default
 node service/scripts/build_library_index.mjs -o libs.jsonl.gz --install preact@10 --install lit@3

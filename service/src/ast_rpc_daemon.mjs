@@ -17,6 +17,7 @@ import { liftDeterministic } from './deterministic_lifter.mjs';
 import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
+import { VISITOR_KEYS } from '@babel/types';
 import remapping from '@jridgewell/remapping';
 
 const babelGenerate = generateModule.default || generateModule;
@@ -33,6 +34,114 @@ function safeParseAst(code) {
     } catch { /* next */ }
   }
   return null;
+}
+
+function looksMinifiedBinding(name) {
+  return typeof name === 'string' && (
+    name.length <= 2
+    || /^_0x[0-9a-f]{3,}$/i.test(name)
+    || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name)
+    || /^[a-z0-9_]+_0x[0-9a-f]{3,}$/i.test(name)
+  );
+}
+
+function statementHasMinifiedBinding(node) {
+  let found = false;
+  const checkPattern = (p) => {
+    if (!p || found) return;
+    if (p.type === 'Identifier') { if (looksMinifiedBinding(p.name)) found = true; return; }
+    if (p.type === 'AssignmentPattern') { checkPattern(p.left); return; }
+    if (p.type === 'RestElement') { checkPattern(p.argument); return; }
+    if (p.type === 'ArrayPattern') { for (const el of p.elements || []) checkPattern(el); return; }
+    if (p.type === 'ObjectPattern') { for (const pr of p.properties || []) checkPattern(pr.type === 'RestElement' ? pr.argument : pr.value); }
+  };
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || found) return;
+    if (n.type === 'VariableDeclarator') checkPattern(n.id);
+    else if (n.type === 'CatchClause' && n.param) checkPattern(n.param);
+    else if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration') {
+      if (n.id && looksMinifiedBinding(n.id.name)) found = true;
+      for (const p of n.params || []) checkPattern(p);
+    }
+    for (const k of VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      if (Array.isArray(v)) { for (const c of v) walk(c); }
+      else if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(node);
+  return found;
+}
+
+/**
+ * Recover top-level non-function statements (e.g. inline `addEventListener("click", (e) => ...)`,
+ * loops, setup expressions) that `functionsOnly` left outside named-function units.
+ * Groups adjacent qualifying statements into standalone parseable chunks so `assessUnit()` and
+ * `prepareAssembly()` splice and verify them identically to named function units.
+ */
+function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js', maxUnitChars = 3200 } = {}) {
+  const ast = safeParseAst(liftedCode);
+  if (!ast || !Array.isArray(ast.program?.body)) return [];
+  let body = ast.program.body;
+  // Unwrap a single outer IIFE wrapper (`(() => { ... })()`, `!function(){ ... }()`)
+  if (body.length === 1 && body[0].type === 'ExpressionStatement') {
+    let expr = body[0].expression;
+    while (expr && (expr.type === 'UnaryExpression' || expr.type === 'ParenthesizedExpression')) {
+      expr = expr.argument ?? expr.expression;
+    }
+    if (expr?.type === 'CallExpression') {
+      let callee = expr.callee;
+      if (callee?.type === 'MemberExpression' && !callee.computed && ['call', 'apply'].includes(callee.property?.name)) callee = callee.object;
+      while (callee?.type === 'ParenthesizedExpression') callee = callee.expression;
+      if ((callee?.type === 'FunctionExpression' || callee?.type === 'ArrowFunctionExpression') && callee.body?.type === 'BlockStatement') {
+        body = callee.body.body;
+      }
+    }
+  }
+  const covered = clusteredSpans.filter((s) => s && s.end > s.start).sort((a, b) => a.start - b.start);
+  const overlapsCovered = (start, end) => covered.some((s) => start < s.end && end > s.start);
+  const skipTypes = new Set(['ImportDeclaration', 'ExportNamedDeclaration', 'ExportDefaultDeclaration', 'ExportAllDeclaration', 'EmptyStatement']);
+
+  const qualifying = [];
+  for (const stmt of body) {
+    if (stmt.start == null || stmt.end == null || skipTypes.has(stmt.type)) continue;
+    if (overlapsCovered(stmt.start, stmt.end)) continue;
+    if (stmt.end - stmt.start > maxUnitChars) continue;
+    if (!statementHasMinifiedBinding(stmt)) continue;
+    qualifying.push({ start: stmt.start, end: stmt.end });
+  }
+  if (!qualifying.length) return [];
+
+  const chunks = [];
+  let cur = null;
+  for (const q of qualifying) {
+    if (cur) {
+      const gap = liftedCode.slice(cur.end, q.start);
+      const onlyWsOrComments = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
+      if (onlyWsOrComments && (q.end - cur.start) <= maxUnitChars && !overlapsCovered(cur.start, q.end)) {
+        cur.end = q.end;
+        continue;
+      }
+      chunks.push(cur);
+    }
+    cur = { start: q.start, end: q.end };
+  }
+  if (cur) chunks.push(cur);
+
+  const out = [];
+  chunks.forEach((ch, idx) => {
+    const code = liftedCode.slice(ch.start, ch.end);
+    if (!code.trim() || !safeParseAst(code)) return;
+    out.push({
+      id: `${filename}::__top_${idx}@${ch.start}`,
+      name: `__top_${idx}`,
+      start: ch.start,
+      end: ch.end,
+      isFunction: false,
+      code,
+    });
+  });
+  return out;
 }
 
 function composeMaps(outer, inner) {
@@ -176,7 +285,7 @@ async function dispatch(method, params = {}) {
       await prop.prepare();
       let { clusters } = prop.buildTranslationClusters({
         maxClusterUnits: Number(params.max_cluster_units || 6),
-        maxClusterChars: Number(params.max_cluster_chars || 12000),
+        maxClusterChars: Number(params.max_cluster_chars || 4500),
       });
       const emptyResults = new Map();
       let clusterPacks = clusters
@@ -235,6 +344,72 @@ async function dispatch(method, params = {}) {
       if (fallbackEntry) {
         const uid = clusterPacks[0].units[0].unit_id;
         unitSpans[uid] = { id: uid, name: '__entry__', start: 0, end: liftedCode.length, isFunction: false, code: liftedCode };
+      } else {
+        // Recover top-level non-function statements & inline event listeners (`addEventListener("click", (e) => ...)`)
+        // that `functionsOnly` left uncovered so they are restored and verified alongside named functions.
+        const clusteredUids = new Set(clusterPacks.flatMap((p) => (p.units || []).map((u) => u.unit_id)));
+        const clusteredSpans = [...clusteredUids].map((uid) => unitSpans[uid]).filter(Boolean);
+        const topUnits = extractTopLevelUnits(liftedCode, clusteredSpans, {
+          filename,
+          maxUnitChars: Math.min(3200, Number(params.max_cluster_chars || 4500)),
+        });
+        if (topUnits.length) {
+          shippedSpans(liftedCode, shipped, topUnits);
+          const defaultMod = prop.partition.modules[prop.partition.modules.length - 1]
+            || { id: 'mod_0', path: params.default_virtual_path || 'src/app.js', summary: null, exports: [] };
+          const maxUnitsPerTop = Math.max(1, Number(params.max_cluster_units || 4));
+          const maxCharsPerTop = Math.min(4000, Number(params.max_cluster_chars || 4500));
+          let bucket = [];
+          let bucketChars = 0;
+          const flushTopBucket = () => {
+            if (!bucket.length) return;
+            const cid = `cluster_top_${clusters.length}`;
+            const unitIds = bucket.map((u) => u.id);
+            clusters.push({
+              id: cid,
+              moduleId: defaultMod.id || 'mod_0',
+              modulePath: defaultMod.path || params.default_virtual_path || 'src/app.js',
+              unitIds,
+              totalChars: bucketChars,
+              initialPriority: 0.5,
+            });
+            clusterPacks.push({
+              cluster_id: cid,
+              module: { id: defaultMod.id || 'mod_0', path: defaultMod.path || params.default_virtual_path || 'src/app.js', summary: defaultMod.summary || null, exports: [] },
+              app_context_header: engine.domEventGraph.getAppContextHeader(),
+              dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 12),
+              latent_types: [],
+              units: bucket.map((u) => ({
+                unit_id: u.id,
+                emitted_name: u.name,
+                code: u.code,
+                compiled_signature: `${u.name}()`,
+                exports: [],
+                strings_in_unit: [],
+                dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 8),
+                inherited_dom_triggers: [],
+                caller_sites: [],
+                caller_arg_shapes: {},
+                return_value_props: [],
+                incoming_top_down_hints: null,
+              })),
+              connected_names: {},
+              external_callees_to_name: [],
+              propagation_inbox: [],
+            });
+            bucket = [];
+            bucketChars = 0;
+          };
+          for (const tu of topUnits) {
+            unitSpans[tu.id] = tu;
+            if (bucket.length >= maxUnitsPerTop || (bucket.length && bucketChars + tu.code.length > maxCharsPerTop)) {
+              flushTopBucket();
+            }
+            bucket.push(tu);
+            bucketChars += tu.code.length;
+          }
+          flushTopBucket();
+        }
       }
 
       // Identify value-flow-proven safe minified property families touching each cluster so the
@@ -328,7 +503,13 @@ async function dispatch(method, params = {}) {
     case 'structural-verify-unit': {
       // What to keep from the model's rewrite of one unit, and feedback for a repair round.
       const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), { allowTested: params.allow_tested !== false });
-      return { ok: true, ...assessment, feedback: unitFeedback(params.unit_id || 'unit', assessment) };
+      return {
+        ok: true,
+        ...assessment,
+        feedback: unitFeedback(params.unit_id || 'unit', assessment, {
+          renamableKeys: Array.isArray(params.renamable_keys) ? params.renamable_keys : null,
+        }),
+      };
     }
     case 'structural-assemble': {
       // One asset on its own: prepare, rename its keys file-wide (including deterministic alias
@@ -572,6 +753,22 @@ function finishAssembly(params, prepared, propertyEdits, props) {
     }
   }
   if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+
+  // Ensure every output module has a unique virtual path; duplicate paths collapse in GenMapping.
+  const usedPaths = new Set();
+  for (const m of outModules) {
+    let p = String(m.path || fallbackPath);
+    if (usedPaths.has(p)) {
+      const dot = p.lastIndexOf('.');
+      const stem = dot > p.lastIndexOf('/') ? p.slice(0, dot) : p;
+      const ext = dot > p.lastIndexOf('/') ? p.slice(dot) : '';
+      let n = 2;
+      while (usedPaths.has(`${stem}_${n}${ext}`)) n++;
+      p = `${stem}_${n}${ext}`;
+      m.path = p;
+    }
+    usedPaths.add(p);
+  }
 
   const built = buildShippedMap({
     shipped,

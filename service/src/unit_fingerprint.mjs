@@ -33,7 +33,8 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import { canonicalizeJs } from './js_canonicalizer.mjs';
-import { lexJs, alignTokens } from './source_map_tools.mjs';
+import { lexJs, alignTokens, packPos } from './source_map_tools.mjs';
+import readline from 'node:readline';
 import { discoverUnits } from './bundle_explorer.mjs';
 
 const traverse = traverseMod.default || traverseMod;
@@ -350,12 +351,41 @@ function rank(fp, entries, limit) {
  * An in-memory index of known units. Entries: `{id?, fp, code, origin, ref}`. Persisted as JSONL
  * (one entry per line, optionally gzipped), so indexes concatenate and append.
  */
+// Records of a JSONL file, one line at a time from the (decompressed) buffer: no array of lines.
+export function* jsonlRecords(file) {
+  if (!fs.existsSync(file)) return;
+  let buf = fs.readFileSync(file);
+  if (file.endsWith('.gz')) buf = zlib.gunzipSync(buf);
+  let start = 0;
+  while (start < buf.length) {
+    let end = buf.indexOf(10, start);
+    if (end < 0) end = buf.length;
+    if (end > start) { try { yield JSON.parse(buf.toString('utf8', start, end)); } catch { /* a damaged line */ } }
+    start = end + 1;
+  }
+}
+
+// An entry as an index holds it: long code kept deflated and inflated when read (an index holds
+// many large units and proposes few of them), serialized as the plain entry.
+const PACK_CODE_OVER = 512;
+class IndexEntry {
+  constructor(e) {
+    for (const [k, v] of Object.entries(e)) if (k !== 'code') this[k] = v;
+    if (e.code.length > PACK_CODE_OVER) Object.defineProperty(this, 'packed', { value: zlib.deflateRawSync(Buffer.from(e.code, 'utf8')) });
+    else Object.defineProperty(this, 'code', { value: e.code, enumerable: true, writable: true });
+  }
+
+  get code() { return zlib.inflateRawSync(this.packed).toString('utf8'); }
+
+  toJSON() { return { ...this, code: this.code }; }
+}
+
 export class FingerprintIndex {
   constructor(entries = [], files = []) {
     this.entries = [];
     this.byHash = new Map();
     this.byBand = new Map();
-    this.files = new Map(); // `package@version/file` -> source text
+    this.files = new Map(); // `package@version/file` -> source text, deflated (see `file`)
     for (const e of entries) this.add(e);
     for (const f of files) this.addFile(f);
   }
@@ -363,14 +393,22 @@ export class FingerprintIndex {
   /** A library file's source, kept so a module matched to it can be shown as it was written. */
   addFile(f) {
     if (!f?.package || !f.path || typeof f.source !== 'string') return false;
-    this.files.set(fileKey(f.package, f.version, f.path), f.source);
+    // Kept deflated: sources are many and large, and read only for modules matched to them.
+    this.files.set(fileKey(f.package, f.version, f.path), zlib.deflateRawSync(Buffer.from(f.source, 'utf8')));
     return true;
+  }
+
+  /** The source of a kept file, by key, or undefined. */
+  file(key) {
+    const z = this.files.get(key);
+    return z ? zlib.inflateRawSync(z).toString('utf8') : undefined;
   }
 
   get size() { return this.entries.length; }
 
   add(entry) {
     if (!entry?.fp?.mh || entry.fp.v !== FINGERPRINT_VERSION || typeof entry.code !== 'string') return false;
+    entry = new IndexEntry(Array.isArray(entry.pos) ? { ...entry, pos: packPos(entry.pos) } : entry);
     const i = this.entries.length;
     this.entries.push(entry);
     const put = (map, key) => { const list = map.get(key); if (list) list.push(i); else map.set(key, [i]); };
@@ -394,7 +432,7 @@ export class FingerprintIndex {
 
   toJSONL() {
     const lines = this.entries.map((e) => JSON.stringify(e));
-    for (const [key, source] of this.files) { const k = parseFileKey(key); lines.push(JSON.stringify({ file: { ...k, source } })); }
+    for (const key of this.files.keys()) lines.push(JSON.stringify({ file: { ...parseFileKey(key), source: this.file(key) } }));
     return lines.join('\n') + (lines.length ? '\n' : '');
   }
 
@@ -408,9 +446,22 @@ export class FingerprintIndex {
   }
 
   static load(file) {
-    if (!fs.existsSync(file)) return new FingerprintIndex();
-    const raw = fs.readFileSync(file);
-    return FingerprintIndex.fromJSONL(file.endsWith('.gz') ? zlib.gunzipSync(raw).toString('utf8') : raw.toString('utf8'));
+    const idx = new FingerprintIndex();
+    for (const rec of jsonlRecords(file)) { if (rec.file) idx.addFile(rec.file); else idx.add(rec); }
+    return idx;
+  }
+
+  /** `load`, streaming: the file is never decompressed whole (a server's indexes can be large). */
+  static async loadStream(file) {
+    const idx = new FingerprintIndex();
+    if (!fs.existsSync(file)) return idx;
+    let input = fs.createReadStream(file);
+    if (file.endsWith('.gz')) input = input.pipe(zlib.createGunzip());
+    for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) {
+      if (!line) continue;
+      try { const rec = JSON.parse(line); if (rec.file) idx.addFile(rec.file); else idx.add(rec); } catch { /* a damaged line */ }
+    }
+    return idx;
   }
 
   save(file) {
@@ -423,7 +474,8 @@ export class FingerprintIndex {
 export function makeEntry(code, readable, { origin = 'library', ref = null, fp = null, pos = null } = {}) {
   const f = fp || fingerprint(code);
   if (!f) return null;
-  return { fp: f, code: readable, origin, ...(ref ? { ref } : {}), ...(pos?.length ? { pos } : {}) };
+  const packed = packPos(pos);
+  return { fp: f, code: readable, origin, ...(ref ? { ref } : {}), ...(packed ? { pos: packed } : {}) };
 }
 
 /** The key of a library file: `package@version/path`. */
@@ -439,14 +491,15 @@ function parseFileKey(key) {
 // and, if it takes new entries, `publish(entries)`.
 
 const loaded = new Map(); // file -> {mtime, index}
-function localIndex(file) {
+async function localIndex(file) {
   let mtime = 0;
   try { mtime = fs.statSync(file).mtimeMs; } catch { /* missing: empty */ }
   const hit = loaded.get(file);
   if (hit && hit.mtime === mtime) return hit.index;
-  const index = FingerprintIndex.load(file);
+  // One load per file at a time, streamed; concurrent callers share it.
+  const index = FingerprintIndex.loadStream(file);
   loaded.set(file, { mtime, index });
-  return index;
+  try { return await index; } catch (error) { loaded.delete(file); throw error; }
 }
 
 /** A resolver over a JSONL index file (read fresh when it changes); `publish` appends to it. */
@@ -454,15 +507,15 @@ export function fileResolver(file, { publish = false, origin = null } = {}) {
   return {
     name: `file:${file}`,
     kind: 'index',
-    async lookup(fps) { const idx = localIndex(file); return fps.map((fp) => (fp ? idx.lookup(fp) : [])); },
-    async files(keys) { const idx = localIndex(file); return Object.fromEntries(keys.filter((k) => idx.files.has(k)).map((k) => [k, idx.files.get(k)])); },
+    async lookup(fps) { const idx = await localIndex(file); return fps.map((fp) => (fp ? idx.lookup(fp) : [])); },
+    async files(keys) { const idx = await localIndex(file); return Object.fromEntries(keys.filter((k) => idx.files.has(k)).map((k) => [k, idx.file(k)])); },
     ...(publish ? {
       async publish(entries) {
         const fresh = entries.filter(Boolean).map((e) => (origin ? { ...e, origin } : e));
         if (!fresh.length) return 0;
         const text = fresh.map((e) => JSON.stringify(e)).join('\n') + '\n';
         if (file.endsWith('.gz')) {
-          const idx = localIndex(file);
+          const idx = await localIndex(file);
           for (const e of fresh) idx.add(e);
           idx.save(file);
         } else fs.appendFileSync(file, text);
@@ -475,7 +528,7 @@ export function fileResolver(file, { publish = false, origin = null } = {}) {
 /** A resolver over an in-memory index. */
 export function memoryResolver(index, name = 'memory') {
   return { name, kind: 'index', async lookup(fps) { return fps.map((fp) => (fp ? index.lookup(fp) : [])); },
-    async files(keys) { return Object.fromEntries(keys.filter((k) => index.files.has(k)).map((k) => [k, index.files.get(k)])); },
+    async files(keys) { return Object.fromEntries(keys.filter((k) => index.files.has(k)).map((k) => [k, index.file(k)])); },
     async publish(entries) { let n = 0; for (const e of entries) if (index.add(e)) n++; return n; } };
 }
 

@@ -18,6 +18,7 @@
  * `!0` -> `true`) stay unmapped. `validateShippedMap` checks any map against the shipped bytes.
  */
 
+import zlib from 'node:zlib';
 import { parse } from '@babel/parser';
 import { GenMapping, addMapping, setSourceContent, toEncodedMap } from '@jridgewell/gen-mapping';
 import { TraceMap, decodedMappings } from '@jridgewell/trace-mapping';
@@ -76,12 +77,28 @@ function identifierStats(tokens) {
   return counts;
 }
 
-/** Alignment keys: identifiers spelled the same on both sides (length >= 3) are anchors. */
+/**
+ * Alignment keys:
+ * - Member/property accesses (`.foo`, `?.foo`) get `P:foo` so a property name never falsely
+ *   anchors to a renamed local/parameter of the same name (`const foo = ...`).
+ * - Other identifiers spelled identically on both sides (length >= 3) get `I:name` for unique
+ *   anchoring, while inside Myers gaps any `I` / `I:name` identifier matches any other `I` / `I:name`
+ *   so renaming `n` -> `className` still aligns cleanly even when `className` exists elsewhere!
+ */
 function keysFor(tokens, otherIds) {
-  return tokens.map((t) => {
-    if (t.kind === 'id') return t.value.length >= 3 && otherIds.has(t.value) ? `I:${t.value}` : 'I';
+  return tokens.map((t, idx) => {
+    if (t.kind === 'id') {
+      const prev = idx > 0 ? tokens[idx - 1] : null;
+      const isProp = prev && prev.kind === 'punct' && (prev.value === '.' || prev.value === '?.');
+      if (isProp) return `P:${t.value}`;
+      return t.value.length >= 3 && otherIds.has(t.value) ? `I:${t.value}` : 'I';
+    }
     return `${t.kind}:${t.value}`;
   });
+}
+
+function sameAlignmentKey(a, b) {
+  return a === b || (a[0] === 'I' && b[0] === 'I') || (a[0] === 'P' && b[0] === 'P');
 }
 
 function longestIncreasing(pairs) {
@@ -134,9 +151,9 @@ function myers(ka, a0, a1, kb, b0, b1, out) {
   if (n * m > MAX_MYERS_COST) {
     // Too large to diff exactly: pair the common prefix and suffix only.
     let i = 0;
-    while (i < n && i < m && ka[a0 + i] === kb[b0 + i]) { out.push([a0 + i, b0 + i]); i++; }
+    while (i < n && i < m && sameAlignmentKey(ka[a0 + i], kb[b0 + i])) { out.push([a0 + i, b0 + i]); i++; }
     let k = 0;
-    while (k < n - i && k < m - i && ka[a1 - 1 - k] === kb[b1 - 1 - k]) { out.push([a1 - 1 - k, b1 - 1 - k]); k++; }
+    while (k < n - i && k < m - i && sameAlignmentKey(ka[a1 - 1 - k], kb[b1 - 1 - k])) { out.push([a1 - 1 - k, b1 - 1 - k]); k++; }
     return;
   }
   const max = n + m;
@@ -149,7 +166,7 @@ function myers(ka, a0, a1, kb, b0, b1, out) {
     for (let k = -d; k <= d; k += 2) {
       let x = (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) ? v[offset + k + 1] : v[offset + k - 1] + 1;
       let y = x - k;
-      while (x < n && y < m && ka[a0 + x] === kb[b0 + y]) { x++; y++; }
+      while (x < n && y < m && sameAlignmentKey(ka[a0 + x], kb[b0 + y])) { x++; y++; }
       v[offset + k] = x;
       if (x >= n && y >= m) { found = d; break; }
     }
@@ -227,7 +244,16 @@ export function alignTokens(recoveredTokens, shippedTokens) {
   // paired with an unrelated identifier.
   const pairOf = new Map(kept.map(([i, j]) => [i, j]));
   const anchoredAt = (i, j) => pairOf.get(i) === j && recoveredTokens[i].kind !== 'id' && ka[i] === kb[j];
-  return kept.filter(([i, j]) => (ka[i] === kb[j] && ka[i] !== 'I') || anchoredAt(i - 1, j - 1) || anchoredAt(i + 1, j + 1));
+  const arrowParenAnchored = (i, j) => (
+    recoveredTokens[i - 1]?.value === '(' && recoveredTokens[i + 1]?.value === ')'
+    && (anchoredAt(i - 2, j - 1) || anchoredAt(i + 2, j + 1))
+  );
+  return kept.filter(([i, j]) => (
+    (ka[i] === kb[j] && ka[i] !== 'I')
+    || anchoredAt(i - 1, j - 1)
+    || anchoredAt(i + 1, j + 1)
+    || arrowParenAnchored(i, j)
+  ));
 }
 
 function compatible(a, b) {
@@ -491,6 +517,40 @@ export function checkNativeMap(shipped, map, { minCoverage = 0.5 } = {}) {
 }
 
 /**
+ * Token positions of an index entry (`[token, line, column, ...]`) packed into a short string:
+ * deltas as 32-bit integers, deflated, base64. An index holds millions of them; they are read only
+ * for the entries a module is claimed from.
+ */
+export function packPos(pos) {
+  if (typeof pos === 'string') return pos;
+  if (!Array.isArray(pos) || !pos.length) return '';
+  const out = new Int32Array(pos.length);
+  let pi = 0, pl = 0, pc = 0;
+  for (let i = 0; i + 2 < pos.length; i += 3) {
+    const [ti, line, col] = [pos[i], pos[i + 1], pos[i + 2]];
+    out[i] = ti - pi; out[i + 1] = line - pl; out[i + 2] = line === pl ? col - pc : col;
+    pi = ti; pl = line; pc = col;
+  }
+  return zlib.deflateRawSync(Buffer.from(out.buffer)).toString('base64');
+}
+
+/** The positions `packPos` packed (arrays pass through). */
+export function unpackPos(packed) {
+  if (Array.isArray(packed)) return packed;
+  if (typeof packed !== 'string' || !packed) return [];
+  const raw = zlib.inflateRawSync(Buffer.from(packed, 'base64'));
+  const d = new Int32Array(raw.buffer, raw.byteOffset, raw.byteLength >> 2);
+  const out = new Array(d.length);
+  let pi = 0, pl = 0, pc = 0;
+  for (let i = 0; i + 2 < d.length; i += 3) {
+    const ti = pi + d[i]; const line = pl + d[i + 1]; const col = d[i + 1] === 0 ? pc + d[i + 2] : d[i + 2];
+    out[i] = ti; out[i + 1] = line; out[i + 2] = col;
+    pi = ti; pl = line; pc = col;
+  }
+  return out;
+}
+
+/**
  * A map from a library file (generated: its own source) to the lifted asset (the single source),
  * for a module shown as the file it was matched to. `units`: `[{start, end, code, pos}]`, each a
  * span of `lifted` matched to index entry `code`, whose tokens `pos` places in the file
@@ -508,9 +568,10 @@ export function libraryModuleMap(source, lifted, units, { path = 'library.js', l
   for (const u of units) {
     const unitTokens = lexJs(lifted.slice(u.start, u.end));
     const entryTokens = lexJs(u.code);
-    if (!unitTokens || !entryTokens || !Array.isArray(u.pos)) continue;
+    const pos = unpackPos(u.pos);
+    if (!unitTokens || !entryTokens || !pos.length) continue;
     const place = new Map();
-    for (let i = 0; i + 2 < u.pos.length; i += 3) place.set(u.pos[i], { line: u.pos[i + 1], column: u.pos[i + 2] });
+    for (let i = 0; i + 2 < pos.length; i += 3) place.set(pos[i], { line: pos[i + 1], column: pos[i + 2] });
     for (const [ui, ei] of alignTokens(unitTokens, entryTokens)) {
       const p = place.get(ei);
       if (!p) continue;
@@ -533,44 +594,32 @@ export function libraryModuleMap(source, lifted, units, { path = 'library.js', l
  * Lets `buildShippedMap` align reordered extracted units & entry glue accurately.
  */
 export function buildDisplaySliceMap({ path = 'module.js', modCode, slices, displayCode, displayPath = 'display.js' }) {
+  const genTokens = lexJs(modCode);
+  const dispTokens = lexJs(displayCode);
+  if (!genTokens?.length || !dispTokens?.length) return null;
   const gen = new GenMapping({ file: path });
   setSourceContent(gen, displayPath, displayCode);
-  const lineStartsOf = (text) => {
-    const starts = [0];
-    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-    return starts;
-  };
-  const genStarts = lineStartsOf(modCode);
-  const dispStarts = lineStartsOf(displayCode);
-  const posAt = (starts, offset) => {
-    let lo = 0, hi = starts.length - 1;
-    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= offset) lo = m; else hi = m - 1; }
-    return { line: lo + 1, column: offset - starts[lo] };
-  };
   const seen = new Set();
   for (const s of slices || []) {
     if (!s || s.rawEnd <= s.rawStart || !s.text) continue;
-    const rawSlice = displayCode.slice(s.rawStart, s.rawEnd);
-    const gt = lexJs(s.text);
-    if (!gt?.length) continue;
-    if (s.text === rawSlice) {
-      for (const tok of gt) {
-        const gp = posAt(genStarts, s.genStart + tok.start);
-        const k = `${gp.line}:${gp.column}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        addMapping(gen, { generated: gp, source: displayPath, original: posAt(dispStarts, s.rawStart + tok.start) });
-      }
-      continue;
-    }
-    const rt = lexJs(rawSlice);
-    if (!rt?.length) continue;
-    for (const [gi, ri] of alignTokens(gt, rt)) {
-      const gp = posAt(genStarts, s.genStart + gt[gi].start);
-      const k = `${gp.line}:${gp.column}`;
+    const genEnd = s.genStart + s.text.length;
+    const gt = genTokens.filter((tok) => tok.start >= s.genStart && tok.end <= genEnd);
+    const rt = dispTokens.filter((tok) => tok.start >= s.rawStart && tok.end <= s.rawEnd);
+    if (!gt.length || !rt.length) continue;
+    const pairs = (gt.length === rt.length && s.text === displayCode.slice(s.rawStart, s.rawEnd))
+      ? gt.map((_, i) => [i, i])
+      : alignTokens(gt, rt);
+    for (const [gi, ri] of pairs) {
+      const gtok = gt[gi];
+      const rtok = rt[ri];
+      const k = `${gtok.line}:${gtok.column}`;
       if (seen.has(k)) continue;
       seen.add(k);
-      addMapping(gen, { generated: gp, source: displayPath, original: posAt(dispStarts, s.rawStart + rt[ri].start) });
+      addMapping(gen, {
+        generated: { line: gtok.line, column: gtok.column },
+        source: displayPath,
+        original: { line: rtok.line, column: rtok.column },
+      });
     }
   }
   const map = toEncodedMap(gen);

@@ -14,12 +14,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { minify as terserMinify } from 'terser';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { cutUnits, shippedSpans, fingerprint, FingerprintIndex, fileKey } from './unit_fingerprint.mjs';
-import { lexJs, alignTokens } from './source_map_tools.mjs';
+import { cutUnits, shippedSpans, fingerprint, FingerprintIndex, fileKey, jsonlRecords } from './unit_fingerprint.mjs';
+import { lexJs, alignTokens, packPos } from './source_map_tools.mjs';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 
 export const DEFAULT_VARIANTS = [];
@@ -142,7 +145,8 @@ export async function indexPackage(dir, { variants = DEFAULT_VARIANTS, maxEntrie
         const fp = fingerprint(u.code);
         if (!fp || fp.size < MIN_UNIT_SIZE) continue;
         stats.units++;
-        const key = `${fp.exact}\u0000${u.code}`;
+        // Variants that differ only in formatting are one entry: they match the same code.
+        const key = fp.exact;
         if (seen.has(key)) continue;
         const at = originalPositionFor(trace, posOf(u.shipped_start));
         if (at.source == null) continue;
@@ -163,7 +167,7 @@ export async function indexPackage(dir, { variants = DEFAULT_VARIANTS, maxEntrie
         const fk = fileKey(owner.name, owner.version, rel);
         if (!files.has(fk) && typeof contentOf.get(at.source) === 'string') files.set(fk, contentOf.get(at.source));
         out.push({ fp, code: u.code, origin: 'library',
-          ref: { package: owner.name, version: owner.version, file: rel, line: at.line }, ...(pos.length ? { pos } : {}) });
+          ref: { package: owner.name, version: owner.version, file: rel, line: at.line }, ...(pos.length ? { pos: packPos(pos) } : {}) });
       }
     }
   }
@@ -177,36 +181,133 @@ export async function indexPackage(dir, { variants = DEFAULT_VARIANTS, maxEntrie
   return { entries: out, files: keptFiles, stats };
 }
 
-/** Install `specs` (`name@version`) into a scratch directory and return their package dirs. */
+/** Install `specs` (`name@version`) into `dir` (a scratch directory by default) and return their
+ * package dirs. Packages already installed there are not installed again. */
 export function installPackages(specs, { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourcemedic-pkgs-')) } = {}) {
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sourcemedic-index-scratch', private: true }));
-  execFileSync('npm', ['install', '--no-save', '--ignore-scripts', '--no-audit', '--no-fund', '--legacy-peer-deps', ...specs], { cwd: dir, stdio: 'ignore' });
+  fs.mkdirSync(dir, { recursive: true });
   // `alias@npm:react@17` installs as `node_modules/alias`.
-  return specs.map((spec) => {
-    const name = spec.startsWith('@') ? `@${spec.slice(1).split('@')[0]}` : spec.split('@')[0];
-    return path.join(dir, 'node_modules', name);
-  }).filter((d) => fs.existsSync(path.join(d, 'package.json')));
+  const dirOf = (spec) => path.join(dir, 'node_modules', spec.startsWith('@') ? `@${spec.slice(1).split('@')[0]}` : spec.split('@')[0]);
+  const missing = specs.filter((spec) => !fs.existsSync(path.join(dirOf(spec), 'package.json')));
+  if (missing.length) {
+    if (!fs.existsSync(path.join(dir, 'package.json'))) fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sourcemedic-index-scratch', private: true }));
+    // Saved, so a later install in the same directory keeps the earlier packages.
+    execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--legacy-peer-deps', ...missing], { cwd: dir, stdio: 'ignore' });
+  }
+  return specs.map(dirOf).filter((d) => fs.existsSync(path.join(d, 'package.json')));
 }
 
-/** Build (or extend) an index file from package directories. */
-export async function buildIndex(packageDirs, file, { variants = DEFAULT_VARIANTS, append = true, onPackage = null } = {}) {
-  const index = append && fs.existsSync(file) ? FingerprintIndex.load(file) : new FingerprintIndex();
-  const known = new Set(index.entries.map((e) => `${e.fp.exact}\u0000${e.code}`));
+/** MiB of memory available to new work (`MemAvailable`), or Infinity where unknown. */
+export function availableMemoryMb() {
+  try {
+    const m = /MemAvailable:\s+(\d+) kB/.exec(fs.readFileSync('/proc/meminfo', 'utf8'));
+    return m ? Number(m[1]) / 1024 : Infinity;
+  } catch { return Infinity; }
+}
+
+const shardName = (dir) => {
+  const { name, version } = packageInfo(dir);
+  return `${name.replace(/^@/, '').replace(/\//g, '__')}@${version}.jsonl.gz`;
+};
+
+// Write `file` whole or not at all: a killed build never leaves a truncated shard or index.
+function writeAtomic(file, data) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, file);
+}
+
+/** Index one package into its own shard file (in a child process: see `buildIndex`). */
+export async function indexPackageToShard(dir, shard, { variants = DEFAULT_VARIANTS } = {}) {
+  const res = await indexPackage(dir, { variants });
+  writeAtomic(shard, zlib.gzipSync(new FingerprintIndex(res.entries, res.files).toJSONL()));
+  return res.stats;
+}
+
+// One package in a child process with a small heap: its memory (and esbuild's service) is gone
+// when it exits, and a package too big for the cap fails alone.
+function indexInChild(dir, shard, { variants, heapMb }) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, fileURLToPath(import.meta.url), '--shard', dir, shard], {
+      env: { ...process.env, SOURCEMEDIC_INDEX_VARIANTS: JSON.stringify(variants) }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('close', (code, signal) => {
+      try { if (code === 0) return resolve(JSON.parse(out)); } catch { /* fall through */ }
+      resolve({ package: path.basename(dir), error: signal ? `killed (${signal})` : `exit ${code}` });
+    });
+  });
+}
+
+/**
+ * Build an index file from package directories, gently: each package is indexed in a child
+ * process (heap capped at `heapMb`), one at a time, only while at least `minFreeMb` of memory is
+ * available, into its own shard under `shardDir`. A shard that exists is not built again, so an
+ * interrupted build resumes where it stopped. The index is then merged from all shards by
+ * streaming, one shard in memory at a time.
+ */
+export async function buildIndex(packageDirs, file, {
+  variants = DEFAULT_VARIANTS, append = true, onPackage = null, shardDir = `${file}.shards`,
+  heapMb = 1536, minFreeMb = Math.min(8192, os.totalmem() / 1048576 / 3), isolate = true, waitMs = 30000,
+} = {}) {
+  if (!append) fs.rmSync(shardDir, { recursive: true, force: true });
+  // An index built before shards (or by hand) is kept as a shard of its own.
+  const carried = append && fs.existsSync(file) && !fs.existsSync(shardDir);
+  fs.mkdirSync(shardDir, { recursive: true });
+  if (carried) fs.copyFileSync(file, path.join(shardDir, `_existing.jsonl${file.endsWith('.gz') ? '.gz' : ''}`));
   const all = [];
   for (const dir of packageDirs) {
-    let res;
-    try { res = await indexPackage(dir, { variants }); } catch (error) { res = { entries: [], stats: { package: dir, error: String(error.message || error) } }; }
-    let added = 0;
-    for (const e of res.entries) {
-      const k = `${e.fp.exact}\u0000${e.code}`;
-      if (known.has(k)) continue;
-      known.add(k);
-      if (index.add(e)) added++;
+    let shard;
+    try { shard = path.join(shardDir, shardName(dir)); } catch (error) { all.push({ package: dir, error: String(error.message || error) }); continue; }
+    if (fs.existsSync(shard)) { const s = { package: path.basename(shard, '.jsonl.gz'), resumed: true }; all.push(s); onPackage?.(s); continue; }
+    while (availableMemoryMb() < minFreeMb) {
+      onPackage?.({ package: path.basename(shard, '.jsonl.gz'), waiting: Math.round(availableMemoryMb()) });
+      await new Promise((r) => setTimeout(r, waitMs));
     }
-    for (const f of res.files || []) index.addFile(f);
-    all.push({ ...res.stats, added });
-    onPackage?.({ ...res.stats, added });
+    let stats;
+    try {
+      stats = isolate ? await indexInChild(dir, shard, { variants, heapMb }) : await indexPackageToShard(dir, shard, { variants });
+    } catch (error) { stats = { package: dir, error: String(error.message || error) }; }
+    all.push(stats);
+    onPackage?.(stats);
   }
-  index.save(file);
-  return { entries: index.size, packages: all };
+  const entries = await mergeShards(shardDir, file);
+  return { entries, packages: all };
+}
+
+/** Merge every shard in `shardDir` into `file` (deduplicated), streaming. Returns the entry count. */
+export async function mergeShards(shardDir, file) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  const gz = file.endsWith('.gz');
+  const sink = fs.createWriteStream(tmp);
+  const out = gz ? zlib.createGzip() : null;
+  if (out) out.pipe(sink);
+  const write = (line) => new Promise((r) => { if ((out || sink).write(line)) r(); else (out || sink).once('drain', r); });
+  const seen = new Set(); // digests of entries and file keys written
+  let entries = 0;
+  for (const name of fs.readdirSync(shardDir).filter((n) => /\.jsonl(\.gz)?$/.test(n)).sort()) {
+    for (const rec of jsonlRecords(path.join(shardDir, name))) {
+      // One entry per token sequence within a package version (other packages keep theirs, so
+      // their refs still vote on versions); entries of other origins differ by their names too.
+      const key = rec.file ? `f:${fileKey(rec.file.package, rec.file.version, rec.file.path)}`
+        : crypto.createHash('sha1').update(rec.origin === 'library' && rec.ref?.package
+          ? `${rec.fp?.exact}\u0000${rec.ref.package}@${rec.ref.version}` : `${rec.fp?.exact}\u0000${rec.code}`).digest('base64');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!rec.file) entries++;
+      if (Array.isArray(rec.pos)) rec.pos = packPos(rec.pos);
+      await write(JSON.stringify(rec) + '\n');
+    }
+  }
+  await new Promise((r) => { sink.on('close', r); (out || sink).end(); });
+  fs.renameSync(tmp, file);
+  return entries;
+}
+
+// Child mode: `node library_index.mjs --shard <package dir> <shard file>`.
+if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--shard') {
+  const variants = process.env.SOURCEMEDIC_INDEX_VARIANTS ? JSON.parse(process.env.SOURCEMEDIC_INDEX_VARIANTS) : DEFAULT_VARIANTS;
+  const stats = await indexPackageToShard(path.resolve(process.argv[3]), path.resolve(process.argv[4]), { variants });
+  process.stdout.write(JSON.stringify(stats));
+  process.exit(0);
 }

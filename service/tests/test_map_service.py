@@ -405,6 +405,104 @@ class MapTests(unittest.TestCase):
         self.assertEqual(captured[0]["key"], "gem-test-key")
         self.assertEqual(captured[0]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
+    def test_colliding_webpack_modules_keep_isolated_names_and_high_token_coverage(self):
+        wp_bundle = (
+            '(()=>{"use strict";var t={396(t,n,e){'
+            'function o(t,n){const o=t.baseCost*n;return Math.round(o*100)/100}'
+            'function r(t,n){return o(t,n)}'
+            'e.d(n,{a:()=>r})},'
+            '490(t,n,e){'
+            'function o(t){return "#"+String(t.id)}'
+            'function r(t){return o(t)}'
+            'e.d(n,{a:()=>r})}};const n={};'
+            'function e(o){const r=n[o];if(void 0!==r)return r.exports;'
+            'const u=n[o]={exports:{}};return t[o](u,u.exports,e),u.exports}'
+            'e.d=(t,n)=>{for(var o in n)e.o(n,o)&&!e.o(t,o)&&Object.defineProperty(t,o,{enumerable:!0,get:n[o]})};'
+            'e.o=(t,n)=>Object.prototype.hasOwnProperty.call(t,n);'
+            'var o=e(396),r=e(490);function d(){return o.a({baseCost:12},1.1)+r.a({id:7})}window.runApp=d;})();'
+        )
+        seen_prompts = []
+
+        class MockServer(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                msg_text = json.dumps(req.get("messages") or [])
+                seen_prompts.append(msg_text)
+                schema = ((req.get("response_format") or {}).get("json_schema") or {}).get("schema") or {}
+                unit_ids = list(((schema.get("properties") or {}).get("units") or {}).get("properties", {}).keys())
+                units_out = {}
+                is_m396 = "baseCost" in msg_text and "loadModule" not in msg_text and "String(" not in msg_text
+                is_m490 = "String(" in msg_text
+                for uid in unit_ids:
+                    sym = uid.split("::", 1)[-1].split("@", 1)[0]
+                    if is_m396 and sym == "o":
+                        units_out[uid] = {
+                            "restored_name": "computeScaledCost",
+                            "summary": "Scales base cost",
+                            "code": "function computeScaledCost(item,rate){const scaled=item.baseCost*rate;return Math.round(scaled*100)/100}",
+                        }
+                    elif is_m396 and sym == "r":
+                        units_out[uid] = {
+                            "restored_name": "calculateItemPrice",
+                            "summary": "Calculates price",
+                            "code": "function calculateItemPrice(item,rate){return o(item,rate)}",
+                        }
+                    elif is_m490 and sym == "o":
+                        units_out[uid] = {
+                            "restored_name": "formatItemTag",
+                            "summary": "Formats item id tag",
+                            "code": 'function formatItemTag(item){return "#"+String(item.id)}',
+                        }
+                    elif is_m490 and sym == "r":
+                        units_out[uid] = {
+                            "restored_name": "renderTag",
+                            "summary": "Renders item tag",
+                            "code": "function renderTag(item){return o(item)}",
+                        }
+                    elif sym == "e":
+                        units_out[uid] = {
+                            "restored_name": "loadModule",
+                            "summary": "Webpack module require",
+                            "code": "function loadModule(modId){const cached=n[modId];if(undefined!==cached){return cached.exports;}const mod=n[modId]={exports:{}};t[modId](mod,mod.exports,loadModule);return mod.exports;}",
+                        }
+                    elif sym == "d":
+                        units_out[uid] = {
+                            "restored_name": "runInvoice",
+                            "summary": "Runs invoice",
+                            "code": "function runInvoice(){return o.a({baseCost:12},1.1)+r.a({id:7})}",
+                        }
+                raw = json.dumps({
+                    "choices": [{"message": {"content": json.dumps({
+                        "module_path": "src/mod.js", "module_summary": "Module", "units": units_out, "type_names": {}, "callee_hints": {},
+                    })}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), MockServer), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        status, body = self.post(url, {"code": wp_bundle, "filename": "app.js"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["origin"], "recovered")
+        all_sources = "\n".join(body["source_map"]["sourcesContent"])
+        self.assertIn("function computeScaledCost(", all_sources)
+        self.assertIn("function formatItemTag(", all_sources)
+        self.assertIn("function runInvoice(", all_sources)
+        # Cluster 396's prompts must never be poisoned by module 490's `o -> formatItemTag`.
+        m396_prompts = [p for p in seen_prompts if "baseCost" in p and "loadModule" not in p and "runApp" not in p]
+        self.assertTrue(all("formatItemTag" not in p for p in m396_prompts))
+        cov = body["report"]["coverage"]
+        id_cov = body["report"]["identifier_coverage"]
+        self.assertGreaterEqual(cov, 0.90, f"expected >=90% token coverage, got {cov}")
+        self.assertGreaterEqual(id_cov, 0.95, f"expected >=95% identifier coverage, got {id_cov}")
+
 
 if __name__ == "__main__":
     unittest.main()
