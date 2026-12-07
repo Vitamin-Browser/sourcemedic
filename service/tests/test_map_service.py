@@ -121,7 +121,7 @@ class MapTests(unittest.TestCase):
         _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
         status, body = self.post(url, {"code": SHIPPED, "filename": "app.min.js"})
         self.assertEqual(status, 200, body)
-        self.assertEqual((body["schema_version"], body["origin"]), ("sourcemedic.map.v1", "recovered"))
+        self.assertEqual(body["origin"], "recovered")
         self.assertEqual(body["source_map"]["sources"], ["src/app.js"])
         self.assertIn("function addOne(amount)", body["source_map"]["sourcesContent"][0])
         self.assertIn("console.log(addOne(2))", body["source_map"]["sourcesContent"][0])

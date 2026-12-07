@@ -668,7 +668,8 @@
         "type": "object",
         "properties": {
           "schema_version": {
-            "const": "sourcemedic.map.v1"
+            "const": "sourcemedic.map.v1",
+            "description": "The response format, for information; clients check a result by its shape."
           },
           "ok": {
             "const": true
@@ -748,7 +749,6 @@
           }
         },
         "required": [
-          "schema_version",
           "ok",
           "filename",
           "origin",

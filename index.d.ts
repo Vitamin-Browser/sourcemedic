@@ -33,7 +33,8 @@ export type SourceMapV3 = Data & {
 };
 export type MapResult = Data & {
   ok: true;
-  schema_version: 'sourcemedic.map.v1';
+  /** Informational: the response format, e.g. `sourcemedic.map.v1`. */
+  schema_version?: string;
   filename: string;
   /** native: the asset's own map; recovered: whole-bundle structurally restored code; normalized: Layer-1 lifted fallback. */
   origin: 'native' | 'recovered' | 'normalized';

@@ -171,8 +171,10 @@ requests. The CLI and `mapAssets` send one.
 
 ## Read the results
 
-A map result has schema `sourcemedic.map.v1` and `ok: true`. `origin` says where
-the readable code came from:
+A map result has `ok: true`, a `source_map` and an `origin`; `schema_version`
+(`sourcemedic.map.v1`) names the response format for information, and clients
+check a result by its shape, not by that string. `origin` says where the
+readable code came from:
 
 - `native`: the asset shipped with its own map and the map checked out; it is
   returned unchanged and points at the authored sources.

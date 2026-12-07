@@ -33,7 +33,7 @@ function run(args, { url, stdin } = {}) {
 }
 
 const map = { version: 3, sources: ['../../src/app.js'], sourcesContent: ['const answer = 1;\n'], names: [], mappings: 'AAAA' };
-const mapped = (body) => [200, { ok: true, schema_version: 'sourcemedic.map.v1', filename: body.filename,
+const mapped = (body) => [200, { ok: true, filename: body.filename,
   origin: 'native', source_map: map, report: { coverage: 1 }, attempts: [] }];
 
 test('maps a build directory and writes maps, sources and a report', async () => {

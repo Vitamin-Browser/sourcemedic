@@ -30,7 +30,8 @@ const mapFields = {
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
 // Options of one asset in an app request; the rest are shared by all of them.
 const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verifyParity', 'parityHarness', 'functionProbes']);
-const mapResultOk = (result) => result?.schema_version === 'sourcemedic.map.v1' && result.ok === true &&
+// A usable result by its shape; `schema_version` is informational and never gates a result.
+const mapResultOk = (result) => result?.ok === true &&
   MAP_ORIGINS.has(result.origin) && object(result.source_map) && result.source_map.version === 3;
 const toBody = (input, allowed) => {
   const body = {};
