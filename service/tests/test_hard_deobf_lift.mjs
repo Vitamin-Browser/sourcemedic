@@ -58,4 +58,14 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
   assert.ok(['proven', 'tested'].includes(check.tier), `expected proven/tested, got ${check.tier}: ${JSON.stringify(check.issues)}`);
 }
 
+// 4. Regression: rebindGlobals must never allow a free outer name (e.g. `p`) to be captured by a local param `p` in `tested` tier
+{
+  const orig = 'function u(e = s()) { return PLACES.filter(t => { const [n, o] = p(t.x, t.y, e); return t.years.includes(e.year) && n >= 0 && n <= e.width && o >= 0 && o <= e.height; }); }';
+  const cand = 'function visiblePlaces(sheet = activeSheet()) { return PLACES.filter(p => { const [sx, sy] = mapToSheet(p.x, p.y, sheet); return p.years.includes(sheet.year) && sx >= 0 && sx <= sheet.width && sy >= 0 && sy <= sheet.height; }); }';
+  const check = assessUnit(orig, cand, { allowTested: true });
+  assert.notEqual(check.tier, 'tested', 'must not accept scope-captured rebindGlobals output as tested');
+  assert.ok(!check.code.includes('p(p.x'), `captured outer call p(p.x) leaked into verified code:\n${check.code}`);
+  assert.equal(check.rejected_names?.t?.reason, 'shadows_global');
+}
+
 console.log('test_hard_deobf_lift: ALL PASSED');

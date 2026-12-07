@@ -111,7 +111,11 @@ function rebindGlobals(candCode, candToOrig) {
   if (!ast) return null;
   for (const item of globalIdentifiers(ast)) {
     const orig = candToOrig.get(item.name);
-    if (orig !== undefined) item.path.node.name = orig;
+    if (orig !== undefined) {
+      // Never let a restored free/outer name be silently captured by an enclosing local binding.
+      if (item.kind === 'free' && item.path.scope.getBinding(orig)) return null;
+      item.path.node.name = orig;
+    }
   }
   // `{fetchUser}` restored to `{a: fetchUser}`-style pairs must keep their key.
   traverse(ast, {

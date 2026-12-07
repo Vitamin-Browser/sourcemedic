@@ -1,6 +1,6 @@
 # SourceMedic v2 — Unified Whole-Bundle Structural Restoration Training Plan
 
-**Status:** **Full 3-stage training pipeline COMPLETE and evaluated on 11 unseen dev OSS repos** (`sourcemedic-v2-diverse-rl`, `effort = 0.0`): **`90.5%` `json_ok`**, **`61.5%` Pass-1 `proven+tested`**, **`79.5%` After-Pass-2 `proven+tested`**, **`54.2%` Pass-2 repair resolution**, **`0.4136` `name_f1` (6.4× base)**, **`0.2479` `callee_f1`**, **`0.0912` `type_f1`**, **`+0.7689` mean reward (`+1.19` over base)**! Ready for user review before any production promotion or optional reasoning A/B.
+**Status:** **PROMOTED to [`service/config/release_manifest.json`](file:///home/werg/sourcemedic/service/config/release_manifest.json) (`athelas-26b` → `sourcemedic-v2-diverse-rl-sampler`, Athelas v2)** after clearing 11-repo unseen dev (`90.5%` `json_ok`, `61.5%` Pass-1 / `79.5%` After-Pass-2 `proven+tested`, `54.2%` Pass-2 resolution, `0.4136` `name_f1`, `+0.7689` reward), Round-2 RL & reasoning A/B checks, and 24-variant headless-Chrome whole-app `/v1/map` browser parity (`24/24` valid Source Map v3, `8/8` `100%` obfuscated Chrome parity at `67.6%` coverage / `35.0%` exact match / `0.381` F1; plus fixed the `rebindGlobals()` scope-capture bug exposed on `history-map`).
 **Architecture:** Single unified `/v1/map` whole-bundle structural restoration pipeline (manifest-rename `/v1/heal` removed across SourceMedic and Vitamin/Sliverback).
 
 ---
