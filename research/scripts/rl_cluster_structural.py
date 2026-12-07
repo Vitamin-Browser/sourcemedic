@@ -493,7 +493,8 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
     history: list[dict[str, Any]] = []
     for step in range(1, args.steps + 1):
-        sampler = tc.save_weights_and_get_sampling_client(name=f"{args.prefix}-step{step:04d}").result(timeout=180.0)
+        # Use ephemeral anonymous sampler (`name=None`) so intermediate steps consume 0 GB persistent quota!
+        sampler = tc.save_weights_and_get_sampling_client().result(timeout=180.0)
         batch = curriculum.sample_batch(args.batch_size, rng=rng)
 
         datums: list[Any] = []
@@ -502,12 +503,14 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
         p2_rewards: list[float] = []
         p2_resolved: list[float] = []
 
+        # Submit all Pass-1 sampling futures in parallel across the batch
+        p1_jobs: list[tuple[dict[str, Any], list[dict[str, Any]], Any, Any]] = []
         for row in batch:
             base_msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
             pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
             if pmi.length > args.max_prompt_tokens:
                 continue
-            sres = sampler.sample(
+            fut = sampler.sample(
                 prompt=pmi,
                 num_samples=args.group_size,
                 sampling_params=types.SamplingParams(
@@ -515,19 +518,20 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     temperature=args.temperature,
                     stop=stop_seqs,
                 ),
-            ).result(timeout=240.0)
+            )
+            p1_jobs.append((row, base_msgs, pmi, fut))
 
+        p2_jobs: list[tuple[dict[str, Any], dict[str, Any], Any, Any]] = []
+        for row, base_msgs, pmi, fut in p1_jobs:
+            sres = fut.result(timeout=240.0)
             seqs = list(sres.sequences)
             raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
-            with ThreadPoolExecutor(max_workers=min(4, len(raws))) as ex:
-                scored = list(
-                    ex.map(
-                        lambda txt: score_cluster_rollout(
-                            txt, row, rpc=rpc, allow_tested=args.allow_tested, return_assessments=args.enable_fixup
-                        ),
-                        raws,
-                    )
+            scored = [
+                score_cluster_rollout(
+                    txt, row, rpc=rpc, allow_tested=args.allow_tested, return_assessments=args.enable_fixup
                 )
+                for txt in raws
+            ]
 
             rs = [s["reward"] for s in scored]
             mean_r = sum(rs) / max(1, len(rs))
@@ -549,7 +553,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     if d is not None:
                         datums.append(d)
 
-            # Optional Pass-2 Solver-Feedback Fixup GRPO on the first weak Pass-1 attempt
+            # Queue Pass-2 Solver-Feedback Fixup GRPO in parallel on the first weak Pass-1 attempt
             if args.enable_fixup:
                 weak_cand = next(
                     ((raw, s) for raw, s in zip(raws, scored) if s.get("json_ok") and s.get("weak_units") and s.get("feedback_blocks")),
@@ -564,7 +568,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     ]
                     rpmi = renderer.build_generation_prompt(repair_msgs, effort=args.fixup_effort)
                     if rpmi.length <= args.max_prompt_tokens + 2048:
-                        rsres = sampler.sample(
+                        rfut = sampler.sample(
                             prompt=rpmi,
                             num_samples=args.fixup_group_size,
                             sampling_params=types.SamplingParams(
@@ -572,27 +576,31 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                                 temperature=args.temperature,
                                 stop=stop_seqs,
                             ),
-                        ).result(timeout=240.0)
-                        rseqs = list(rsres.sequences)
-                        rraws = [_decode_completion(renderer, list(s.tokens)) for s in rseqs]
-                        rsc = [
-                            score_fixup_rollout(
-                                txt, row, s1["weak_units"], s1.get("assessments") or {}, rpc=rpc, allow_tested=args.allow_tested
-                            )
-                            for txt in rraws
-                        ]
-                        rrs = [x["reward"] for x in rsc]
-                        rmean = sum(rrs) / max(1, len(rrs))
-                        rstd = math.sqrt(sum((x - rmean) ** 2 for x in rrs) / max(1, len(rrs)))
-                        p2_rewards.extend(rrs)
-                        p2_resolved.extend([x["resolved_frac"] for x in rsc])
-                        if rstd > 1e-4:
-                            for seq, x in zip(rseqs, rsc):
-                                adv = (x["reward"] - rmean) / (rstd + 1e-6)
-                                lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
-                                d = _make_grpo_datum(rpmi, list(seq.tokens), lps, adv, types)
-                                if d is not None:
-                                    datums.append(d)
+                        )
+                        p2_jobs.append((row, s1, rpmi, rfut))
+
+        for row, s1, rpmi, rfut in p2_jobs:
+            rsres = rfut.result(timeout=240.0)
+            rseqs = list(rsres.sequences)
+            rraws = [_decode_completion(renderer, list(s.tokens)) for s in rseqs]
+            rsc = [
+                score_fixup_rollout(
+                    txt, row, s1["weak_units"], s1.get("assessments") or {}, rpc=rpc, allow_tested=args.allow_tested
+                )
+                for txt in rraws
+            ]
+            rrs = [x["reward"] for x in rsc]
+            rmean = sum(rrs) / max(1, len(rrs))
+            rstd = math.sqrt(sum((x - rmean) ** 2 for x in rrs) / max(1, len(rrs)))
+            p2_rewards.extend(rrs)
+            p2_resolved.extend([x["resolved_frac"] for x in rsc])
+            if rstd > 1e-4:
+                for seq, x in zip(rseqs, rsc):
+                    adv = (x["reward"] - rmean) / (rstd + 1e-6)
+                    lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
+                    d = _make_grpo_datum(rpmi, list(seq.tokens), lps, adv, types)
+                    if d is not None:
+                        datums.append(d)
 
         if datums:
             tc.forward_backward(datums, loss_fn="importance_sampling").result(timeout=240.0)

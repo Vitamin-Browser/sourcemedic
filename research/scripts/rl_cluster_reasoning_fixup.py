@@ -258,7 +258,8 @@ def run_reasoning_rl(args: argparse.Namespace, rows: list[dict[str, Any]]) -> No
     history: list[dict[str, Any]] = []
 
     for step in range(1, args.steps + 1):
-        sampler = tc.save_weights_and_get_sampling_client(name=f"{args.prefix}-step{step:04d}").result(timeout=180.0)
+        # Use ephemeral anonymous sampler (`name=None`) so intermediate steps consume 0 GB persistent quota!
+        sampler = tc.save_weights_and_get_sampling_client().result(timeout=180.0)
         batch = rng.sample(rows, k=min(args.batch_size, len(rows)))
 
         datums: list[Any] = []
