@@ -893,6 +893,79 @@ export function applyEdits(code, edits) {
   return { code: out, map };
 }
 
+/** True if `code` parses and contains at least one minified-looking property site. */
+export function hasMangledPropertySites(code) {
+  const ast = parse(code);
+  if (!ast) return false;
+  return propertySites(ast).sites.some((s) => looksMangledProp(s.name));
+}
+
+/**
+ * Identify minified property families in `code` that `value_flow` proves stay inside the file
+ * (and therefore can be safely renamed), along with any deterministic alias hints (`{h: height}`,
+ * webpack export getters, etc.) and which `unitSpans` touch each family.
+ *
+ * Used by `structural-prepare` so cluster prompts tell the model exactly which short property
+ * keys are safe internal keys vs. escaped/DOM/API keys.
+ */
+export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_000_000, cap = 96, maxPerCluster = 24 } = {}) {
+  const ast = parse(code);
+  const empty = { families: [], byUnit: {} };
+  if (!ast) return empty;
+  const info = propertySites(ast);
+  if (!info.sites.some((s) => looksMangledProp(s.name))) return empty;
+
+  const flow = analyzeValueFlow(ast, { budget, cap });
+  const found = flow.keyFamilies();
+  const covered = new Set([
+    ...found.flatMap((f) => f.sites.map((x) => x.start)),
+    ...found.unattached.map((x) => x.start),
+  ]);
+  const uncovered = new Set(info.sites.filter((x) => !covered.has(x.start)).map((x) => x.name));
+
+  const bySite = new Map();
+  found.forEach((f, i) => {
+    for (const x of f.sites) bySite.set(x.start, i);
+  });
+  const aliasVotes = new Map(); // family index -> Map(name -> count)
+  for (const a of flow.aliases()) {
+    const i = bySite.get(a.start);
+    if (i === undefined || !isUsableName(a.name) || looksMangledProp(a.name) || a.name.length <= 2) continue;
+    if (!aliasVotes.has(i)) aliasVotes.set(i, new Map());
+    const m = aliasVotes.get(i);
+    m.set(a.name, (m.get(a.name) || 0) + 1);
+  }
+
+  const spans = Object.values(unitSpans || {}).filter((sp) => sp && sp.end > sp.start);
+  const families = [];
+  const byUnit = {};
+  found.forEach((f, i) => {
+    if (f.reason || !f.sites.length || !looksMangledProp(f.key) || uncovered.has(f.key)) return;
+    let aliasHint = null;
+    const av = aliasVotes.get(i);
+    if (av && av.size) {
+      aliasHint = [...av.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+    const rec = {
+      family: `f${i}`,
+      key: f.key,
+      sites: f.sites.length,
+      ...(aliasHint ? { alias_hint: aliasHint } : {}),
+    };
+    families.push(rec);
+    for (const sp of spans) {
+      if (f.sites.some((x) => x.start >= sp.start && x.start < sp.end)) {
+        (byUnit[sp.id] ||= []).push(rec);
+      }
+    }
+  });
+  for (const uid of Object.keys(byUnit)) {
+    byUnit[uid].sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
+    if (byUnit[uid].length > maxPerCluster) byUnit[uid] = byUnit[uid].slice(0, maxPerCluster);
+  }
+  return { families, byUnit };
+}
+
 /**
  * Rename property keys family by family, in one file. See `renameAppProperties`; a lone file is
  * not closed (whatever imports its modules or loads its chunks is outside).

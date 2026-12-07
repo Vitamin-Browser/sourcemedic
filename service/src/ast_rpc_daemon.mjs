@@ -17,7 +17,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import remapping from '@jridgewell/remapping';
@@ -176,6 +176,23 @@ async function dispatch(method, params = {}) {
         unitSpans[uid] = { id: uid, name: '__entry__', start: 0, end: liftedCode.length, isFunction: false, code: liftedCode };
       }
 
+      // Identify value-flow-proven safe minified property families touching each cluster so the
+      // model knows which short keys are internal (safe to rename) vs. escaped/DOM/API keys.
+      const propInfo = analyzeRenamableProperties(liftedCode, unitSpans);
+      for (const pack of clusterPacks) {
+        const seenFam = new Set();
+        const clusterProps = [];
+        for (const u of pack.units || []) {
+          for (const rec of propInfo.byUnit[u.unit_id] || []) {
+            if (seenFam.has(rec.family)) continue;
+            seenFam.add(rec.family);
+            clusterProps.push(rec);
+          }
+        }
+        clusterProps.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
+        pack.renamable_properties = clusterProps.slice(0, 24);
+      }
+
       return {
         ok: true,
         deobfuscated,
@@ -187,6 +204,7 @@ async function dispatch(method, params = {}) {
         clusters,
         cluster_packs: clusterPacks,
         unit_spans: unitSpans,
+        renamable_property_families: propInfo.families,
         symbol_table: engine.symbolTable.toJSON(),
         type_registry: prop.typeRegistry.toJSON(),
         dom_event_graph: engine.domEventGraph.toJSON(),
@@ -203,11 +221,12 @@ async function dispatch(method, params = {}) {
       return { ok: true, ...assessment, feedback: unitFeedback(params.unit_id || 'unit', assessment) };
     }
     case 'structural-assemble': {
-      // One asset on its own: prepare, rename its keys file-wide, finish.
+      // One asset on its own: prepare, rename its keys file-wide (including deterministic alias
+      // hints like `{h: height}` or webpack export getters even when no model proposals exist), finish.
       const prepared = prepareAssembly(params);
       let edits = [];
       let props = { applied: {}, families: [], skipped: {} };
-      if (prepared.property_proposals.length) {
+      if (prepared.property_proposals.length || hasMangledPropertySites(prepared.display_code)) {
         const r = renameFileProperties(prepared.display_code, prepared.property_proposals);
         if (r.families.length) edits = r.edits;
         props = r;

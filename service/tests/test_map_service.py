@@ -277,6 +277,25 @@ class MapTests(unittest.TestCase):
         status, body = self.post(url, {"code": SHIPPED, "mode": "guess"})
         self.assertEqual(status, 400)
 
+    def test_renamable_properties_and_known_props_in_prompt(self):
+        from cluster_prompt import build_cluster_messages
+        from structural_restorer import prompt_pack
+        base_pack = {
+            "cluster_id": "c0",
+            "module": {"id": "m0", "path": "src/app.js", "exports": []},
+            "units": [{"unit_id": "u0", "emitted_name": "a", "code": "function a(x){return x.h+x.i;}"}],
+            "renamable_properties": [{"family": "f0", "key": "h", "sites": 4, "alias_hint": "height"}, {"family": "f1", "key": "i", "sites": 2}],
+        }
+        pp = prompt_pack(base_pack, known_prop_names={"h": "rowHeight", "unused": "ignored"})
+        self.assertEqual(pp["known_prop_names"], {"h": "rowHeight"})
+        msgs = build_cluster_messages(pp)
+        user_text = msgs[1]["content"]
+        self.assertIn("Safe Renamable Property Keys", user_text)
+        self.assertIn('"alias_hint":"height"', user_text)
+        self.assertIn("Already-Restored Property Keys", user_text)
+        self.assertIn('"h":"rowHeight"', user_text)
+        self.assertNotIn("unused", user_text)
+
 
 if __name__ == "__main__":
     unittest.main()

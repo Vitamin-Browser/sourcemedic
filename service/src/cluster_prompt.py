@@ -95,6 +95,23 @@ def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]
     if connected:
         sections.append("## Connected Known Symbols\n" + _compact_json(connected, 2000))
 
+    renamable_props = cluster_pack.get("renamable_properties") or []
+    if renamable_props:
+        compact_props = [
+            {k: v for k, v in p.items() if k in ("key", "sites", "alias_hint")}
+            for p in renamable_props[:24]
+            if isinstance(p, dict) and p.get("key")
+        ]
+        if compact_props:
+            sections.append(
+                "## Safe Renamable Property Keys (internal to this bundle; rename these consistently, keep all other keys exact)\n"
+                + _compact_json(compact_props, 1600)
+            )
+
+    known_props = cluster_pack.get("known_prop_names") or {}
+    if known_props:
+        sections.append("## Already-Restored Property Keys (reuse these exact names)\n" + _compact_json(known_props, 1200))
+
     inbox = cluster_pack.get("propagation_inbox") or []
     if inbox:
         sections.append("## Recent Global Discoveries\n" + _compact_json(inbox[-6:], 1200))

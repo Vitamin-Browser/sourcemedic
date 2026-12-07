@@ -78,6 +78,7 @@ def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any]
 def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None,
                 callee_votes: dict[str, list[dict[str, Any]]] | None = None,
                 known_connected: dict[str, dict[str, Any]] | None = None,
+                known_prop_names: dict[str, str] | None = None,
                 inbox: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The cluster pack as the model sees it on a visit (training rows use the first visit)."""
     pack = dict(pack)
@@ -98,6 +99,11 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
         [u.get("caller_sites") for u in units] + [pack.get("external_callees_to_name")], default=str)))
     connected = {**(pack.get("connected_names") or {}), **(known_connected or {})}
     pack["connected_names"] = dict(list({k: v for k, v in connected.items() if k in mentioned}.items())[:MAX_CONNECTED])
+    renamable_keys = {p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")}
+    prop_scope = renamable_keys | mentioned
+    merged_props = {**(pack.get("known_prop_names") or {}), **(known_prop_names or {})}
+    if merged_props:
+        pack["known_prop_names"] = dict(list({k: v for k, v in merged_props.items() if k in prop_scope}.items())[:32])
     pack["propagation_inbox"] = (inbox or [])[-8:]
     return pack
 
@@ -306,6 +312,8 @@ class StructuralRestorer:
         symbol_renames: dict[str, dict[str, Any]] = {}
         # Property keys the model restored, per (unit, key); pooled per key file-wide at assembly.
         property_renames: dict[str, dict[str, Any]] = {}
+        known_prop_names: dict[str, str] = {}
+        known_prop_rank: dict[str, int] = {}
         known_connected: dict[str, dict[str, Any]] = {}
         callee_hints_store: dict[str, list[dict[str, Any]]] = {}
 
@@ -367,6 +375,9 @@ class StructuralRestorer:
                     gain = True
             for orig, new in (a.get("prop_proposals") or {}).items():
                 property_renames[f"{uid}|{orig}"] = {"from": orig, "to": new, "rank": rank, "unit": uid}
+                if rank >= known_prop_rank.get(orig, -1):
+                    known_prop_names[orig] = new
+                    known_prop_rank[orig] = rank
             # Names given to other units' functions are top-down evidence for them;
             # names given to non-function module-scope bindings (e.g. DOM refs, state vars)
             # are pooled into whole-file scoped renames (gated by `checkWholeFile`).
@@ -471,7 +482,8 @@ class StructuralRestorer:
                 if not packs_by_cid[cid].get("units"):
                     continue
                 pack = prompt_pack(packs_by_cid[cid], rewritten={k: v["code"] for k, v in unit_results.items()},
-                                   callee_votes=callee_hints_store, known_connected=known_connected, inbox=entry["inbox"])
+                                   callee_votes=callee_hints_store, known_connected=known_connected,
+                                   known_prop_names=known_prop_names, inbox=entry["inbox"])
                 wave_items.append((cid, pack))
             if not wave_items:
                 break

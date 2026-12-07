@@ -154,3 +154,24 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(renameFileProperties('var width=3,o={w:width};console.log(o.w)', []).code, 'var width=3,o={width:width};console.log(o.width)');
   console.log('PASS app keys are renamed across files, export and import names included');
 }
+
+// analyzeRenamableProperties: surfaces safe internal mangled families + alias_hint per unit, skips escaped keys.
+{
+  const { analyzeRenamableProperties, hasMangledPropertySites } = await import('../src/structural_rename.mjs');
+  const code = 'function f(x){var height=x+1;var r={h:height};return r.h;}function g(y){var ext={z:y};send(JSON.stringify(ext));return ext.z;}console.log(f(1),g(2));';
+  assert.equal(hasMangledPropertySites(code), true);
+  assert.equal(hasMangledPropertySites('function plain(obj){return obj.totalAmount;}'), false);
+  const fStart = code.indexOf('function f');
+  const gStart = code.indexOf('function g');
+  const spans = {
+    u1: { id: 'u1', start: fStart, end: gStart },
+    u2: { id: 'u2', start: gStart, end: code.indexOf('console.log') },
+  };
+  const info = analyzeRenamableProperties(code, spans);
+  const fKeys = (info.byUnit.u1 || []).map((x) => x.key);
+  const gKeys = (info.byUnit.u2 || []).map((x) => x.key);
+  assert.deepEqual(fKeys, ['h']);
+  assert.equal(info.byUnit.u1[0].alias_hint, 'height');
+  assert.deepEqual(gKeys, []);
+  console.log('PASS analyzeRenamableProperties surfaces safe families and alias hints per unit');
+}
