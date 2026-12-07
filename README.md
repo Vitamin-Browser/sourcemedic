@@ -6,31 +6,37 @@ General-purpose coding agents struggle when asked to reverse-engineer shipped bu
 
 ---
 
-## Why a Dedicated Harness? (SourceMedic vs. `pi` and `opencode`)
+## Why a Dedicated Harness? (Wide Bench: SourceMedic vs. Tooled `pi` and `opencode`)
 
-To isolate the value of the harness itself, we evaluated **SourceMedic**, **`pi`**, and **`opencode`** head-to-head on the **exact same unadapted base model** (`thinkingmachines/Inkling-2-Mini` via Tinker), given the exact same shipped JavaScript + `index.html` page context and pre-installed Babel / `@jridgewell/*` / `esbuild` / `terser` libraries, across **4 web apps × 3 compiler profiles** (12 scripts, 888 grounded identifier bindings, 240s per-asset cap for coding agents):
+To isolate the value of the harness itself, we built **Wide Bench**—**20 web apps × 14 compiler and obfuscation profiles** (`272` total assets across `v0`, unseen `dev-unseen`, and multimodal `v2-archetypes` with live UI screenshots)—and ran a stratified **42-asset comparison** (`3` apps per profile, `2,589` grounded identifier bindings, `215` mangled properties) across **SourceMedic**, **`opencode`**, and **`pi`** on the **exact same unadapted base model** (`thinkingmachines/Inkling-2-Mini` via Tinker, `effort=0.5`, `300s` per-asset cap, zero library index / zero recovery cache).
 
-![Agentic Harness Comparison: SourceMedic vs pi vs opencode on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
+To keep the comparison genuinely strong and honest, we gave **`pi`** and **`opencode`** a dedicated round of tooling and prompt engineering first: a standalone open-source CLI toolkit in `./tools/` (`inspect-bundle.mjs`, `deobfuscate.mjs` with `webcrack`, scope-safe `emit-map.mjs`, and `verify-map.mjs`), a concise `AGENTS.md` workflow, isolated `HOME`/`XDG_*` for `opencode` (eliminating personal skill/context bloat), and 65k-safe `maxTokens` for `pi`. That upgraded **`opencode`** from `0/12` valid (`12/12` timeouts) in our earlier v0 pilot to **`85.7%` strict-valid**, and **`pi`** from `0/12` strict-valid to **`71.4%` strict-valid**. Even against these well-tooled coding agents, SourceMedic's purpose-built harness still leads decisively on accuracy, reliability, mangled properties, obfuscated bundles, and token cost:
 
-| Metric (same base `Inkling-2-Mini` via Tinker) | **SourceMedic** | **`pi`** | **`opencode`** | **SourceMedic `normalized`** *(0 LLM)* |
+![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
+
+| Metric (42 stratified assets, same base `Inkling-2-Mini`) | **SourceMedic** | **`opencode`** *(tooled)* | **`pi`** *(tooled)* | **SourceMedic `normalized`** *(272 assets, 0 LLM)* |
 | --- | ---: | ---: | ---: | ---: |
-| **Produced Source Map v3** | **12 / 12 (100%)** | 1 / 12 (8.3%) | 0 / 12 (0%) | 12 / 12 (100%) |
-| **Byte-Exact Valid Map (0 token mismatches)** | **12 / 12 (100%)** | 0 / 12 (0%) | 0 / 12 (0%) | 12 / 12 (100%) |
-| **Parseable Recovered Sources** | **12 / 12 (100%)** | 1 / 12 (8.3%) | 0 / 12 (0%) | 12 / 12 (100%) |
-| **Shipped Identifier Coverage (overall)** | **77.7%** *(92.0% min / 92.6% comp / 48.5% obf)* | 8.3% | 0.0% | 81.5% *(33-script avg)* |
-| **Grounded Bindings Renamed** | **60.4%** *(536 / 888)* | 7.1% *(63 / 888)* | 0.0% | 0.0% |
-| **Grounded Subtoken F1 (raw / verified)** | **28.1% / 28.1%** *(31.0% on obfuscated)* | 4.0% / **0.0%** | 0.0% / **0.0%** | 0.0% |
-| **Exact Identifier Match** | **17.7%** | 3.8% | 0.0% | 0.0% |
-| **Mean Wall Time / Timeouts** | **164.5s** *(0 timeouts)* | 221.1s *(9/12 timed out)* | 240.0s *(12/12 timed out)* | **0.7s** *(0 timeouts)* |
-| **Mean Completion Tokens (Prompt Tokens)** | **23.5k** *(bounded per-cluster)* | 14.4k *(190.2k prompt)* | 22.2k *(626.1k prompt)* | **0** |
+| **Byte-Exact Valid Map (0 token mismatches)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
+| **Parseable Recovered Sources** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
+| **Runtime Loadable (Stub DOM)** | **90.5%** *(38/38 loadable inputs)* | 85.7% | 71.4% | **94.9%** *(258 / 272)* |
+| **Grounded App Bindings Mapped** | **81.8%** | 64.5% | 53.6% | **97.7%** *(17,402 bindings)* |
+| **Grounded Bindings Renamed** | **63.4%** | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **28.9%** *(+11.0 pts vs opencode)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **19.4%** *(1.8×–1.9×)* | 10.4% | 10.8% | 0.0% |
+| **Mangled Property Keys Renamed / Prop F1** | **60.5% / 21.8%** *(3.1×)* | 29.3% / 6.9% | 29.3% / 7.1% | 0.0% / 0.0% |
+| **Mean Prompt Tokens / Asset** | **56.9k** *(4.8× less than opencode)* | 274.9k | 212.6k | **0** |
+| **Mean Total Tokens / Asset (Prompt + Output)** | **86.5k** *(3.2× less than opencode)* | 281.0k | 219.5k | **0** |
+| **Mean Wall Time / Timeouts** | **86.4s** *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.1s** *(0 timeouts)* |
 
-**What drives the gap:**
-- **Zero-token deterministic lifting first:** SourceMedic cracks string-array obfuscation, folds constants, splits comma/declaration chains, and lifts control flow/JSX deterministically before spending a single LLM token.
-- **Bounded, graph-indexed clusters:** Instead of dumping a whole bundle into an ever-growing chat history (`190k–626k` prompt tokens in `pi`/`opencode`), SourceMedic indexes call sites, DOM/JSX event triggers, and latent domain structs, then dispatches small cohesive clusters in parallel waves.
-- **Automated solver-guided repair:** Across the 12 benchmark scripts (145 function units), the verifier drove **68 targeted repair turns** with located AST diffs and counterexamples, landing **95.9% of units as formally `proven` or sandbox-`tested`** with zero unverified rewrites shipped.
-- **Byte-accurate map construction:** SourceMedic aligns every token back to the exact shipped bytes and validates every segment before returning; the single map `pi` produced had 9 token mismatches and only 44.8% token coverage.
+![Wide Bench Verified Subtoken F1 Across All 14 Compiler and Obfuscation Profiles](docs/assets/wide-bench-profiles.png)
 
-> Evaluation harness, prompts, Tinker OpenAI-compatible bridge, grader, and raw JSON results live in [benchmarks/harness_comparison/](benchmarks/harness_comparison/) and [benchmarks/results/harness-comparison-v0-base-inkling-mini.json](benchmarks/results/harness-comparison-v0-base-inkling-mini.json). Note that these numbers use the **unadapted base `Inkling-2-Mini`** model—before fine-tuning Athelas.
+**What drives the gap (and where coding agents remain competitive):**
+- **Hard obfuscation & property mangling:** On `obf_self_defend` (`53.0%` vs `23.1%`/`23.5%`), `obf_mangled_sa` (`34.2%` vs `8.0%`/`15.9%`), `obf_rc4_split` (`28.7%` vs `11.2%`/`5.4%`), `obf_extreme` (`31.9%` vs `13.1%`/`29.1%`), and `terser_mangle_props` (`21.5%` vF1 & `21.8%` prop F1 vs `14.8%`/`0%` vF1), SourceMedic's deterministic lifter + Andersen points-to key-family analysis recovers names and internal properties cleanly without leaking external/DOM keys.
+- **Multimodal UI grounding (`v2-archetypes` split, 12 assets with screenshots):** SourceMedic reaches **`35.7%` vF1** (`48.0k` prompt tokens) versus `21.4%` (`183.7k`) for `opencode` and `20.6%` (`154.1k`) for `pi`.
+- **Bounded prompt cost & reliability:** General coding agents accumulate full tool transcripts (`213k–275k` avg prompt tokens, spiking past **`1.07M–1.17M` prompt tokens** and failing `0%` valid on `js_confuser`), whereas SourceMedic dispatches small graph-indexed clusters (`56.9k` avg prompt tokens) and guarantees `100%` byte-exact maps across all 14 profiles—even when `js-confuser` itself remains an open semantic-recovery frontier (`0%` vF1 across all three harnesses, `100%` valid maps only from SourceMedic).
+- **Where general agents stayed close:** On tiny single-file `terser_mangle` (`19.5%` SM vs `20.1%` OC vs `21.0%` PI) and `webpack5_mangle_exports` (`22.3%` SM vs `35.7%` OC vs `23.0%` PI), `opencode` matched or edged ahead on small bundles by spending **18×–48× more prompt tokens** (`230k–248k` vs `5.2k–13.0k`) iterating over the entire file in chat.
+
+> Corpus builder, standalone `./tools/` baseline toolkit, multi-source + property grader, chart script, and raw JSON results live in [benchmarks/wide_bench/](benchmarks/wide_bench/), [benchmarks/results/wide-bench-v1-base-inkling-mini.json](benchmarks/results/wide-bench-v1-base-inkling-mini.json), and [benchmarks/results/wide-bench-normalized-272.json](benchmarks/results/wide-bench-normalized-272.json). Earlier v0 pilot results remain archived in [benchmarks/harness_comparison/](benchmarks/harness_comparison/). All numbers above use the **unadapted base `Inkling-2-Mini`** model—before fine-tuning Athelas.
 
 ---
 
@@ -79,25 +85,26 @@ Shipped JS (+ optional HTML & screenshot)
 
 ### Verification Ratchet & Coverage
 
-![SourceMedic 5-Tier Verification Breakdown and Byte-Exact Map Coverage](docs/assets/verification-and-coverage.png)
+![SourceMedic 5-Tier Verification Breakdown and 272-Asset Normalized Coverage](docs/assets/verification-and-coverage.png)
 
-Every unit passes through a strict verification ladder before assembly:
+Every unit passes through a strict verification ladder before assembly (breakdown across all **501 function units** and **186 repair turns** on the 42-asset Wide Bench with base `Inkling-2-Mini`; **42/42** whole-file rename checks passed):
 
-1. **`proven`** — Exact or canonical AST alpha-equivalence; kept as written (**93.1%** of units on base `Inkling-2-Mini`).
-2. **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only when return values, thrown error types, stubbed external calls, and argument mutations all match (**2.8%**).
-3. **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones (**0.7%**).
-4. **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment (**0.7%**).
-5. **`original`** — Unchanged fallback (**2.8%**).
+1. **`proven`** — Exact or canonical AST alpha-equivalence; kept as written (**82.2%**, `412/501`).
+2. **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only when return values, thrown error types, stubbed external calls, and argument mutations all match (**4.0%**, `20/501`).
+3. **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones (**5.6%**, `28/501`).
+4. **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment (**3.6%**, `18/501`).
+5. **`original`** — Unchanged fallback (**4.6%**, `23/501`).
 
-Every returned map is then verified token-for-token against the shipped bytes (failing maps are never returned). On the frozen synthetic v0 benchmark:
+Every returned map is then verified token-for-token against the shipped bytes (failing maps are never returned). Across all **272 assets** (`17,402` grounded bindings) of Wide Bench in zero-LLM `normalized` mode:
 
-| Input type | **Recovered** *(base Inkling-2-Mini, 12 scripts)* Tokens / IDs mapped | **Normalized** *(0 LLM, all 33 scripts)* Tokens / IDs mapped |
-| --- | ---: | ---: |
-| **Minified** (Terser) | **92.6%** / **92.0%** *(100% strict valid)* | **96.6%** / **99.4%** *(100% strict valid, 0.25s avg)* |
-| **Compiled** (esbuild + Terser) | **92.7%** / **92.6%** *(100% strict valid)* | **96.5%** / **99.4%** *(100% strict valid, 0.29s avg)* |
-| **Obfuscated** (js-obfuscator) | **35.9%** / **48.5%** *(100% strict valid)* | **38.5%** / **45.6%** *(100% strict valid, 1.45s avg)* |
+| Profile Group (272 assets, `sourcemedic-normalized`, 0 LLM) | Strict Valid | Grounded Bindings Mapped | Raw Shipped Tokens Mapped | Mean Wall Time |
+| --- | ---: | ---: | ---: | ---: |
+| **Minifiers** *(Terser, Terser Props, esbuild ES2015, SWC ES5 — 80 assets)* | **100%** | **100.0%** | **95.0%** | **0.22s** |
+| **Closure & Webpack 5** *(Simple, Advanced, Mangled Exports — 52 assets)* | **100%** | **100.0%** | **97.2%** | **0.17s** |
+| **`javascript-obfuscator`** *(String Array, Mangled SA, RC4, CFF+Dead, Self-Defend, Extreme — 120 assets)* | **100%** | **95.4%** | **23.4%\*** | **1.89s** |
+| **`js-confuser`** *(Medium preset — 20 assets)* | **100%** | **100.0%** | **97.3%** | **2.33s** |
 
-- **Obfuscated scripts:** Unmapped bytes are the string arrays, decoder calls, and self-defending scaffolding removed by deobfuscation. SourceMedic leaves deleted scaffolding unmapped rather than emitting approximate mappings (`100%` of grounded app bindings remain mapped in `normalized` mode; `83.2%` in `recovered` mode).
+- **\*Obfuscated scripts:** Unmapped raw bytes are the string arrays, RC4 decoders, CFF dispatchers, and self-defending scaffolding stripped during deterministic deobfuscation. SourceMedic leaves deleted scaffolding unmapped rather than emitting approximate mappings (`95.4%` of real app bindings remain mapped across the 120 `javascript-obfuscator` assets; `97.7%` across all 272 assets).
 - **Compiled inputs:** Without a native source map, compiled TypeScript/JSX is recovered to readable JavaScript/JSX (with inferred domain struct names), not the original TypeScript type annotations.
 
 See [What SourceMedic verifies](docs/verification.md) for the full verification contract.
@@ -143,7 +150,7 @@ Mock mode runs native map validation and Layer-1 deterministic lifting end-to-en
 
 **Option B — Full Agentic Recovery (with an inference server):**
 
-Connect SourceMedic to any vLLM, SGLang, OpenAI-compatible, `llama.cpp`, Ollama, or Tinker backend:
+Connect SourceMedic to any vLLM, SGLang, OpenAI-compatible, Google Gemini (`--backend gemini`), `llama.cpp`, Ollama, or Tinker backend:
 
 ```sh
 cd service
@@ -157,7 +164,7 @@ python3 -m venv .venv
   --model YOUR_SERVED_MODEL
 ```
 
-> **Model status:** SourceMedic's fine-tuned **Athelas** checkpoint and its Hugging Face release are currently in progress. Until release, point `--backend` at your own vLLM / OpenAI-compatible / `llama.cpp` / Ollama server (or Tinker with `--allow-base-model`; see [deployment guide](docs/deployment.md)).
+> **Model status:** SourceMedic's fine-tuned **Athelas** checkpoint and its Hugging Face release are currently in progress. Until release, point `--backend` at your own vLLM / OpenAI-compatible / Gemini (`GEMINI_API_KEY`) / `llama.cpp` / Ollama server (or Tinker with `--allow-base-model`; see [deployment guide](docs/deployment.md)).
 
 ### 2. Map a Live App, Build Directory, or Script
 
@@ -239,7 +246,7 @@ See the [OpenAPI 3.1 specification](docs/openapi.json) and [integration guide](d
 | --- | --- |
 | `index.js`, `app.js`, `cli.js` | Published `@vitamin-browser/sourcemedic` npm package: typed HTTP client, whole-app collector/writer, and `sourcemedic` CLI |
 | `service/` | Python + Node.js restoration service: HTTP server, `StructuralRestorer` agentic loop, Layer-1 lifter, DOM/bundle analyzers, formal verifier, Bubblewrap sandbox, and Dockerfile |
-| `benchmarks/` | Frozen synthetic v0 benchmark runner, 3-harness comparison (`SourceMedic` vs `pi` vs `opencode`), chart generator, and evaluation results |
+| `benchmarks/` | Wide Bench (20 web apps × 14 compiler/obfuscation profiles, standalone `./tools/` baseline toolkit for `pi` and `opencode`, grader, chart generator), v0 benchmark suite, and evaluation results |
 | `research/` | Training pipelines, dataset builders, and RL/fixup scripts sharing the exact `service/src/` harness |
 | `docs/` | Integration, verification, deployment, OpenAPI spec, charts, and research design documents |
 
