@@ -1,11 +1,11 @@
-# Run SourceMedic with a local GPU vLLM sidecar (defaults to Vitamin-Browser/athelas-26b):
+# Run hosted Athelas-26B on Tinker (zero local GPU, uses the public Athelas-26B checkpoint):
+#   SOURCEMEDIC_API_KEY=... TINKER_API_KEY=... \
+#   docker compose -f service/compose.yaml --profile tinker up --build
+# Or run with a local GPU vLLM sidecar (defaults to base thinkingmachines/Inkling-2-Mini):
 #   SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
 # Or connect to an existing OpenAI-compatible server:
 #   SOURCEMEDIC_API_KEY=... SOURCEMEDIC_UPSTREAM_URL=http://host.docker.internal:8000 \
 #   docker compose -f service/compose.yaml up --build
-# Or run hosted inference on Tinker (zero local GPU):
-#   SOURCEMEDIC_API_KEY=... TINKER_API_KEY=... \
-#   docker compose -f service/compose.yaml --profile tinker up --build
 services:
   sourcemedic:
     build: .
@@ -64,12 +64,12 @@ services:
 
   vllm:
     profiles: [vllm]
-    image: vllm/vllm-openai:latest
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:nightly}
     command:
       - --model
-      - "${VLLM_MODEL:-Vitamin-Browser/athelas-26b}"
-      - --served-model-name
-      - "${SOURCEMEDIC_MODEL:-Vitamin-Browser/athelas-26b}"
+      - "${VLLM_MODEL:-thinkingmachines/Inkling-2-Mini}"
+      - --reasoning-parser
+      - "${VLLM_REASONING_PARSER:-inkling}"
       - --max-model-len
       - "${VLLM_MAX_MODEL_LEN:-32768}"
       - --limit-mm-per-prompt

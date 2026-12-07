@@ -4,6 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
+- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -12,35 +13,36 @@ Every output `.map` targets the exact shipped bytes for drop-in browser DevTools
 
 ---
 
-## Benchmarks (SourceMedic vs. Tooled `opencode` and `pi`)
+## Benchmarks
 
-Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, and obfuscator profiles (272 assets total; 42 stratified assets—3 per profile, 2,589 grounded bindings, 215 mangled properties—for the LLM comparison). All three harnesses ran the **same unadapted base model** (`thinkingmachines/Inkling-2-Mini`, `effort=0.5`, 300 s per-asset cap, no caches or library indexes). Both `opencode` and `pi` were given a dedicated CLI toolkit (`inspect-bundle`, `deobfuscate` via `webcrack`, scope-safe `emit-map`, and `verify-map`) and clean agent instructions.
+### Athelas-26B vs. Base `Inkling-2-Mini` and Tooled Agents
+
+Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, and obfuscator profiles (272 assets total; 42 stratified assets—3 per profile, 2,589 grounded bindings, 215 mangled properties—for the LLM comparison, `effort=0.5`, 300 s per-asset cap, no caches or library indexes). Both `opencode` and `pi` ran the same unadapted base model (`thinkingmachines/Inkling-2-Mini`) with a dedicated CLI toolkit (`inspect-bundle`, `deobfuscate` via `webcrack`, scope-safe `emit-map`, and `verify-map`).
+
+| Metric (42 stratified assets) | **SourceMedic + Athelas-26B** | **SourceMedic** *(base `Inkling-2-Mini`)* | **`opencode`** *(tooled, base)* | **`pi`** *(tooled, base)* | **SourceMedic `normalized`** *(272 assets, 0 LLM)* |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
+| **Grounded Bindings Renamed** | **95.6%** | 93.7% | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **53.9%** *(+7.9 vs base)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **42.4%** *(+10.1 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Proven + Tested Units** | **99.6%** *(551 / 553)* | 90.5% | — | — | — |
+| **Repair Turns Required** | **59** *(2.8× fewer)* | 164 | — | — | 0 |
+| **Mean Wall Time / Timeouts** | **24.7s** *(2.8× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
+
+- **Strictly unseen `dev-unseen` split (13 apps, zero training overlap):** Athelas-26B beats the base model on every metric—**23.7% vF1** (+1.8), **13.2% exact** (+2.5), **22.6% prop F1** (+0.1), **100.0% proven (99/99)**, and **12.1s** mean wall time (**2.9× faster**), including `closure_advanced` (**11.1% → 19.2% vF1**, 100% proven), `js-confuser` (**6.9% → 23.3% vF1**, 100% proven), `swc_es5` (**44.3% → 68.7% vF1**), `terser_mangle` (**20.3% → 23.6%**), and `webpack5_mangle_exports` (**21.7% → 23.1%**).
+- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **95.6%** renamed (`2,256 / 2,360`), **39.0%** exact match, **0.487** strict F1 / **0.552** soft F1 (**97.8%** coverage / **47.0%** exact / **0.543** F1 on obfuscated apps).
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 
-| Metric (42 assets, identical base `Inkling-2-Mini`) | **SourceMedic** | **`opencode`** *(tooled)* | **`pi`** *(tooled)* | **SourceMedic `normalized`** *(272 assets, 0 LLM)* |
-| --- | ---: | ---: | ---: | ---: |
-| **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
-| **Parseable Recovered Sources** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
-| **Runtime Loadable (Stub DOM)** | **90.5%** *(38/38 loadable)* | 85.7% | 71.4% | **95.2%** *(259 / 272)* |
-| **Grounded Bindings Mapped** | **98.1%** | 64.5% | 53.6% | **98.5%** *(17,402 bindings)* |
-| **Grounded Bindings Renamed** | **93.7%** | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **46.0%** *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **32.3%** *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
-| **Mangled Properties Renamed / Prop F1** | **79.5% / 31.3%** *(4.4×–4.5×)* | 29.3% / 6.9% | 29.3% / 7.1% | 0.0% / 0.0% |
-| **Mean Prompt Tokens / Asset** | **45.9k** *(6.0× less than opencode)* | 274.9k | 212.6k | **0** |
-| **Mean Total Tokens / Asset** | **68.0k** *(4.1× less than opencode)* | 281.0k | 219.5k | **0** |
-| **Mean Wall Time / Timeouts** | **68.8s** *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
-
 ![Wide Bench Verified Subtoken F1 Across All 14 Compiler and Obfuscation Profiles](docs/assets/wide-bench-profiles.png)
 
-**Key takeaways:**
+**Harness takeaways (same base model):**
 - **Obfuscated bundles:** Deterministic deobfuscation chained back to shipped bytes yields `50–57%` vF1 across `javascript-obfuscator` profiles (vs `6–29%` for general agents) and `100%` valid maps on `js-confuser` (vs `0%`).
 - **Mangled properties & compilers:** Reaches `64.4%` vF1 on Closure `SIMPLE`, `44.6%` on `esbuild`, `44.3%` on SWC ES5, and `42.5%` vF1 / `35.7%` prop F1 on `terser --mangle-props` (vs `14.8%` / `0%` valid).
 - **UI-grounded apps:** On the 12 screenshot-equipped apps, HTML/DOM and screenshot grounding reaches `48.3%` vF1 at `47.1k` prompt tokens vs `21.4%` (`183.7k`) for `opencode` and `20.6%` (`154.1k`) for `pi`.
-- **Cost & trade-offs:** Small graph-indexed clusters cut prompt tokens `4.6×–6.0×` with zero timeouts. On small webpack bundles (`webpack5_mangle_exports`), `opencode` achieved higher vF1 (`35.7%` vs `21.7%`) by spending `17×` more prompt tokens iterating over the full file.
+- **Cost & speed:** Small graph-indexed clusters cut prompt tokens `4.6×–6.0×` vs agent loops (45.9k vs 274.9k/212.6k), and fine-tuning Athelas-26B cuts end-to-end wall time another `2.8×` (68.8s → 24.7s).
 
-> Corpus builder, baseline agent tools, grader, chart script, and aggregate JSON results live in [benchmarks/wide_bench/](benchmarks/wide_bench/), [wide-bench-v1-base-inkling-mini.json](benchmarks/results/wide-bench-v1-base-inkling-mini.json), and [wide-bench-normalized-272.json](benchmarks/results/wide-bench-normalized-272.json). All numbers above use the unadapted base model, prior to the fine-tuned **Athelas-26B** release.
+> Corpus builder, baseline agent tools, grader, chart script, and aggregate JSON results live in [benchmarks/wide_bench/](benchmarks/wide_bench/), [wide-bench-v1-base-inkling-mini.json](benchmarks/results/wide-bench-v1-base-inkling-mini.json), [wide-bench-normalized-272.json](benchmarks/results/wide-bench-normalized-272.json), and [athelas_26b_launch_results.json](research/experiments/athelas_26b_launch_results.json).
 
 ---
 
@@ -48,9 +50,55 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 
 SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by the CLI, Node.js SDK, or HTTP API.
 
-### 1. Start the Service
+### 1. Start the Service with Athelas-26B (or Any Compatible Backend)
 
-**Try immediately (no LLM required):**
+**Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
+
+Athelas-26B is publicly published on Tinker (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+
+```sh
+cd service && npm ci
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt -r requirements-tinker.txt
+
+# Start SourceMedic with the public Athelas-26B checkpoint (fast direct mode: --effort 0.0):
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
+
+# Highest accuracy on obfuscated or Closure/mangled-property bundles (--effort 0.5):
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
+```
+
+Or run hosted Tinker with **Docker Compose**:
+
+```sh
+SOURCEMEDIC_API_KEY=... TINKER_API_KEY=... \
+  docker compose -f service/compose.yaml --profile tinker up --build
+```
+
+**Option B — Hugging Face weights & local GPU / API backends:**
+
+The Athelas-26B rank-32 LoRA adapter (`adapter_config.json` + `adapter_model.safetensors`, Apache 2.0) is published at **[huggingface.co/vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b)** on top of [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini). Download it with:
+
+```sh
+hf download vitamin-browser/athelas-26b --local-dir ./athelas-26b-lora
+```
+
+You can also run SourceMedic against any local or hosted OpenAI-compatible, vLLM, SGLang, Ollama, llama.cpp, or Gemini backend:
+
+```sh
+# Local GPU vLLM / SGLang (e.g. thinkingmachines/Inkling-2-Mini via vLLM nightly recipe):
+.venv/bin/python serve.py --base-url http://127.0.0.1:8000
+
+# Docker Compose with local GPU vLLM sidecar (defaults to thinkingmachines/Inkling-2-Mini):
+SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
+
+# Ollama, llama.cpp, Gemini, or OpenAI:
+.venv/bin/python serve.py --backend ollama --model inkling-2-mini
+GEMINI_API_KEY=... .venv/bin/python serve.py --backend gemini --model gemini-2.5-flash
+OPENAI_API_KEY=... .venv/bin/python serve.py --backend openai --model gpt-4.1-mini
+```
+
+**Option C — Try immediately with zero LLM (`--mock-mode`):**
 
 ```sh
 # From a clone (requires Python 3.10+ and Node.js 22+ with `cd service && npm ci`)
@@ -61,37 +109,7 @@ docker build -t sourcemedic service
 docker run --rm -p 127.0.0.1:47822:47822 sourcemedic --mock-mode
 ```
 
-Mock mode validates shipped native maps and runs deterministic deobfuscation and lifting end-to-end without model credentials.
-
-**With an LLM backend (vLLM / Hugging Face, Tinker, Ollama, llama.cpp, or API):**
-
-```sh
-cd service && npm ci
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-
-# vLLM / SGLang (auto-detects --backend vllm on :8000 and queries GET /v1/models):
-.venv/bin/python serve.py --base-url http://127.0.0.1:8000
-
-# Hosted Tinker (requires `pip install -r requirements-tinker.txt` and TINKER_API_KEY):
-TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
-
-# Ollama, llama.cpp, Gemini, or OpenAI-compatible:
-.venv/bin/python serve.py --backend ollama --model athelas-26b
-GEMINI_API_KEY=... .venv/bin/python serve.py --backend gemini --model gemini-2.5-flash
-```
-
-**With Docker Compose:**
-
-```sh
-# Local GPU vLLM sidecar (defaults to Vitamin-Browser/athelas-26b):
-SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
-
-# Zero-GPU hosted Tinker:
-SOURCEMEDIC_API_KEY=... TINKER_API_KEY=... docker compose -f service/compose.yaml --profile tinker up --build
-```
-
-> **Model status:** The fine-tuned **Athelas-26B** Hugging Face weights (`Vitamin-Browser/athelas-26b`) are pending upload. Until then, point `--base-url` / `--model` at any compatible vLLM / OpenAI / Gemini / Ollama / llama.cpp model, or use Tinker with `--checkpoint` / `--allow-base-model`. See [deployment](docs/deployment.md).
+Mock mode validates shipped native maps and runs deterministic deobfuscation and lifting end-to-end without model credentials. See [deployment & backends](docs/deployment.md) for effort tuning, direct Tinker SDK sampling, self-hosting notes, and Docker isolation flags.
 
 ### 2. Map a Live App, Build Directory, or Script
 

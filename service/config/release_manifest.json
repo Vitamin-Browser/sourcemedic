@@ -1,5 +1,25 @@
 {
   "checkpoints": {
     "athelas-26b": "tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b"
+  },
+  "tinker": {
+    "checkpoint": "tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b",
+    "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+    "public": true
+  },
+  "huggingface": {
+    "repo": "Vitamin-Browser/athelas-26b",
+    "canonical_repo": "vitamin-browser/athelas-26b",
+    "revision": "c8130c74b164e300751ca2b57c0e175fda46da05",
+    "adapter_repo": "Vitamin-Browser/athelas-26b",
+    "base_model": "thinkingmachines/Inkling-2-Mini",
+    "format": "peft-lora",
+    "lora_rank": 32,
+    "status": "published"
+  },
+  "defaults": {
+    "effort": 0.0,
+    "cluster_mode": "auto",
+    "max_tokens": 8192
   }
 }

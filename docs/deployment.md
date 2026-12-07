@@ -32,24 +32,32 @@ The Tinker backend also needs `requirements-tinker.txt`.
 For isolated runtime verification, provide Linux with Bubblewrap, util-linux
 and enabled unprivileged user namespaces. WASM tooling uses WABT when invoked.
 
-For an existing vLLM- or SGLang-compatible server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically (falling back to the Hugging Face model pinned in `service/config/release_manifest.json`):
+For **zero-GPU hosted Athelas-26B inference on Tinker** (recommended), install `requirements-tinker.txt` and export `TINKER_API_KEY`:
 
 ```sh
-# 1. Serve Athelas-26B (once published to Hugging Face) or any compatible model:
-vllm serve Vitamin-Browser/athelas-26b --max-model-len 32768 --limit-mm-per-prompt '{"image":1}'
+.venv/bin/python -m pip install -r requirements-tinker.txt
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
+# Or enable hybrid reasoning effort for maximum accuracy on obfuscated / Closure bundles:
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
+```
+
+`--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
+
+For a local GPU **vLLM** or **SGLang** server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically:
+
+```sh
+# 1. Serve base Inkling-2-Mini (requires vLLM nightly — see https://recipes.vllm.ai/thinkingmachines/Inkling-2-Mini)
+#    or any compatible OpenAI-API model:
+vllm serve thinkingmachines/Inkling-2-Mini \
+  --reasoning-parser inkling \
+  --max-model-len 32768 \
+  --limit-mm-per-prompt '{"image":1}'
 
 # 2. Start SourceMedic (auto-detects --backend vllm on :8000 and the served model):
 .venv/bin/python serve.py --base-url http://127.0.0.1:8000
 ```
 
-For zero-GPU hosted inference on **Tinker**, install `requirements-tinker.txt` and export `TINKER_API_KEY`:
-
-```sh
-.venv/bin/python -m pip install -r requirements-tinker.txt
-TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
-```
-
-`--backend tinker` automatically resolves the pinned `tinker://` checkpoint from `service/config/release_manifest.json` (or override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the base model). For local consumer hardware, `--backend ollama` (default `http://127.0.0.1:11434`, `--model athelas-26b`) and `--backend llamacpp` (default `http://127.0.0.1:8080`) work out of the box, and `--backend gemini` reads `GEMINI_API_KEY`.
+For local consumer hardware, `--backend ollama` (default `http://127.0.0.1:11434`, e.g. `--model inkling-2-mini`) and `--backend llamacpp` (default `http://127.0.0.1:8080`) work out of the box, and `--backend gemini` / `--backend openai` read `GEMINI_API_KEY` / `OPENAI_API_KEY`.
 
 When `--backend` is omitted (`auto`), SourceMedic selects:
 1. `vllm` if `--base-url` / `SOURCEMEDIC_BASE_URL` is set,
@@ -92,7 +100,7 @@ into `/var/cache/sourcemedic/library-index.jsonl.gz` (or mount a host-built
 index at `/var/cache/sourcemedic/library-index.jsonl.gz` / set
 `SOURCEMEDIC_LIBRARY_INDEX`).
 
-[service/compose.yaml](../service/compose.yaml) supports three modes: connecting to an external OpenAI-compatible server, starting a local GPU `vllm` sidecar (`--profile vllm`, defaulting to `Vitamin-Browser/athelas-26b`), or running hosted Tinker inference (`--profile tinker`, building with `INSTALL_TINKER=1` and reading `TINKER_API_KEY`).
+[service/compose.yaml](../service/compose.yaml) supports three modes: running hosted **Athelas-26B** on Tinker (`--profile tinker`, building with `INSTALL_TINKER=1` and reading `TINKER_API_KEY`), starting a local GPU `vllm` sidecar (`--profile vllm`, defaulting to `vllm/vllm-openai:nightly` + `thinkingmachines/Inkling-2-Mini`), or connecting to an external OpenAI-compatible server.
 
 Docker's default seccomp and AppArmor profiles and its masked `/proc` paths
 stop Bubblewrap from creating its sandbox. The service then reports
@@ -105,15 +113,34 @@ view of system directories, no capabilities and resource limits.
 Decide whether that trade suits your host. A custom seccomp profile that
 allows `clone`/`unshare` with namespace flags is a narrower alternative.
 
-## Athelas checkpoint
+## Athelas-26B model & backends
 
-The fine-tuned **Athelas-26B** release (merged Hugging Face weights + LoRA adapter + pinned revision + Tinker sampler URI) is configured centrally in [service/config/release_manifest.json](../service/config/release_manifest.json) and tracked in [service/config/athelas-compatibility.json](../service/config/athelas-compatibility.json). Once the Hugging Face upload is live:
+The fine-tuned **Athelas-26B** model (rank-32 PEFT LoRA on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), Apache 2.0) is published in two places and pinned centrally in [service/config/release_manifest.json](../service/config/release_manifest.json) and [service/config/athelas-compatibility.json](../service/config/athelas-compatibility.json):
 
-- **vLLM / SGLang / Hugging Face:** `vllm serve Vitamin-Browser/athelas-26b --max-model-len 32768 --limit-mm-per-prompt '{"image":1}'` followed by `python3 service/serve.py` (or `SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up`).
-- **Tinker (hosted):** `TINKER_API_KEY=... python3 service/serve.py --backend tinker` (resolves `checkpoints.athelas-26b` automatically; override with `SOURCEMEDIC_CHECKPOINT` / `--checkpoint`, or pass `--allow-base-model` for the base model).
-- **Ollama / llama.cpp:** Serve the GGUF export and run `python3 service/serve.py --backend ollama --model athelas-26b` or `--backend llamacpp --base-url http://127.0.0.1:8080`.
+| Distribution | Location | Best For |
+| --- | --- | --- |
+| **Tinker (public checkpoint)** | `tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b` | Zero-GPU hosted serving via `serve.py --backend tinker` or direct `tinker.ServiceClient` sampling (verified production runtime) |
+| **Hugging Face (PEFT LoRA)** | [vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b) (`revision: c8130c74b164e300751ca2b57c0e175fda46da05`) | Downloading `adapter_config.json` + `adapter_model.safetensors` (1.48 GB) for inspection, downstream training, or local serving |
 
-Until the Hugging Face weights are published, point `--base-url` / `--model` at your own vLLM / OpenAI-compatible / Gemini (`GEMINI_API_KEY`) / Ollama / llama.cpp server, or use Tinker with `--checkpoint` / `--allow-base-model`.
+### Hybrid reasoning effort (`--effort`)
+
+Athelas-26B is trained across both effort modes:
+- `--effort 0.0` (default): direct JSON generation with the lowest latency and token cost.
+- `--effort 0.5` (`SOURCEMEDIC_EFFORT=0.5`): short verifier-aligned chain-of-thought reasoning for maximum recovery accuracy on heavily obfuscated, Closure `ADVANCED`, or mangled-property bundles.
+
+### Direct Tinker Python SDK usage
+
+```python
+import tinker
+
+sampling_client = tinker.ServiceClient().create_sampling_client(
+    model_path="tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b"
+)
+```
+
+### Self-hosting notes for Hugging Face weights
+
+`thinkingmachines/Inkling-2-Mini` uses a 24-layer looped MoE architecture distributed in mixed NVFP4/MXFP8 precision (see the [official vLLM Inkling-2-Mini recipe](https://recipes.vllm.ai/thinkingmachines/Inkling-2-Mini)). The Hugging Face repo contains the full Tinker-exported rank-32 `all-linear` LoRA adapter (attention projections, routed MoE experts `mlp.experts.{w1,w2,w3}`, and `lm_head`). Because local runtime support for looped-MoE expert LoRA adapters in vLLM/SGLang is still evolving, **Tinker hosted serving** is the verified zero-setup runtime for Athelas-26B today; for fully local GPU execution right now, serve the base `thinkingmachines/Inkling-2-Mini` checkpoint in vLLM nightly (`--profile vllm`) or any other OpenAI-compatible / Ollama / llama.cpp model.
 
 ## Authenticate and set limits
 

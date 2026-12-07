@@ -1,7 +1,38 @@
 {
   "schema_version": 1,
-  "status": "pending",
-  "checkpoint": null,
-  "runtime": null,
-  "verification": null
+  "status": "verified",
+  "checkpoint": {
+    "alias": "athelas-26b",
+    "tinker_uri": "tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b",
+    "tinker_public": true,
+    "huggingface_repo": "vitamin-browser/athelas-26b",
+    "huggingface_revision": "c8130c74b164e300751ca2b57c0e175fda46da05",
+    "base_model": "thinkingmachines/Inkling-2-Mini",
+    "format": "peft-lora",
+    "lora_rank": 32
+  },
+  "runtime": {
+    "verified_backend": "tinker",
+    "cluster_mode": "auto",
+    "effort_modes": [0.0, 0.5],
+    "default_effort": 0.0,
+    "max_tokens": 8192
+  },
+  "verification": {
+    "wide_bench_42_effort_0_5": {
+      "strict_valid_maps": "42/42",
+      "vF1": 0.539,
+      "exact_match": 0.424,
+      "rename_coverage": 0.956,
+      "proven_tested_units": "551/553",
+      "mean_wall_s": 24.7
+    },
+    "chrome_24_apps": {
+      "browser_parity": "24/24",
+      "errors": 0,
+      "rename_coverage": 0.9559,
+      "exact_match": 0.3898,
+      "soft_f1": 0.5523
+    }
+  }
 }
