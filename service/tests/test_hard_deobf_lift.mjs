@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { deobfuscateJs, detectObfuscation } from '../src/deobfuscator.mjs';
+import { deobfuscateJs, deobfuscateJsConfuser, detectObfuscation } from '../src/deobfuscator.mjs';
+import { isObfuscatorScaffoldingUnit } from '../src/global_propagator.mjs';
+import { buildShippedMap } from '../src/source_map_tools.mjs';
 import { simplifyAst, liftDeterministic } from '../src/deterministic_lifter.mjs';
 import { assessUnit } from '../src/structural_rename.mjs';
 
@@ -77,6 +79,69 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
   const res = await deobfuscateJs(obfSelfDefend, { withMap: true, sourceFileName: 'big.js' });
   assert.equal(res.deobfuscated, true, `expected deobfuscated=true, got ${JSON.stringify({ deobfuscated: res.deobfuscated, error: res.error, preserved: res.preserved_source_reflection })}`);
   assert.ok(res.map && res.map.sourcesContent?.[0] === obfSelfDefend, 'withMap reply preserved cleanly over 64KB');
+}
+
+// 6. Chaining recovered -> lifted -> deobfMap -> shipped preserves identifier mappings across renamed CFF/obfuscated code
+{
+  const obf = `var _0x1a=['hello','world','log'];(function(_0x2b,_0x3c){while(--_0x3c){_0x2b.push(_0x2b.shift());}}(_0x1a,0x1));function _0x4d(_0x5e){return _0x1a[_0x5e];}function _0x99(_0xaa,_0xbb){var _0xcc='1|0'.split('|'),_0xdd=0;while(!![]){switch(_0xcc[_0xdd++]){case'0':return _0xee+_0xbb;case'1':var _0xee=_0xaa+1;continue;}break;}}console[_0x4d(0x1)](_0x99(2,3),_0x4d(0x2));`;
+  const d = await deobfuscateJs(obf, { withMap: true, sourceFileName: 'obf.js' });
+  assert.equal(d.deobfuscated, true);
+  assert.ok(d.map);
+  const lifted = liftDeterministic(d.code);
+  const renamed = lifted.code.replace(/\b_0x99\b/g, 'addPlusOne').replace(/\b_0xaa\b/g, 'firstNum').replace(/\b_0xbb\b/g, 'secondNum').replace(/\b_0xee\b/g, 'incremented');
+  const built = buildShippedMap({
+    shipped: obf,
+    file: 'obf.js',
+    modules: [{ path: 'src/app.js', code: renamed }],
+    chain: [{ code: lifted.code }, { code: d.code, map: d.map }],
+  });
+  assert.equal(built.report.ok, true, JSON.stringify(built.report));
+  assert.ok(built.map.names.includes('addPlusOne'), 'renamed identifier mapped through deobfMap chain');
+  assert.ok(built.map.names.includes('incremented'), 'reordered CFF block local mapped through deobfMap chain');
+}
+
+// 7. Pure js-confuser base-91 string concealing lifter + opaque predicate folding + scaffolding filter
+{
+  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,./:;<=>?@[]^_`{|}~"';
+  // Encode "hello" in base-91 using `alpha`
+  function encodeB91(a, str) {
+    const bytes = Buffer.from(str, 'utf8');
+    let b = 0, n = 0, out = '';
+    for (const byte of bytes) {
+      b |= byte << n;
+      n += 8;
+      if (n > 13) {
+        let v = b & 8191;
+        if (v > 88) { b >>= 13; n -= 13; } else { v = b & 16383; b >>= 14; n -= 14; }
+        out += a[v % 91] + a[(v / 91) | 0];
+      }
+    }
+    if (n) {
+      out += a[b % 91];
+      if (n > 7 || b > 90) out += a[(b / 91) | 0];
+    }
+    return out;
+  }
+  const s1 = encodeB91(alpha, 'textContent');
+  const s2 = encodeB91(alpha, 'Hello World');
+  const s3 = encodeB91(alpha, 'opaqueKey');
+  const pool = s1 + s2 + s3;
+  const jc = `"use strict";
+function dec(x){var a=${JSON.stringify(alpha)};var s=""+(x||"");var l=s.length;var out=[];var b=0;var n=0;var v=-1;for(var i=0;i<l;i++){var c=a.indexOf(s[i]);if(c===-1)continue;if(v<0){v=c}else{v+=c*91;b|=v<<n;n+=(v&8191)>88?13:14;do{out.push(b&255);b>>=8;n-=8}while(n>7);v=-1}}if(v>-1){out.push((b|v<<n)&255)}return u8(out)}
+function w(o,l){return dec(POOL["slice"](o,o+l))}
+var POOL=${JSON.stringify(pool)};
+function u8(b){return new TextDecoder().decode(new Uint8Array(b))}
+function emptyOpaque(){}
+function render(el){if(!(w(${s1.length + s2.length},${s3.length}) in emptyOpaque)){el[w(0,${s1.length})]=w(${s1.length},${s2.length});}}`;
+  const r = deobfuscateJsConfuser(jc, { withMap: true, sourceFileName: 'jc.js' });
+  assert.equal(r.deobfuscated, true);
+  assert.equal(r.decoded_strings, 3);
+  assert.ok(r.code.includes('el.textContent = "Hello World"'), `expected decoded property/string, got:\n${r.code}`);
+  assert.ok(!r.code.includes('8191'), 'dead base-91 decoder should be pruned');
+  assert.ok(!r.code.includes('emptyOpaque'), 'dead opaque predicate fn should be pruned');
+  assert.ok(r.map && r.map.sourcesContent?.[0] === jc, 'source map generated for js-confuser lift');
+  assert.equal(isObfuscatorScaffoldingUnit({ code: 'function emptyOpaque() {}' }), true);
+  assert.equal(isObfuscatorScaffoldingUnit({ code: 'function render(el) { el.textContent = "Hello"; }' }), false);
 }
 
 console.log('test_hard_deobf_lift: ALL PASSED');

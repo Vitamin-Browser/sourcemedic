@@ -14,7 +14,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
@@ -176,7 +176,13 @@ async function dispatch(method, params = {}) {
       const norm = normalizeJs(workCode, { sourceMap: true, sourceFileName: params.file || 'shipped.js' });
       const finalCode = norm.ok ? norm.code : workCode;
       const vpath = params.virtual_path || 'src/app.js';
-      const built = buildShippedMap({ shipped, file: params.file || '', modules: [{ path: vpath, code: finalCode, map: lifted.changed ? null : composeMaps(norm.sourcemap, deobfMap) }] });
+      const normChain = deobfMap && deobfuscated ? [{ code, map: deobfMap }] : null;
+      const built = buildShippedMap({
+        shipped,
+        file: params.file || '',
+        modules: [{ path: vpath, code: finalCode, map: lifted.changed ? null : composeMaps(norm.sourcemap, deobfMap) }],
+        chain: lifted.changed ? normChain : null,
+      });
       return { ok: Boolean(built.map), code: finalCode, virtual_path: vpath, deobfuscated, lifted_stages: lifted.stages || [], map: built.map, report: built.report };
     }
     case 'structural-prepare': {
@@ -184,9 +190,16 @@ async function dispatch(method, params = {}) {
       const filename = String(params.filename || 'app.js');
       let workCode = shipped;
       let deobfuscated = false;
+      let deobfCode = null;
+      let deobfMap = null;
       if (params.deobfuscate !== false && detectObfuscation(workCode)) {
-        const d = await deobfuscateJs(workCode);
-        if (d.deobfuscated && d.code) { workCode = d.code; deobfuscated = true; }
+        const d = await deobfuscateJs(workCode, { withMap: true, sourceFileName: filename });
+        if (d.deobfuscated && d.code) {
+          workCode = d.code;
+          deobfuscated = true;
+          deobfCode = d.code;
+          deobfMap = d.map || null;
+        }
       }
       const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true });
       const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
@@ -432,12 +445,16 @@ async function dispatch(method, params = {}) {
           if (knownHints[u.unit_id]) u.similar_known = knownHints[u.unit_id];
           const exported = prop.partition.exportNames?.[u.unit_id];
           if (exported) u.exported_as = exported;
+          const ids = extractUnitIdentifiers(u.code || '');
+          if (ids.params.length || ids.locals.length || ids.outer_refs.length) u.identifiers = ids;
         }
       }
 
       return {
         ok: true,
         deobfuscated,
+        deobf_code: deobfCode,
+        deobf_map: deobfMap,
         lifted_code: liftedCode,
         lifted_stages: lifted.stages || [],
         fallback_entry: fallbackEntry,
@@ -503,6 +520,16 @@ async function dispatch(method, params = {}) {
     case 'structural-verify-unit': {
       // What to keep from the model's rewrite of one unit, and feedback for a repair round.
       const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), { allowTested: params.allow_tested !== false });
+      return {
+        ok: true,
+        ...assessment,
+        feedback: unitFeedback(params.unit_id || 'unit', assessment, {
+          renamableKeys: Array.isArray(params.renamable_keys) ? params.renamable_keys : null,
+        }),
+      };
+    }
+    case 'structural-apply-unit-renames': {
+      const assessment = applyUnitRenameManifest(String(params.orig_code || ''), params.manifest || {});
       return {
         ok: true,
         ...assessment,
@@ -770,14 +797,28 @@ function finishAssembly(params, prepared, propertyEdits, props) {
     usedPaths.add(p);
   }
 
+  const mapChain = [];
+  const liftedForChain = typeof params.lifted_code === 'string' && params.lifted_code ? params.lifted_code : null;
+  const deobfCode = typeof params.deobf_code === 'string' && params.deobf_code ? params.deobf_code : null;
+  const deobfMap = params.deobf_map && typeof params.deobf_map === 'object' ? params.deobf_map : null;
+  if (liftedForChain && liftedForChain !== shipped && liftedForChain !== deobfCode) {
+    mapChain.push({ code: liftedForChain });
+  }
+  if (deobfCode && deobfMap) {
+    mapChain.push({ code: deobfCode, map: deobfMap });
+  } else if (liftedForChain && liftedForChain !== shipped && !mapChain.length) {
+    mapChain.push({ code: liftedForChain });
+  }
+
   const built = buildShippedMap({
     shipped,
     file: filename.split('/').pop() || 'shipped.js',
     modules: outModules.map(m => ({ path: m.path, code: m.code, ...(m.map ? { map: m.map } : {}) })),
+    chain: mapChain.length ? mapChain : null,
   });
   const readable = outModules.map(m => ({
     virtualPath: m.path,
-    map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true, map: m.map || null }),
+    map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true, map: m.map || null, chain: mapChain.length ? mapChain : null }),
   }));
   return {
     ok: Boolean(built.map),

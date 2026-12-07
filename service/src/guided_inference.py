@@ -37,6 +37,8 @@ def build_cluster_restoration_schema(
     unit_ids: list[str],
     latent_type_ids: list[str] | None = None,
     callee_symbols: list[str] | None = None,
+    property_families: list[str] | None = None,
+    mode: str = "rewrite",
 ) -> dict[str, Any]:
     """Strict JSON Schema for joint cluster-level translation + top-down callee hinting + domain type naming.
 
@@ -47,16 +49,31 @@ def build_cluster_restoration_schema(
     """
     unit_props: dict[str, Any] = {}
     for uid in unit_ids:
-        unit_props[str(uid)] = {
-            "type": "object",
-            "properties": {
-                "restored_name": {"type": "string", "pattern": JS_ID_PATTERN},
-                "summary": {"type": "string", "minLength": 2, "maxLength": 180},
-                "code": {"type": "string", "minLength": 1},
-            },
-            "required": ["restored_name", "summary", "code"],
-            "additionalProperties": False,
-        }
+        if mode == "rename_manifest":
+            unit_props[str(uid)] = {
+                "type": "object",
+                "properties": {
+                    "restored_name": {"type": "string", "pattern": JS_ID_PATTERN},
+                    "summary": {"type": "string", "minLength": 2, "maxLength": 180},
+                    "renames": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string", "pattern": JS_ID_PATTERN},
+                    },
+                },
+                "required": ["restored_name", "summary", "renames"],
+                "additionalProperties": False,
+            }
+        else:
+            unit_props[str(uid)] = {
+                "type": "object",
+                "properties": {
+                    "restored_name": {"type": "string", "pattern": JS_ID_PATTERN},
+                    "summary": {"type": "string", "minLength": 2, "maxLength": 180},
+                    "code": {"type": "string", "minLength": 1},
+                },
+                "required": ["restored_name", "summary", "code"],
+                "additionalProperties": False,
+            }
 
     type_props = {
         str(tid): {
@@ -107,6 +124,20 @@ def build_cluster_restoration_schema(
                 "required": list(callee_props.keys()),
                 "additionalProperties": False,
             },
+            **(
+                {
+                    "property_names": {
+                        "type": "object",
+                        "properties": {
+                            str(fid): {"type": "string", "pattern": JS_ID_PATTERN}
+                            for fid in property_families
+                        },
+                        "additionalProperties": False,
+                    }
+                }
+                if property_families
+                else {}
+            ),
         },
         "required": ["module_path", "module_summary", "units", "type_names", "callee_hints"],
         "additionalProperties": False,

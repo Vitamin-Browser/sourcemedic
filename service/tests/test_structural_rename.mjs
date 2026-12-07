@@ -188,3 +188,54 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.match(a.code, /\bwindPenalty\b/);
   console.log('PASS FunctionDeclaration.id shadowed by inner local still renames own_renames');
 }
+
+// Family-scoped key_occs: two unrelated structs sharing mangled key `.a` inside ONE function get independent names.
+{
+  const { analyzeRenamableProperties, renameFileProperties } = await import('../src/structural_rename.mjs');
+  const code = 'function box(w,h){var x={a:w};var y={a:h};return x.a+y.a;}console.log(box(3,4));';
+  const spans = { u1: { id: 'u1', start: 0, end: code.indexOf('console.log') } };
+  const info = analyzeRenamableProperties(code, spans);
+  const aFams = info.families.filter((f) => f.key === 'a');
+  assert.equal(aFams.length, 2, `expected 2 separate families for .a, got ${aFams.length}`);
+  const props = [
+    { from: 'a', to: 'width', rank: 3, start: spans.u1.start, end: spans.u1.end, key_occs: aFams[0].unit_occs.u1 },
+    { from: 'a', to: 'height', rank: 3, start: spans.u1.start, end: spans.u1.end, key_occs: aFams[1].unit_occs.u1 },
+  ];
+  const r = renameFileProperties(code, props);
+  assert.match(r.code, /x\.width/);
+  assert.match(r.code, /y\.height/);
+  console.log('PASS family-scoped key_occs renames colliding property keys independently within one unit');
+}
+
+// Compact rename-manifest mode: extracts identifiers and applies deterministic alpha-equivalent renames without code rewrite.
+{
+  const { extractUnitIdentifiers, applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+  const orig = 'function o(t,n){const e=t.fuelBurnKg*t.climbFactor,o=t.headwindKt*n;return extScale({e,o});}';
+  const ids = extractUnitIdentifiers(orig);
+  assert.equal(ids.own, 'o');
+  assert.deepEqual(ids.params, ['t', 'n']);
+  assert.deepEqual(ids.locals.sort(), ['e', 'o']);
+  assert.deepEqual(ids.outer_refs, ['extScale']);
+  const applied = applyUnitRenameManifest(orig, {
+    restored_name: 'computeFlightScore',
+    renames: { t: 'flight', n: 'windFactor', e: 'baseBurn', o: 'windPenalty', extScale: 'scaleScore' },
+  });
+  assert.equal(applied.tier, 'proven');
+  assert.equal(applied.proof, 'exact');
+  assert.equal(applied.own_renames.o, 'computeFlightScore');
+  assert.equal(applied.callee_proposals.extScale, 'scaleScore');
+  assert.match(applied.code, /function o\(flight,windFactor\)/);
+  assert.match(applied.code, /e: baseBurn/);
+  assert.match(applied.code, /o: windPenalty/);
+  console.log('PASS compact rename-manifest applies scope-safe renames deterministically');
+}
+
+// Fallback hardening: callee/property proposals alone elevate tier to names_only instead of dropping to original.
+{
+  const orig = 'function r() { return i(1.15); }';
+  const cand = 'function r() { const x = 1.15; return computeScore(x); }';
+  const a = assessUnit(orig, cand, { allowTested: false });
+  assert.equal(a.tier, 'names_only', `expected names_only when callee proposal salvaged, got ${a.tier}`);
+  assert.equal(a.callee_proposals.i, 'computeScore');
+  console.log('PASS names_only fallback preserves callee_proposals when no local/own rename exists');
+}

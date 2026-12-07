@@ -418,11 +418,400 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     return c;
   }
   const bindingOf = (path, name) => path.scope.getBinding(name);
+
+  // ---- Flow-sensitive local live-range splitting (mini-SSA) -----------------------------------
+  // Closure Compiler ADVANCED and aggressive minifiers reuse local `var`/param slots for unrelated
+  // types in sequence (e.g. `b = document.getElementById(...); b = { i, h, l }; items.push(b);` or
+  // `a = computeRows(); ...; a = JSON.stringify(...); window.u = a;`). Splitting non-captured
+  // local slots on unconditional overwrites prevents false escapes / external-object tainting
+  // across dead live ranges while remaining strictly sound across branches, loops, and try/catch.
+  const slotVersions = new Map(); // Identifier AST node -> number[]
+  const slotNodeTables = new Map(); // Binding -> Map<ver, nodeId>
+  {
+    const cloneEnv = (env) => {
+      const out = new Map();
+      for (const [b, s] of env) out.set(b, new Set(s));
+      return out;
+    };
+    const mergeEnv = (a, b) => {
+      const out = cloneEnv(a);
+      for (const [k, s] of b) {
+        let dst = out.get(k);
+        if (!dst) { dst = new Set(); out.set(k, dst); }
+        for (const v of s) dst.add(v);
+      }
+      return out;
+    };
+    const envChanged = (prev, next) => {
+      for (const [k, s] of next) {
+        const ps = prev.get(k);
+        if (!ps || ps.size !== s.size) return true;
+        for (const v of s) if (!ps.has(v)) return true;
+      }
+      return false;
+    };
+
+    for (const prog of programs) {
+      traverse(prog.ast, {
+        Function(fnPath) {
+          if (!fnPath.node.body || fnPath.node.body.type !== 'BlockStatement') return;
+          let hasHazard = false;
+          fnPath.traverse({
+            Function(inner) { inner.skip(); },
+            WithStatement() { hasHazard = true; },
+            Identifier(ip) {
+              if ((ip.node.name === 'eval' || ip.node.name === 'arguments') && ip.isReferencedIdentifier()) {
+                hasHazard = true;
+              }
+            },
+          });
+          if (hasHazard) return;
+
+          const eligible = new Set();
+          const nodeToBinding = new Map();
+          for (const b of Object.values(fnPath.scope.bindings || {})) {
+            if (b.kind !== 'var' && b.kind !== 'let' && b.kind !== 'param') continue;
+            if (!b.constantViolations?.length || !b.referencePaths?.length) continue;
+            let ok = true;
+            for (const rp of b.referencePaths) {
+              if (rp.getFunctionParent() !== fnPath) { ok = false; break; }
+            }
+            if (!ok) continue;
+            for (const cv of b.constantViolations) {
+              if (cv.getFunctionParent() !== fnPath) { ok = false; break; }
+              if (cv.isAssignmentExpression()) {
+                if (!t.isIdentifier(cv.node.left)) { ok = false; break; }
+              } else if (cv.isVariableDeclarator()) {
+                if (!t.isIdentifier(cv.node.id)) { ok = false; break; }
+              } else if (cv.isUpdateExpression()) {
+                if (!t.isIdentifier(cv.node.argument)) { ok = false; break; }
+              } else if (cv.isForOfStatement() || cv.isForInStatement()) {
+                const l = cv.node.left;
+                if (!t.isIdentifier(l) && !(t.isVariableDeclaration(l) && l.declarations.length === 1 && t.isIdentifier(l.declarations[0].id))) {
+                  ok = false; break;
+                }
+              } else {
+                ok = false; break;
+              }
+            }
+            if (!ok) continue;
+            eligible.add(b);
+            if (t.isIdentifier(b.identifier)) nodeToBinding.set(b.identifier, b);
+            for (const rp of b.referencePaths) if (t.isIdentifier(rp.node)) nodeToBinding.set(rp.node, b);
+            for (const cv of b.constantViolations) {
+              if (cv.isAssignmentExpression() && t.isIdentifier(cv.node.left)) nodeToBinding.set(cv.node.left, b);
+              else if (cv.isVariableDeclarator() && t.isIdentifier(cv.node.id)) nodeToBinding.set(cv.node.id, b);
+              else if (cv.isUpdateExpression() && t.isIdentifier(cv.node.argument)) nodeToBinding.set(cv.node.argument, b);
+              else if (cv.isForOfStatement() || cv.isForInStatement()) {
+                const l = cv.node.left;
+                if (t.isIdentifier(l)) nodeToBinding.set(l, b);
+                else if (t.isVariableDeclaration(l) && t.isIdentifier(l.declarations[0]?.id)) nodeToBinding.set(l.declarations[0].id, b);
+              }
+            }
+          }
+          if (!eligible.size) return;
+
+          const nextVer = new Map(); // Binding -> number
+          const writeVer = new Map(); // AST node -> number
+          const record = (idNode, vers) => {
+            if (!idNode || !vers?.size) return;
+            let cur = slotVersions.get(idNode);
+            if (!cur) { cur = []; slotVersions.set(idNode, cur); }
+            for (const v of vers) if (!cur.includes(v)) cur.push(v);
+          };
+          const kill = (b, idNode, env) => {
+            let ver = writeVer.get(idNode);
+            if (ver === undefined) {
+              ver = (nextVer.get(b) || 0) + 1;
+              nextVer.set(b, ver);
+              writeVer.set(idNode, ver);
+            }
+            record(idNode, new Set([ver]));
+            env.set(b, new Set([ver]));
+          };
+
+          const initEnv = new Map();
+          for (const b of eligible) {
+            initEnv.set(b, new Set([0]));
+            if (b.kind === 'param' && t.isIdentifier(b.identifier)) record(b.identifier, new Set([0]));
+          }
+
+          const loopStack = [];
+
+          const walkExpr = (n, env) => {
+            if (!n || typeof n !== 'object') return env;
+            if (t.isFunction(n) || t.isClass(n)) return env;
+            if (t.isIdentifier(n)) {
+              const b = nodeToBinding.get(n);
+              if (b) record(n, env.get(b));
+              return env;
+            }
+            if (t.isAssignmentExpression(n)) {
+              const lb = t.isIdentifier(n.left) ? nodeToBinding.get(n.left) : null;
+              if (n.operator === '=' && lb) {
+                env = walkExpr(n.right, env);
+                kill(lb, n.left, env);
+                return env;
+              }
+              if (lb) {
+                record(n.left, env.get(lb));
+                env = walkExpr(n.right, env);
+                return env;
+              }
+              env = walkExpr(n.left, env);
+              return walkExpr(n.right, env);
+            }
+            if (t.isUpdateExpression(n)) {
+              return walkExpr(n.argument, env);
+            }
+            if (t.isConditionalExpression(n)) {
+              env = walkExpr(n.test, env);
+              const e1 = walkExpr(n.consequent, cloneEnv(env));
+              const e2 = walkExpr(n.alternate, cloneEnv(env));
+              return mergeEnv(e1, e2);
+            }
+            if (t.isLogicalExpression(n)) {
+              env = walkExpr(n.left, env);
+              const eR = walkExpr(n.right, cloneEnv(env));
+              return mergeEnv(env, eR);
+            }
+            if (t.isSequenceExpression(n)) {
+              for (const ex of n.expressions) env = walkExpr(ex, env);
+              return env;
+            }
+            if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
+              env = walkExpr(n.object, env);
+              if (n.computed) env = walkExpr(n.property, env);
+              return env;
+            }
+            if (t.isCallExpression(n) || t.isOptionalCallExpression(n) || t.isNewExpression(n)) {
+              env = walkExpr(n.callee, env);
+              for (const a of n.arguments || []) env = walkExpr(a, env);
+              return env;
+            }
+            if (t.isObjectExpression(n)) {
+              for (const p of n.properties || []) {
+                if (t.isSpreadElement(p)) env = walkExpr(p.argument, env);
+                else if (t.isObjectProperty(p)) {
+                  if (p.computed) env = walkExpr(p.key, env);
+                  env = walkExpr(p.value, env);
+                } else if (t.isObjectMethod(p) && p.computed) {
+                  env = walkExpr(p.key, env);
+                }
+              }
+              return env;
+            }
+            if (t.isArrayExpression(n)) {
+              for (const el of n.elements || []) if (el) env = walkExpr(el, env);
+              return env;
+            }
+            if (t.isTemplateLiteral(n)) {
+              for (const ex of n.expressions || []) env = walkExpr(ex, env);
+              return env;
+            }
+            if (t.isTaggedTemplateExpression(n)) {
+              env = walkExpr(n.tag, env);
+              return walkExpr(n.quasi, env);
+            }
+            if (t.isBinaryExpression(n)) {
+              env = walkExpr(n.left, env);
+              return walkExpr(n.right, env);
+            }
+            if (t.isUnaryExpression(n) || t.isAwaitExpression(n) || t.isYieldExpression(n) || t.isSpreadElement(n)) {
+              return walkExpr(n.argument, env);
+            }
+            if (t.isParenthesizedExpression(n) || t.isTSAsExpression(n) || t.isTSNonNullExpression(n) || t.isTypeCastExpression(n)) {
+              return walkExpr(n.expression, env);
+            }
+            return env;
+          };
+
+          const walkStmt = (n, env) => {
+            if (!n) return { env, term: false };
+            if (t.isBlockStatement(n)) {
+              let cur = env;
+              let term = false;
+              for (const s of n.body) {
+                const r = walkStmt(s, cur);
+                cur = r.env;
+                if (r.term) { term = true; break; }
+              }
+              return { env: cur, term };
+            }
+            if (t.isExpressionStatement(n)) {
+              return { env: walkExpr(n.expression, env), term: false };
+            }
+            if (t.isVariableDeclaration(n)) {
+              let cur = env;
+              for (const d of n.declarations) {
+                if (d.init) {
+                  cur = walkExpr(d.init, cur);
+                  const b = t.isIdentifier(d.id) ? nodeToBinding.get(d.id) : null;
+                  if (b) kill(b, d.id, cur);
+                }
+              }
+              return { env: cur, term: false };
+            }
+            if (t.isReturnStatement(n) || t.isThrowStatement(n)) {
+              return { env: walkExpr(n.argument, env), term: true };
+            }
+            if (t.isBreakStatement(n)) {
+              const ctx = loopStack[loopStack.length - 1];
+              if (ctx) ctx.breaks.push(cloneEnv(env));
+              return { env, term: true };
+            }
+            if (t.isContinueStatement(n)) {
+              const ctx = loopStack[loopStack.length - 1];
+              if (ctx) ctx.continues.push(cloneEnv(env));
+              return { env, term: true };
+            }
+            if (t.isIfStatement(n)) {
+              env = walkExpr(n.test, env);
+              const r1 = walkStmt(n.consequent, cloneEnv(env));
+              const r2 = n.alternate ? walkStmt(n.alternate, cloneEnv(env)) : { env: cloneEnv(env), term: false };
+              if (r1.term && r2.term) return { env: mergeEnv(r1.env, r2.env), term: true };
+              if (r1.term) return { env: r2.env, term: false };
+              if (r2.term) return { env: r1.env, term: false };
+              return { env: mergeEnv(r1.env, r2.env), term: false };
+            }
+            if (t.isForOfStatement(n) || t.isForInStatement(n)) {
+              env = walkExpr(n.right, env);
+              const before = cloneEnv(env);
+              let loopHead = cloneEnv(env);
+              const leftId = t.isIdentifier(n.left) ? n.left
+                : (t.isVariableDeclaration(n.left) && t.isIdentifier(n.left.declarations[0]?.id) ? n.left.declarations[0].id : null);
+              const lb = leftId ? nodeToBinding.get(leftId) : null;
+              let exitEnv = cloneEnv(before);
+              for (let pass = 0; pass < 3; pass++) {
+                const lctx = { breaks: [], continues: [] };
+                loopStack.push(lctx);
+                let bodyEnv = cloneEnv(loopHead);
+                if (lb) kill(lb, leftId, bodyEnv);
+                const r = walkStmt(n.body, bodyEnv);
+                loopStack.pop();
+                let back = r.term ? cloneEnv(loopHead) : r.env;
+                for (const c of lctx.continues) back = mergeEnv(back, c);
+                for (const br of lctx.breaks) exitEnv = mergeEnv(exitEnv, br);
+                if (!r.term) exitEnv = mergeEnv(exitEnv, r.env);
+                const nextHead = mergeEnv(loopHead, back);
+                if (!envChanged(loopHead, nextHead)) { loopHead = nextHead; break; }
+                loopHead = nextHead;
+              }
+              return { env: exitEnv, term: false };
+            }
+            if (t.isForStatement(n)) {
+              let cur = env;
+              if (n.init) cur = t.isVariableDeclaration(n.init) ? walkStmt(n.init, cur).env : walkExpr(n.init, cur);
+              let loopHead = cloneEnv(cur);
+              let exitEnv = cloneEnv(cur);
+              for (let pass = 0; pass < 3; pass++) {
+                const lctx = { breaks: [], continues: [] };
+                loopStack.push(lctx);
+                let testEnv = n.test ? walkExpr(n.test, cloneEnv(loopHead)) : cloneEnv(loopHead);
+                exitEnv = mergeEnv(exitEnv, testEnv);
+                const r = walkStmt(n.body, cloneEnv(testEnv));
+                loopStack.pop();
+                let back = r.term ? cloneEnv(loopHead) : r.env;
+                for (const c of lctx.continues) back = mergeEnv(back, c);
+                if (n.update) back = walkExpr(n.update, back);
+                for (const br of lctx.breaks) exitEnv = mergeEnv(exitEnv, br);
+                const nextHead = mergeEnv(loopHead, back);
+                if (!envChanged(loopHead, nextHead)) { loopHead = nextHead; break; }
+                loopHead = nextHead;
+              }
+              return { env: exitEnv, term: false };
+            }
+            if (t.isWhileStatement(n) || t.isDoWhileStatement(n)) {
+              let loopHead = cloneEnv(env);
+              let exitEnv = cloneEnv(env);
+              for (let pass = 0; pass < 3; pass++) {
+                const lctx = { breaks: [], continues: [] };
+                loopStack.push(lctx);
+                let cur = n.type === 'WhileStatement' ? walkExpr(n.test, cloneEnv(loopHead)) : cloneEnv(loopHead);
+                if (n.type === 'WhileStatement') exitEnv = mergeEnv(exitEnv, cur);
+                const r = walkStmt(n.body, cur);
+                loopStack.pop();
+                let back = r.term ? cloneEnv(loopHead) : r.env;
+                for (const c of lctx.continues) back = mergeEnv(back, c);
+                if (n.type === 'DoWhileStatement') { back = walkExpr(n.test, back); exitEnv = mergeEnv(exitEnv, back); }
+                for (const br of lctx.breaks) exitEnv = mergeEnv(exitEnv, br);
+                const nextHead = mergeEnv(loopHead, back);
+                if (!envChanged(loopHead, nextHead)) { loopHead = nextHead; break; }
+                loopHead = nextHead;
+              }
+              return { env: exitEnv, term: false };
+            }
+            if (t.isTryStatement(n)) {
+              const before = cloneEnv(env);
+              const rTry = walkStmt(n.block, cloneEnv(before));
+              let merged = mergeEnv(before, rTry.env);
+              if (n.handler) {
+                const rCatch = walkStmt(n.handler.body, cloneEnv(merged));
+                merged = mergeEnv(merged, rCatch.env);
+              }
+              if (n.finalizer) {
+                const rFin = walkStmt(n.finalizer, cloneEnv(merged));
+                return { env: rFin.env, term: rFin.term };
+              }
+              return { env: merged, term: false };
+            }
+            if (t.isSwitchStatement(n)) {
+              env = walkExpr(n.discriminant, env);
+              let cur = cloneEnv(env);
+              let out = cloneEnv(env);
+              const lctx = { breaks: [], continues: [] };
+              loopStack.push(lctx);
+              for (const cs of n.cases) {
+                if (cs.test) cur = walkExpr(cs.test, cur);
+                cur = mergeEnv(env, cur);
+                for (const s of cs.consequent) {
+                  const r = walkStmt(s, cur);
+                  cur = r.env;
+                  if (r.term) break;
+                }
+                out = mergeEnv(out, cur);
+              }
+              loopStack.pop();
+              for (const br of lctx.breaks) out = mergeEnv(out, br);
+              return { env: out, term: false };
+            }
+            if (t.isLabeledStatement(n)) return walkStmt(n.body, env);
+            return { env, term: false };
+          };
+
+          walkStmt(fnPath.node.body, initEnv);
+        },
+      });
+    }
+  }
+
   const varNode = (binding) => {
     const table = inCtx(binding.identifier, bindingNode, 'bindings');
     let n = table.get(binding);
     if (n === undefined) { n = node(); table.set(binding, n); }
     return n;
+  };
+  const varNodeVer = (binding, ver) => {
+    if (!ver) return varNode(binding);
+    const outer = inCtx(binding.identifier, slotNodeTables, 'slotBindings');
+    let vm = outer.get(binding);
+    if (!vm) { vm = new Map(); outer.set(binding, vm); }
+    let n = vm.get(ver);
+    if (n === undefined) { n = node(); vm.set(ver, n); }
+    return n;
+  };
+  const varNodeAt = (binding, idNode) => {
+    const vers = idNode ? slotVersions.get(idNode) : null;
+    if (!vers || !vers.length) return varNode(binding);
+    if (vers.length === 1) return varNodeVer(binding, vers[0]);
+    const m = node();
+    for (const v of vers) edge(varNodeVer(binding, v), m);
+    return m;
+  };
+  const assignVarAt = (binding, idNode, from) => {
+    const vers = idNode ? slotVersions.get(idNode) : null;
+    if (!vers || !vers.length) { edge(from, varNode(binding)); return; }
+    for (const v of vers) edge(from, varNodeVer(binding, v));
   };
   const keyOf = (n, computed) => {
     if (!computed) return t.isIdentifier(n) || t.isPrivateName(n) ? (n.name ?? n.id?.name) : t.isStringLiteral(n) ? n.value : t.isNumericLiteral(n) ? '[]' : null;
@@ -517,7 +906,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (t.isIdentifier(e) && e.name !== 'undefined') {
       const b = bindingOf(path, e.name);
       if (b && reqBindings.has(b)) { requireUsed(path); direct = topNode; }
-      else if (b) direct = varNode(b);
+      else if (b) direct = varNodeAt(b, e);
     }
     else if (t.isThisExpression(e)) direct = thisAt(path);
     if (direct !== undefined) { cache.set(e, direct); return direct; }
@@ -531,7 +920,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (t.isIdentifier(e)) {
       if (e.name === 'undefined') return;
       const b = bindingOf(path, e.name);
-      if (b) edge(varNode(b), out);
+      if (b) edge(varNodeAt(b, e), out);
       else if (e.name === 'eval' || e.name === 'Function') {
         // Reading `Function.prototype`, `x instanceof Function` or `typeof eval` compiles nothing;
         // any other use may hand the compiler to code the analysis cannot see.
@@ -766,7 +1155,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     clonedNodes += v.size;
     v.clones = (v.clones ?? 0) + 1;
     const ctx = { root: v.fn.node, parent: v.ctx ?? null, caller: rec.ctx ?? null, depth: Math.max(rec.ctx?.depth ?? 0, v.ctx?.depth ?? 0) + 1,
-      evals: new Map(), bindings: new Map(), fns: new Map(), classes: new Map(), gens: new Map() };
+      evals: new Map(), bindings: new Map(), slotBindings: new Map(), fns: new Map(), classes: new Map(), gens: new Map() };
     return withCtx(ctx, () => {
       const c = functionOf(v.fn);
       c.cloneOf = v;
@@ -899,7 +1288,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (!n) return;
     if (t.isIdentifier(n)) {
       const b = bindingOf(target, n.name);
-      if (b) edge(from, varNode(b));
+      if (b) assignVarAt(b, n, from);
       else if (scriptGlobals.has(n.name)) edge(from, varNode(scriptGlobals.get(n.name))); // another script's global
       else escapeNode(from); // a global
       return;

@@ -124,7 +124,8 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
                 connected[nm] = unit_known[next(iter(tids))]
     pack["connected_names"] = dict(list({k: v for k, v in connected.items() if k in mentioned}.items())[:MAX_CONNECTED])
     renamable_keys = {p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")}
-    prop_scope = renamable_keys | mentioned
+    renamable_fams = {p["family"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")}
+    prop_scope = renamable_keys | renamable_fams | mentioned
     merged_props = {**(pack.get("known_prop_names") or {}), **(known_prop_names or {})}
     if merged_props:
         pack["known_prop_names"] = dict(list({k: v for k, v in merged_props.items() if k in prop_scope}.items())[:32])
@@ -148,6 +149,7 @@ class StructuralRestorer:
         allow_tested: bool = True,
         temperature: float = 0.0,
         indexes: list[Any] | None = None,
+        cluster_mode: str | None = None,
     ) -> None:
         """`indexes`: resolvers of known units (`unit_fingerprint.createResolver` specs): library
         index files, recovery caches, remote index services. A spec with `publish: true` receives
@@ -163,13 +165,28 @@ class StructuralRestorer:
         self.allow_tested = bool(allow_tested)
         self.temperature = float(temperature)
         self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama", "gemini")
+        raw_mode = str(cluster_mode or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "rewrite").strip().lower()
+        self.cluster_mode = raw_mode if raw_mode in ("rewrite", "rename_manifest", "auto") else "rewrite"
 
-    def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None) -> dict[str, Any]:
+    def _effective_cluster_mode(self, pack: dict[str, Any]) -> str:
+        if self.cluster_mode == "rename_manifest":
+            return "rename_manifest"
+        if self.cluster_mode == "auto":
+            for u in pack.get("units") or []:
+                c = str(u.get("code") or "")
+                if re.search(r"while\s*\(\s*(?:!!\[\]|true|1)\s*\)\s*\{\s*switch", c) or c.count("_0x") >= 6:
+                    return "rewrite"
+            return "rename_manifest"
+        return "rewrite"
+
+    def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None, *, mode: str = "rewrite") -> dict[str, Any]:
         schema = (
             build_cluster_restoration_schema(
                 unit_ids=unit_ids,
                 latent_type_ids=[t["id"] for t in (pack.get("latent_types") or [])],
                 callee_symbols=[c["emitted"] for c in (pack.get("external_callees_to_name") or [])],
+                property_families=[p["family"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")],
+                mode=mode,
             )
             if self.use_guided
             else None
@@ -178,7 +195,10 @@ class StructuralRestorer:
         # while medium/large clusters always have generous headroom for valid JSON output.
         requested = set(unit_ids)
         unit_chars = sum(len(u.get("code") or "") for u in (pack.get("units") or []) if u.get("unit_id") in requested)
-        call_max_tokens = min(self.max_tokens, max(2560, int(unit_chars * 1.5) + 1800))
+        if mode == "rename_manifest":
+            call_max_tokens = min(self.max_tokens, max(2048, 420 * len(unit_ids) + 1200))
+        else:
+            call_max_tokens = min(self.max_tokens, max(2560, int(unit_chars * 1.5) + 1800))
         try:
             samples = self.client.sample_json(
                 messages=messages,
@@ -201,6 +221,26 @@ class StructuralRestorer:
 
     def _assess(self, unit: dict[str, Any], original: str, candidate: Any, *, renamable_keys: list[str] | None = None) -> dict[str, Any]:
         cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
+        cand_renames = candidate.get("renames") if isinstance(candidate, dict) and isinstance(candidate.get("renames"), dict) else None
+        if (not isinstance(cand_code, str) or not cand_code.strip()) and (cand_renames is not None or (isinstance(candidate, dict) and candidate.get("restored_name"))):
+            req: dict[str, Any] = {
+                "unit_id": unit["unit_id"],
+                "orig_code": original,
+                "manifest": {
+                    "restored_name": candidate.get("restored_name"),
+                    "renames": cand_renames or {},
+                    "prop_renames": candidate.get("prop_renames") if isinstance(candidate.get("prop_renames"), dict) else {},
+                },
+            }
+            if renamable_keys is not None:
+                req["renamable_keys"] = renamable_keys
+            v = self.rpc.call("structural-apply-unit-renames", req)
+            if not v.get("ok"):
+                return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
+                        "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "internal", "message": str(v.get("error"))}],
+                        "feedback": ""}
+            v["summary"] = candidate.get("summary") if isinstance(candidate, dict) else None
+            return v
         if not isinstance(cand_code, str) or not cand_code.strip():
             message = "No code was returned for this unit."
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
@@ -353,6 +393,11 @@ class StructuralRestorer:
         property_renames: dict[str, dict[str, Any]] = {}
         known_prop_names: dict[str, str] = {}
         known_prop_rank: dict[str, int] = {}
+        family_info: dict[str, dict[str, Any]] = {
+            f["family"]: f
+            for f in (prep.get("renamable_property_families") or [])
+            if isinstance(f, dict) and f.get("family") and f.get("key")
+        }
         known_connected: dict[str, dict[str, Any]] = {}
         unit_known: dict[str, dict[str, Any]] = {}
         callee_hints_store: dict[str, list[dict[str, Any]]] = {}
@@ -576,8 +621,9 @@ class StructuralRestorer:
         def process_cluster(cid: str, pack: dict[str, Any]) -> dict[str, Any]:
             units = pack["units"]
             unit_ids = [u["unit_id"] for u in units]
-            messages = build_cluster_messages(pack)
-            sample = self._sample(messages, unit_ids, pack, screenshot_path)
+            c_mode = self._effective_cluster_mode(pack)
+            messages = build_cluster_messages(pack, mode=c_mode)
+            sample = self._sample(messages, unit_ids, pack, screenshot_path, mode=c_mode)
             local_calls = 1
             local_repairs = 0
             local_prompt_tokens = sample.get("prompt_tokens", 0)
@@ -602,7 +648,7 @@ class StructuralRestorer:
                 if not weak:
                     break
                 history = history + [{"role": "user", "content": build_repair_message([assessed[uid]["feedback"] for uid in weak], weak)}]
-                retry = self._sample(history, weak, pack, screenshot_path)
+                retry = self._sample(history, weak, pack, screenshot_path, mode=c_mode)
                 local_calls += 1
                 local_repairs += 1
                 local_prompt_tokens += retry.get("prompt_tokens", 0)
@@ -696,6 +742,24 @@ class StructuralRestorer:
                         newly_named_types.append(str(tname))
                         stats["types_named"] += 1
 
+                for fid, pname in (parsed.get("property_names") or {}).items():
+                    finfo = family_info.get(str(fid))
+                    if not finfo or not isinstance(pname, str) or not re.fullmatch(r"[A-Za-z_$][\w$]*", pname):
+                        continue
+                    orig_k = finfo["key"]
+                    if pname == orig_k:
+                        continue
+                    u_occs = finfo.get("unit_occs") or {}
+                    if u_occs:
+                        for f_uid, occs in u_occs.items():
+                            property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
+                                "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                            }
+                    else:
+                        property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+                    known_prop_names[str(fid)] = pname
+                    known_prop_rank[str(fid)] = 3
+
                 cluster_gain = bool(newly_named_types)
                 for uid in unit_ids:
                     if record(cid, uid, assessed[uid]):
@@ -762,6 +826,8 @@ class StructuralRestorer:
                 "filename": filename,
                 "default_virtual_path": default_vp,
                 "lifted_code": lifted_code,
+                "deobf_code": prep.get("deobf_code"),
+                "deobf_map": prep.get("deobf_map"),
                 "modules": modules,
                 "unit_results": unit_results,
                 "unit_spans": unit_spans,

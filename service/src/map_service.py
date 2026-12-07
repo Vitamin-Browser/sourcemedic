@@ -48,6 +48,7 @@ ALLOWED_MAP_FIELDS = frozenset({
     "max_revisits",
     "max_repairs",
     "allow_tested",
+    "cluster_mode",
     "prior",
     "index",
 })
@@ -164,9 +165,11 @@ def validate_map_request(body: dict[str, Any]) -> None:
         raise BadRequestError("unknown map option: " + ", ".join(sorted(unknown)))
     if not isinstance(body.get("code"), str) or not body["code"].strip():
         raise BadRequestError("code must be a nonempty string")
-    for field in ("filename", "parity_harness", "screenshot_data_url"):
+    for field in ("filename", "parity_harness", "screenshot_data_url", "cluster_mode"):
         if field in body and not isinstance(body[field], str):
             raise BadRequestError(f"{field}_must_be_string")
+    if "cluster_mode" in body and body["cluster_mode"] not in ("rewrite", "rename_manifest", "auto"):
+        raise BadRequestError("cluster_mode must be one of rewrite, rename_manifest, auto")
     for field in ("verify_parity", "allow_tested"):
         if field in body and not isinstance(body[field], bool):
             raise BadRequestError(f"{field}_must_be_boolean")
@@ -239,10 +242,12 @@ class MapService:
         indexes: list[dict[str, Any]] | None = None,
         index_dir: str = "",
         index_read_only: set[str] | None = None,
+        cluster_mode: str = "rewrite",
     ) -> None:
         self.get_client = get_client
         self.mock_mode = bool(mock_mode)
         self.max_tokens = int(max_tokens)
+        self.cluster_mode = str(cluster_mode or "rewrite")
         self.provenance = dict(provenance or {})
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
         # Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.
@@ -323,6 +328,7 @@ class MapService:
                     max_repairs=int(body.get("max_repairs", 1)),
                     allow_tested=bool(body.get("allow_tested", True)),
                     indexes=self.indexes_for(body),
+                    cluster_mode=str(body.get("cluster_mode") or self.cluster_mode),
                 )
                 restored = restorer.restore_app(
                     [{"code": requests[i]["code"], "filename": str(requests[i].get("filename") or "app.js"),
@@ -418,6 +424,7 @@ class MapService:
                         max_repairs=int(body.get("max_repairs", 1)),
                         allow_tested=bool(body.get("allow_tested", True)),
                         indexes=self.indexes_for(body),
+                        cluster_mode=str(body.get("cluster_mode") or self.cluster_mode),
                     )
                     res = restorer.restore_asset(
                         code,

@@ -292,7 +292,7 @@ export function pairsFromMap(map, fromTokens, toTokens) {
  * ends at an intermediate text (deobfuscated or unbundled code), it is composed with an alignment
  * of that intermediate to the shipped code. Without a map the recovered code is aligned directly.
  */
-export function pairWithShipped(recTokens, shipTokens, shipped, map) {
+export function pairWithShipped(recTokens, shipTokens, shipped, map, chainTarget = null) {
   const content = map?.sourcesContent?.length === 1 ? map.sourcesContent[0] : null;
   if (content != null) {
     if (content === shipped) {
@@ -302,7 +302,30 @@ export function pairWithShipped(recTokens, shipTokens, shipped, map) {
     const midTokens = lexJs(content);
     if (midTokens) {
       const toMid = new Map(pairsFromMap(map, recTokens, midTokens));
-      const midToShip = new Map(alignTokens(midTokens, shipTokens));
+      let midToShip;
+      if (chainTarget && content === chainTarget.code) {
+        midToShip = chainTarget.toShip;
+      } else if (chainTarget) {
+        const cached = chainTarget.cache.get(content);
+        if (cached) {
+          midToShip = cached;
+        } else {
+          const m2c = alignTokens(midTokens, chainTarget.tokens);
+          const composed = new Map();
+          for (const [mi, ci] of m2c) {
+            const si = chainTarget.toShip.get(ci);
+            if (si !== undefined && compatible(midTokens[mi], shipTokens[si])) composed.set(mi, si);
+          }
+          // Fill any mid tokens not covered by the chain via direct alignment to shipped.
+          for (const [mi, si] of mergeMonotone([...composed.entries()], alignTokens(midTokens, shipTokens))) {
+            if (!composed.has(mi)) composed.set(mi, si);
+          }
+          chainTarget.cache.set(content, composed);
+          midToShip = composed;
+        }
+      } else {
+        midToShip = new Map(alignTokens(midTokens, shipTokens));
+      }
       const pairs = [];
       for (const [ri, mi] of toMid) {
         const si = midToShip.get(mi);
@@ -313,7 +336,44 @@ export function pairWithShipped(recTokens, shipTokens, shipped, map) {
       return { pairs: mergeMonotone(pairs, direct), method: 'composed' };
     }
   }
+  if (chainTarget) {
+    const r2c = alignTokens(recTokens, chainTarget.tokens);
+    const pairs = [];
+    for (const [ri, ci] of r2c) {
+      const si = chainTarget.toShip.get(ci);
+      if (si !== undefined && compatible(recTokens[ri], shipTokens[si])) pairs.push([ri, si]);
+    }
+    return { pairs: mergeMonotone(pairs, alignTokens(recTokens, shipTokens)), method: 'composed' };
+  }
   return { pairs: alignTokens(recTokens, shipTokens), method: 'aligned' };
+}
+
+function buildChainTarget(shipTokens, shipped, chain = []) {
+  const hops = (Array.isArray(chain) ? chain : []).filter((h) => h && typeof h.code === 'string' && h.code);
+  if (!hops.length) return null;
+  const last = hops[hops.length - 1];
+  let curTokens = lexJs(last.code);
+  if (!curTokens?.length) return null;
+  let toShip = new Map(pairWithShipped(curTokens, shipTokens, shipped, last.map || null).pairs);
+  for (let h = hops.length - 2; h >= 0; h--) {
+    const prevTokens = lexJs(hops[h].code);
+    if (!prevTokens?.length) return null;
+    const prevToCur = hops[h].map
+      ? pairWithShipped(prevTokens, curTokens, hops[h + 1].code, hops[h].map).pairs
+      : alignTokens(prevTokens, curTokens);
+    const next = new Map();
+    for (const [pi, ci] of prevToCur) {
+      const si = toShip.get(ci);
+      if (si !== undefined && compatible(prevTokens[pi], shipTokens[si])) next.set(pi, si);
+    }
+    // Fill gaps directly against shipped without crossing composed anchors.
+    for (const [pi, si] of mergeMonotone([...next.entries()], alignTokens(prevTokens, shipTokens))) {
+      if (!next.has(pi)) next.set(pi, si);
+    }
+    curTokens = prevTokens;
+    toShip = next;
+  }
+  return { tokens: curTokens, code: hops[0].code, toShip, cache: new Map() };
 }
 
 function mergeMonotone(primary, extra) {
@@ -342,16 +402,17 @@ function mergeMonotone(primary, extra) {
  * to the shipped code or to an intermediate text. Returns `{ map, report }`; `map` is null when
  * nothing aligned.
  */
-export function buildShippedMap({ shipped, file, modules }) {
+export function buildShippedMap({ shipped, file, modules, chain = null }) {
   const shippedTokens = lexJs(shipped);
   if (!shippedTokens) return { map: null, report: { ok: false, error: 'shipped_code_not_lexable' } };
+  const chainTarget = chain ? buildChainTarget(shippedTokens, shipped, chain) : null;
   const gen = new GenMapping({ file: file || undefined });
   const claimed = new Map(); // shipped token index -> [moduleIndex, recovered token]
   const perModule = [];
   modules.forEach((mod, mi) => {
     const recTokens = lexJs(mod.code);
     if (!recTokens) { perModule.push({ path: mod.path, error: 'recovered_code_not_lexable' }); return; }
-    const { pairs, method } = pairWithShipped(recTokens, shippedTokens, shipped, mod.map);
+    const { pairs, method } = pairWithShipped(recTokens, shippedTokens, shipped, mod.map, chainTarget);
     let added = 0;
     for (const [ri, si] of pairs) {
       if (claimed.has(si)) continue;
@@ -379,13 +440,14 @@ export function buildShippedMap({ shipped, file, modules }) {
 }
 
 /** Reverse map: one recovered file (generated) back to the shipped asset (source). */
-export function buildReadableMap({ recovered, recoveredPath, shipped, shippedPath, includeShippedContent = true, map = null }) {
+export function buildReadableMap({ recovered, recoveredPath, shipped, shippedPath, includeShippedContent = true, map = null, chain = null }) {
   const recTokens = lexJs(recovered);
   const shipTokens = lexJs(shipped);
   if (!recTokens || !shipTokens) return null;
+  const chainTarget = chain ? buildChainTarget(shipTokens, shipped, chain) : null;
   const gen = new GenMapping({ file: recoveredPath || undefined });
   if (includeShippedContent) setSourceContent(gen, shippedPath, shipped);
-  for (const [ri, si] of pairWithShipped(recTokens, shipTokens, shipped, map).pairs) {
+  for (const [ri, si] of pairWithShipped(recTokens, shipTokens, shipped, map, chainTarget).pairs) {
     const rec = recTokens[ri];
     const st = shipTokens[si];
     const mapping = { generated: { line: rec.line, column: rec.column }, source: shippedPath, original: { line: st.line, column: st.column } };

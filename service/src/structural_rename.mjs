@@ -218,7 +218,28 @@ function applyLocalRenames(origCode, salvage) {
   }
   const code = Object.keys(applied).length ? print(ast) : origCode;
   const check = checkJsFormalEquivalence(origCode, code);
-  if (!check.formally_equivalent) return { code: origCode, applied: {}, rejected: { ...rejected, '*': { reason: firstUnsat(check) } } };
+  if (!check.formally_equivalent) {
+    // Do not discard all valid local renames when a single rename caused the equivalence mismatch:
+    // retry each candidate rename individually against `origCode`.
+    if (Object.keys(applied).length > 1) {
+      let curCode = origCode;
+      const keptApplied = {};
+      const keptRejected = { ...rejected };
+      for (const [from, to] of Object.entries(applied)) {
+        const single = applyUnitRenameManifest(curCode, { renames: { [from]: to } });
+        if (single.tier === 'proven' && single.code !== curCode && checkJsFormalEquivalence(origCode, single.code).formally_equivalent) {
+          curCode = single.code;
+          keptApplied[from] = to;
+        } else {
+          keptRejected[from] = { reason: firstUnsat(check), proposed: to };
+        }
+      }
+      if (Object.keys(keptApplied).length) {
+        return { code: curCode, applied: keptApplied, rejected: keptRejected };
+      }
+    }
+    return { code: origCode, applied: {}, rejected: { ...rejected, '*': { reason: firstUnsat(check) } } };
+  }
   return { code, applied, rejected };
 }
 
@@ -509,8 +530,16 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
   // Names from the rewrite, whatever its structure.
   const salvage = salvageNames(origCode, candCode);
   const named = salvage ? applyLocalRenames(origCode, salvage) : { code: origCode, applied: {}, rejected: {} };
+  const hasSalvaged = Boolean(
+    salvage && (
+      Object.keys(named.applied).length ||
+      Object.keys(salvage.own).length ||
+      Object.keys(salvage.callee).length ||
+      Object.keys(result.prop_proposals || {}).length
+    )
+  );
   Object.assign(result, {
-    tier: salvage && (Object.keys(named.applied).length || Object.keys(salvage.own).length) ? 'names_only' : 'original',
+    tier: hasSalvaged ? 'names_only' : 'original',
     code: named.code, own_renames: salvage?.own || {}, callee_proposals: salvage?.callee || {},
     local_renames: named.applied, rejected_names: named.rejected,
   });
@@ -819,10 +848,10 @@ function propertySites(ast) {
   const jsxAttributes = new Set();
   const otherStrings = new Set();
   const keyAt = new Set();
-  const add = (node, shorthand = false) => {
+  const add = (node, shorthand = false, meta = null) => {
     if (!node || node.start == null) return;
-    if (t.isIdentifier(node)) sites.push({ start: node.start, end: node.end, name: node.name, quoted: false, shorthand });
-    else if (t.isStringLiteral(node)) sites.push({ start: node.start + 1, end: node.end - 1, name: node.value, quoted: true, shorthand: false });
+    if (t.isIdentifier(node)) sites.push({ start: node.start, end: node.end, name: node.name, quoted: false, shorthand, ...(meta || {}) });
+    else if (t.isStringLiteral(node)) sites.push({ start: node.start + 1, end: node.end - 1, name: node.value, quoted: true, shorthand: false, ...(meta || {}) });
     else return;
     keyAt.add(node.start);
   };
@@ -834,8 +863,10 @@ function propertySites(ast) {
     },
     'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
       const n = path.node;
-      if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key); return; }
-      add(n.key, Boolean(n.shorthand));
+      const isObjLit = path.isObjectProperty() && path.parent?.type === 'ObjectExpression' && path.parent.start != null && path.parent.end != null;
+      const meta = isObjLit ? { isObjLit: true, objStart: path.parent.start, objEnd: path.parent.end } : null;
+      if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key, false, meta); return; }
+      add(n.key, Boolean(n.shorthand), meta);
     },
     JSXAttribute(path) { if (t.isJSXIdentifier(path.node.name)) jsxAttributes.add(path.node.name.name); },
     StringLiteral(path) { if (!keyAt.has(path.node.start)) otherStrings.add(path.node.value); },
@@ -952,6 +983,46 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
   }
 
   const spans = Object.values(unitSpans || {}).filter((sp) => sp && sp.end > sp.start);
+  // Precompute ordered site positions per (unitId, key) so colliding families of the same key
+  // inside one function can be targeted unambiguously by occurrence index (`unit_occs`).
+  const sitesByUnitKey = new Map(); // `${uid}\0${key}` -> sorted start offsets
+  for (const sp of spans) {
+    for (const s of info.sites) {
+      if (s.start >= sp.start && s.start < sp.end) {
+        const uk = `${sp.id}\0${s.name}`;
+        let arr = sitesByUnitKey.get(uk);
+        if (!arr) { arr = []; sitesByUnitKey.set(uk, arr); }
+        arr.push(s.start);
+      }
+    }
+  }
+  for (const arr of sitesByUnitKey.values()) arr.sort((a, b) => a - b);
+
+  const siteMetaByStart = new Map();
+  for (const s of info.sites) {
+    siteMetaByStart.set(s.start, s);
+    if (s.quoted) siteMetaByStart.set(s.start - 1, s);
+  }
+  const sampleForFamily = (fSites) => {
+    // Prefer an object-literal initializer site (`{ h: "2026-11-18", day: "Wednesday" }`) over a
+    // bare property read (`k.h`) so the LLM sees sibling keys and literal values.
+    let chosen = fSites[0];
+    let chosenMeta = siteMetaByStart.get(chosen.start) || null;
+    for (const s of fSites) {
+      const m = siteMetaByStart.get(s.start);
+      if (m?.isObjLit) { chosen = s; chosenMeta = m; break; }
+    }
+    const pos = chosen.start;
+    if (chosenMeta?.isObjLit) {
+      const s = Math.max(chosenMeta.objStart, pos - 14);
+      const e = Math.min(chosenMeta.objEnd, pos + 58);
+      return code.slice(s, e).replace(/\s+/g, ' ').trim();
+    }
+    const s = Math.max(0, pos - 16);
+    const e = Math.min(code.length, pos + 24);
+    return code.slice(s, e).replace(/\s+/g, ' ').trim();
+  };
+
   const families = [];
   const byUnit = {};
   found.forEach((f, i) => {
@@ -961,17 +1032,30 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     if (av && av.size) {
       aliasHint = [...av.entries()].sort((a, b) => b[1] - a[1])[0][0];
     }
+    const unitOccs = {};
+    for (const sp of spans) {
+      const unitSites = f.sites.filter((x) => x.start >= sp.start && x.start < sp.end);
+      if (!unitSites.length) continue;
+      const allPos = sitesByUnitKey.get(`${sp.id}\0${f.key}`) || [];
+      const occs = [];
+      for (const x of unitSites) {
+        const rawPos = x.quoted ? x.start - 1 : x.start;
+        const idx = allPos.indexOf(x.start) >= 0 ? allPos.indexOf(x.start) : allPos.indexOf(rawPos);
+        if (idx >= 0 && !occs.includes(idx)) occs.push(idx);
+      }
+      unitOccs[sp.id] = occs;
+    }
     const rec = {
       family: `f${i}`,
       key: f.key,
       sites: f.sites.length,
+      sample: sampleForFamily(f.sites),
       ...(aliasHint ? { alias_hint: aliasHint } : {}),
+      ...(Object.keys(unitOccs).length ? { unit_occs: unitOccs } : {}),
     };
     families.push(rec);
-    for (const sp of spans) {
-      if (f.sites.some((x) => x.start >= sp.start && x.start < sp.end)) {
-        (byUnit[sp.id] ||= []).push(rec);
-      }
+    for (const uid of Object.keys(unitOccs)) {
+      (byUnit[uid] ||= []).push(rec);
     }
   });
   for (const uid of Object.keys(byUnit)) {
@@ -1053,7 +1137,18 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
   for (const p of proposals) {
     if (!p || p.from === p.to) continue;
     const file = p.file ?? 0;
-    const of = (byKey.get(p.from) || []).filter((i) => p.start == null || families[i].sites.some((x) => x.file === file && x.start >= p.start && x.start < p.end));
+    let of = (byKey.get(p.from) || []).filter((i) => p.start == null || families[i].sites.some((x) => x.file === file && x.start >= p.start && x.start < p.end));
+    if (of.length > 1 && p.start != null && Array.isArray(p.key_occs) && p.key_occs.length) {
+      const inUnit = (infos[file]?.sites || [])
+        .filter((s) => s.name === p.from && s.start >= p.start && s.start < p.end)
+        .map((s) => s.start)
+        .sort((a, b) => a - b);
+      const wantedPos = new Set(p.key_occs.map((k) => inUnit[k]).filter((pos) => pos !== undefined));
+      if (wantedPos.size) {
+        const narrowed = of.filter((i) => families[i].sites.some((x) => x.file === file && (wantedPos.has(x.start) || (x.quoted && wantedPos.has(x.start - 1)))));
+        if (narrowed.length) of = narrowed;
+      }
+    }
     if (!of.length) { skipped[p.from] ||= infos.some((info) => info.names.has(p.from)) ? 'no_site_in_unit' : 'not_a_property'; continue; }
     for (const i of of) vote(i, p.to, p.rank ?? 0);
   }
@@ -1146,4 +1241,252 @@ export function scriptGlobals(code) {
     },
   });
   return { declared, free: [...free] };
+}
+
+const COMMON_GLOBALS = new Set([
+  'undefined', 'NaN', 'Infinity', 'Math', 'Object', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt',
+  'JSON', 'Date', 'RegExp', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'Promise', 'Map', 'Set',
+  'WeakMap', 'WeakSet', 'Reflect', 'Proxy', 'Intl', 'URL', 'URLSearchParams', 'console', 'document', 'window',
+  'globalThis', 'self', 'navigator', 'location', 'history', 'localStorage', 'sessionStorage', 'performance',
+  'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent', 'decodeURIComponent', 'atob', 'btoa',
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame',
+  'fetch', 'Headers', 'Request', 'Response', 'FormData', 'Blob', 'File', 'Event', 'CustomEvent', 'HTMLElement',
+  'Node', 'Element', 'MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'Uint8Array', 'Int32Array',
+  'Float32Array', 'Float64Array', 'ArrayBuffer', 'DataView', 'TextEncoder', 'TextDecoder', 'crypto', 'structuredClone',
+  'Function', 'arguments', 'eval', 'require', 'module', 'exports', 'process', 'Buffer',
+]);
+
+function parseUnitCode(code) {
+  let wrapped = false;
+  let ast = parse(code);
+  if (!ast && /^[A-Za-z_$][\w$]*\s*=/.test(String(code || '').trim())) {
+    ast = parse(`var ${code}`);
+    wrapped = Boolean(ast);
+  }
+  return ast ? { ast, wrapped, offset: wrapped ? 4 : 0 } : null;
+}
+
+/**
+ * Extract the minifiable identifiers of a single unit (`own`, `params`, `locals`, `outer_refs`)
+ * so compact rename-manifest mode can prompt for every binding cleanly.
+ */
+export function extractUnitIdentifiers(origCode) {
+  const parsed = parseUnitCode(origCode);
+  if (!parsed) return { own: null, params: [], locals: [], outer_refs: [] };
+  const { ast } = parsed;
+  let own = null;
+  const params = [];
+  const paramSet = new Set();
+  const locals = [];
+  const localSet = new Set();
+  const outerRefs = [];
+  const outerSet = new Set();
+
+  const firstStmt = ast.program.body[0];
+  let rootFn = null;
+  if (firstStmt?.type === 'FunctionDeclaration') rootFn = firstStmt;
+  else if (firstStmt?.type === 'VariableDeclaration' && firstStmt.declarations[0]?.init &&
+    (firstStmt.declarations[0].init.type === 'FunctionExpression' || firstStmt.declarations[0].init.type === 'ArrowFunctionExpression')) {
+    rootFn = firstStmt.declarations[0].init;
+  }
+  if (rootFn) {
+    for (const p of rootFn.params || []) {
+      for (const name of Object.keys(t.getBindingIdentifiers(p))) {
+        if (!paramSet.has(name)) { paramSet.add(name); params.push(name); }
+      }
+    }
+  }
+
+  traverse(ast, {
+    Program(path) {
+      own = Object.keys(path.scope.bindings || {})[0] || null;
+    },
+    'Identifier|JSXIdentifier'(path) {
+      if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
+      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+      const name = path.node.name;
+      const b = bindingOfIdentifier(path);
+      if (!b) {
+        if (!COMMON_GLOBALS.has(name) && !outerSet.has(name)) {
+          outerSet.add(name);
+          outerRefs.push(name);
+        }
+        return;
+      }
+      if (b.scope.path.isProgram()) return;
+      if (!paramSet.has(name) && !localSet.has(name)) {
+        localSet.add(name);
+        locals.push(name);
+      }
+    },
+  });
+
+  return { own, params, locals: locals.slice(0, 48), outer_refs: outerRefs.slice(0, 24) };
+}
+
+/**
+ * Apply a compact rename manifest `{ restored_name?, renames?: { old: new }, prop_renames?: { old: new } }`
+ * deterministically to `origCode` via AST scopes, returning an `assessUnit`-compatible result
+ * guaranteed to preserve exact alpha-equivalence (`tier: 'proven', proof: 'exact'`).
+ */
+export function applyUnitRenameManifest(origCode, manifest = {}) {
+  const result = {
+    tier: 'original',
+    proof: null,
+    code: origCode,
+    verified_code: origCode,
+    own_renames: {},
+    callee_proposals: {},
+    prop_proposals: {},
+    local_renames: {},
+    rejected_names: {},
+    issues: [],
+  };
+  const parsed = parseUnitCode(origCode);
+  if (!parsed) return result;
+  const { ast, wrapped, offset } = parsed;
+  let ownName = null;
+  const freeRefs = new Set();
+  const localBindingsByName = new Map(); // name -> Binding[]
+  const refsByBinding = new Map(); // Binding -> Path[]
+
+  traverse(ast, {
+    Program(path) {
+      ownName = Object.keys(path.scope.bindings || {})[0] || null;
+    },
+    'Identifier|JSXIdentifier'(path) {
+      if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
+      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+      const name = path.node.name;
+      const b = bindingOfIdentifier(path);
+      if (!b) { freeRefs.add(name); return; }
+      if (!refsByBinding.has(b)) refsByBinding.set(b, []);
+      refsByBinding.get(b).push(path);
+      if (!b.scope.path.isProgram()) {
+        let list = localBindingsByName.get(name);
+        if (!list) { list = []; localBindingsByName.set(name, list); }
+        if (!list.includes(b)) list.push(b);
+      }
+    },
+  });
+
+  const ownRenames = {};
+  const calleeProposals = {};
+  const localRenames = {};
+  const rejectedNames = {};
+  const propProposals = {};
+
+  const restoredName = typeof manifest.restored_name === 'string' ? manifest.restored_name.trim() : '';
+  if (ownName && restoredName && restoredName !== ownName && isUsableName(restoredName)) {
+    ownRenames[ownName] = restoredName;
+  }
+
+  for (const [k, v] of Object.entries(manifest.prop_renames || {})) {
+    if (typeof k === 'string' && typeof v === 'string' && k !== v && isUsableName(v)) {
+      propProposals[k] = v;
+    }
+  }
+
+  const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
+  const chosenByBinding = new Map(); // Binding -> newName
+  const usedInScope = new Map(); // Scope -> Set<string>
+  const scopeNames = (sc) => {
+    let s = usedInScope.get(sc);
+    if (!s) {
+      s = new Set(Object.keys(sc.bindings || {}));
+      usedInScope.set(sc, s);
+    }
+    return s;
+  };
+
+  for (const [orig, rawTo] of Object.entries(rawRenames)) {
+    const to = typeof rawTo === 'string' ? rawTo.trim() : '';
+    if (!orig || !to || orig === to) continue;
+    if (!isUsableName(to)) { rejectedNames[orig] = { proposed: to, reason: 'unusable_name' }; continue; }
+    const locals = localBindingsByName.get(orig);
+    if (locals && locals.length) {
+      if (freeRefs.has(to)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_global' }; continue; }
+      let appliedAny = false;
+      for (const b of locals) {
+        const sc = b.scope;
+        // Check no reference of `b` sits inside a child scope that already binds `to`, and `sc` doesn't already use `to`.
+        const scSet = scopeNames(sc);
+        if (scSet.has(to) && to !== orig) { rejectedNames[orig] = { proposed: to, reason: 'scope_collision' }; continue; }
+        const paths = refsByBinding.get(b) || [];
+        let blocked = false;
+        for (const p of paths) {
+          let cur = p.scope;
+          while (cur && cur !== sc) {
+            if (cur.hasOwnBinding(to) || scopeNames(cur).has(to)) { blocked = true; break; }
+            cur = cur.parent;
+          }
+          if (blocked) break;
+        }
+        if (blocked) { rejectedNames[orig] = { proposed: to, reason: 'inner_shadow' }; continue; }
+        scSet.add(to);
+        chosenByBinding.set(b, to);
+        appliedAny = true;
+      }
+      if (appliedAny) localRenames[orig] = to;
+    } else if (freeRefs.has(orig)) {
+      calleeProposals[orig] = to;
+    } else if (orig === ownName && !ownRenames[ownName]) {
+      ownRenames[ownName] = to;
+    }
+  }
+
+  const edits = [];
+  const seenStarts = new Set();
+  for (const [b, to] of chosenByBinding.entries()) {
+    for (const p of refsByBinding.get(b) || []) {
+      const n = p.node;
+      if (n.start == null || n.end == null || seenStarts.has(n.start)) continue;
+      seenStarts.add(n.start);
+      const parent = p.parent;
+      const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === n) ||
+        (t.isObjectProperty(p.parentPath?.parent) && p.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === n);
+      edits.push({
+        start: n.start - offset,
+        end: n.end - offset,
+        text: shorthand ? `${n.name}: ${to}` : to,
+      });
+    }
+  }
+
+  let outCode = origCode;
+  if (edits.length) {
+    const applied = applyEdits(origCode, edits);
+    const eq = renameEquivalence(
+      wrapped ? `var ${origCode}` : origCode,
+      wrapped ? `var ${applied.code}` : applied.code,
+    );
+    if (eq.ok) {
+      outCode = applied.code;
+    } else {
+      return {
+        ...result,
+        tier: Object.keys(ownRenames).length || Object.keys(calleeProposals).length ? 'names_only' : 'original',
+        own_renames: ownRenames,
+        callee_proposals: calleeProposals,
+        prop_proposals: propProposals,
+        rejected_names: rejectedNames,
+        issues: [{ kind: 'equivalence', message: 'Manifest local rename failed equivalence check; kept outer names only.' }],
+      };
+    }
+  }
+
+  const hasAny = edits.length > 0 || Object.keys(ownRenames).length > 0 || Object.keys(calleeProposals).length > 0 || Object.keys(propProposals).length > 0;
+  return {
+    ...result,
+    tier: hasAny ? 'proven' : 'original',
+    proof: hasAny ? 'exact' : null,
+    code: outCode,
+    verified_code: outCode,
+    own_renames: ownRenames,
+    callee_proposals: calleeProposals,
+    prop_proposals: propProposals,
+    local_renames: localRenames,
+    rejected_names: rejectedNames,
+    issues: [],
+  };
 }

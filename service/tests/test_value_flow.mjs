@@ -215,3 +215,38 @@ assert.deepEqual(protectedNames('var a=1,b=2;function f(k){return window[k]}'), 
 assert.deepEqual(protectedNames('var a=1,b=2;function f(){return window.a}', 'module'), { names: '', source: false });
 assert.deepEqual(protectedNames('var a=1;function f(){var b;globalThis.eval(s)}'), { names: 'a,f', source: false });
 console.log('PASS strings compiled as code protect the bindings they can see');
+
+// Local live-range splitting (mini-SSA): Closure ADVANCED slot reuse must not falsely escape
+// dead internal objects, while conditional branches that may still hold the object remain sound.
+{
+  const closureReuse = `
+    function run(a) {
+      a = { o: 42 };
+      const sum = a.o + 1;
+      a = JSON.stringify({ B: sum });
+      window.out = a;
+      return sum;
+    }
+    run(1);
+  `;
+  const f1 = analyzeValueFlow(parse(closureReuse)).keyFamilies();
+  const famO = f1.find((f) => f.key === 'o');
+  const famB = f1.find((f) => f.key === 'B');
+  assert.equal(famO?.reason, null, `expected internal slot 'o' safe after overwrite, got ${famO?.reason}`);
+  assert.equal(famB?.reason, 'object_escapes', `expected JSON-serialized 'B' to remain escaped, got ${famB?.reason}`);
+
+  // Soundness check: if the overwrite is ONLY in one branch, the object can still escape!
+  const conditionalEscape = `
+    function run(cond) {
+      let a = { o: 42 };
+      if (cond) a = "safe";
+      window.out = a;
+      return a.o;
+    }
+    run(false);
+  `;
+  const f2 = analyzeValueFlow(parse(conditionalEscape)).keyFamilies();
+  const famO2 = f2.find((f) => f.key === 'o');
+  assert.equal(famO2?.reason, 'object_escapes', 'conditional overwrite must still mark object escaped');
+  console.log('PASS local live-range splitting separates Closure ADVANCED slot reuse soundly');
+}

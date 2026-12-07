@@ -52,6 +52,28 @@ REPAIR_INSTRUCTIONS = (
 )
 
 
+SYSTEM_CLUSTER_RENAME_MANIFEST = (
+    "You are SourceMedic, a whole-bundle JavaScript/TypeScript semantic restoration engine. "
+    "Given a cohesive cluster of compiled/minified units along with page UI context (optional live "
+    "screenshot, HTML/DOM outline, per-function DOM/JSX event triggers), enclosing state bindings, "
+    "call/callback/JSX/handler contexts, shared latent domain structs, connected already-restored names, "
+    "and safe renamable property families, propose clear, idiomatic domain names for every unit and its "
+    "minified parameters, locals, referenced outer bindings, and internal property families.\n"
+    "Rules:\n"
+    "1. Do NOT rewrite the JavaScript code body—return ONLY the compact rename manifest JSON so "
+    "SourceMedic's AST engine applies every rename with 100% guaranteed alpha-equivalence.\n"
+    "2. For each unit in `units`, set `restored_name`, a concise `summary`, and `renames`: a map from "
+    "every short/minified identifier listed in `identifiers` (`params`, `locals`, `outer_refs`) to a "
+    "descriptive camelCase name. Never map two different locals in the same function to the same name, "
+    "and never collide a local with a global or outer reference.\n"
+    "3. Put names for unresolved external callees in `callee_hints`, shared struct names in `type_names`, "
+    "and safe internal property family names (keyed by family ID e.g. `f0`, `f1`) in `property_names`.\n"
+    "4. Return ONLY valid JSON matching the schema: "
+    '{"module_path":"src/...","module_summary":"...","units":{"<unit_id>":{"restored_name":"...","summary":"...","renames":{"t":"item"}}},'
+    '"type_names":{},"callee_hints":{},"property_names":{}}.'
+)
+
+
 def build_repair_message(feedback_blocks: list[str], unit_ids: list[str]) -> str:
     """The user turn of a repair round: located, per-unit feedback for the units that fell short."""
     return REPAIR_INSTRUCTIONS.format(ids=", ".join(unit_ids)) + "\n\n" + "\n\n".join(b for b in feedback_blocks if b)
@@ -62,7 +84,7 @@ def _compact_json(obj: Any, max_chars: int = 12000) -> str:
     return txt if len(txt) <= max_chars else txt[: max_chars - 3] + "..."
 
 
-def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]:
+def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite") -> list[dict[str, Any]]:
     """Build the canonical [system, user] messages for a `GlobalBeliefPropagator` cluster pack."""
     sections: list[str] = []
 
@@ -95,17 +117,25 @@ def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]
     if connected:
         sections.append("## Connected Known Symbols\n" + _compact_json(connected, 2000))
 
+    enclosing = cluster_pack.get("enclosing_bindings") or {}
+    if enclosing:
+        sections.append("## Enclosing State & Module Bindings (non-function declarations referenced by this cluster)\n" + _compact_json(enclosing, 2000))
+
+    entry_ctx = cluster_pack.get("entry_context") or []
+    if entry_ctx:
+        sections.append("## Entry / Bootstrap Context\n```js\n" + "\n".join(str(s) for s in entry_ctx[:4]) + "\n```")
+
     renamable_props = cluster_pack.get("renamable_properties") or []
     if renamable_props:
         compact_props = [
-            {k: v for k, v in p.items() if k in ("key", "sites", "alias_hint")}
+            {k: v for k, v in p.items() if k in ("family", "key", "sites", "alias_hint", "sample")}
             for p in renamable_props[:24]
             if isinstance(p, dict) and p.get("key")
         ]
         if compact_props:
             sections.append(
-                "## Safe Renamable Property Keys (internal to this bundle; rename these consistently, keep all other keys exact)\n"
-                + _compact_json(compact_props, 1600)
+                "## Safe Renamable Property Keys (internal to this bundle; rename consistently in code or map family IDs in `property_names`, keep all other keys exact)\n"
+                + _compact_json(compact_props, 2200)
             )
 
     known_props = cluster_pack.get("known_prop_names") or {}
@@ -147,6 +177,8 @@ def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]
             meta["top_down_hint"] = u["incoming_top_down_hints"]
         if u.get("exported_as"):
             meta["exported_as"] = u["exported_as"]
+        if mode == "rename_manifest" and u.get("identifiers"):
+            meta["identifiers"] = u["identifiers"]
 
         block = (
             f"### Unit `{u['unit_id']}` (emitted: `{u['emitted_name']}`)\n"
@@ -165,8 +197,9 @@ def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]
 
     sections.append("## Units To Restore Jointly\n" + "\n\n".join(unit_blocks))
 
+    sys_prompt = SYSTEM_CLUSTER_RENAME_MANIFEST if mode == "rename_manifest" else SYSTEM_CLUSTER_RESTORE
     return [
-        {"role": "system", "content": SYSTEM_CLUSTER_RESTORE},
+        {"role": "system", "content": sys_prompt},
         {"role": "user", "content": "\n\n".join(sections)},
     ]
 

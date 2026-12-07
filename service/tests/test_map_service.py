@@ -503,6 +503,60 @@ class MapTests(unittest.TestCase):
         self.assertGreaterEqual(cov, 0.90, f"expected >=90% token coverage, got {cov}")
         self.assertGreaterEqual(id_cov, 0.95, f"expected >=95% identifier coverage, got {id_cov}")
 
+    def test_rename_manifest_mode_and_family_property_names(self):
+        code = "function f(w,h){var x={a:w};var y={a:h};return x.a+y.a;}console.log(f(3,4));"
+
+        class ManifestUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                schema = ((req.get("response_format") or {}).get("json_schema") or {}).get("schema") or {}
+                unit_ids = list(((schema.get("properties") or {}).get("units") or {}).get("properties", {}).keys())
+                prop_fams = list((((schema.get("properties") or {}).get("property_names") or {}).get("properties") or {}).keys())
+                units_out = {
+                    uid: {
+                        "restored_name": "sumDimensions",
+                        "summary": "Sums width and height from two internal objects",
+                        "renames": {"w": "widthVal", "h": "heightVal", "x": "widthBox", "y": "heightBox"},
+                    }
+                    for uid in unit_ids
+                }
+                prop_out = {}
+                if len(prop_fams) >= 2:
+                    prop_out[prop_fams[0]] = "width"
+                    prop_out[prop_fams[1]] = "height"
+                reply = {
+                    "module_path": "src/dims.js",
+                    "module_summary": "Dimension helper",
+                    "units": units_out,
+                    "type_names": {},
+                    "callee_hints": {},
+                    "property_names": prop_out,
+                }
+                raw = json.dumps({
+                    "choices": [{"message": {"content": json.dumps(reply)}}],
+                    "usage": {"prompt_tokens": 90, "completion_tokens": 35},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), ManifestUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock", "--cluster-mode", "rename_manifest"])
+        status, body = self.post(url, {"code": code, "filename": "dims.js"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["origin"], "recovered")
+        src = body["source_map"]["sourcesContent"][0]
+        self.assertIn("function sumDimensions(widthVal, heightVal)", src)
+        self.assertIn("widthBox.width", src)
+        self.assertIn("heightBox.height", src)
+        self.assertEqual(body["stats"]["repair_calls"], 0)
+        self.assertEqual(body["verification"]["units"]["proven"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

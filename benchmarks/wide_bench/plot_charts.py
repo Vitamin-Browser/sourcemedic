@@ -163,10 +163,11 @@ def plot_wide_comparison() -> None:
     ax2.spines["top"].set_visible(False)
     ax2.spines["right"].set_visible(False)
 
+    ratio = oc_ov["mean_prompt_tokens"] / max(1.0, sm_ov["mean_prompt_tokens"])
     ax2.text(
         0.97,
         0.94,
-        f"Overall avg prompt tokens:\nSourceMedic: {sm_ov['mean_prompt_tokens']/1000:.1f}k  (4.8× less than opencode)\npi: {pi_ov['mean_prompt_tokens']/1000:.1f}k · opencode: {oc_ov['mean_prompt_tokens']/1000:.1f}k",
+        f"Overall avg prompt tokens:\nSourceMedic: {sm_ov['mean_prompt_tokens']/1000:.1f}k  ({ratio:.1f}× less than opencode)\npi: {pi_ov['mean_prompt_tokens']/1000:.1f}k · opencode: {oc_ov['mean_prompt_tokens']/1000:.1f}k",
         transform=ax2.transAxes,
         ha="right",
         va="top",
@@ -200,6 +201,10 @@ def plot_profile_breakdown() -> None:
         ("js_confuser", "js-confuser (Medium)"),
     ]
 
+    profile_meta.sort(
+        key=lambda m: wide["summary"]["sourcemedic"]["by_profile"][m[0]]["micro_verified_subtoken_f1"],
+        reverse=True,
+    )
     labels = [m[1] for m in profile_meta]
     keys = [m[0] for m in profile_meta]
     sm_f1 = [wide["summary"]["sourcemedic"]["by_profile"][k]["micro_verified_subtoken_f1"] * 100 for k in keys]
@@ -275,27 +280,11 @@ def plot_verification_and_coverage() -> None:
     )
 
     # --- Panel A: 5-Tier Verification Ratchet across 501 units ---
-    tiers = Counter()
-    repairs = 0
-    whole_ok = 0
-    sm_n = 0
-    vs = wide.get("verification_summary")
-    if vs:
-        sm_n = int(vs.get("sourcemedic_assets") or 0)
-        repairs = int(vs.get("repair_calls") or 0)
-        whole_ok = int(vs.get("whole_file_rename_passed") or 0)
-        for k, v in (vs.get("units") or {}).items():
-            tiers[k] += int(v)
-    else:
-        for r in wide.get("rows") or []:
-            if r["harness"] != "sourcemedic":
-                continue
-            sm_n += 1
-            repairs += r.get("repair_calls") or 0
-            if (r.get("verification") or {}).get("rename_check") == "passed":
-                whole_ok += 1
-            for k, v in (r.get("verification") or {}).get("units", {}).items():
-                tiers[k] += v
+    sm = wide["summary"]["sourcemedic"]["overall"]
+    tiers = Counter(sm.get("units_by_tier") or {})
+    repairs = sm.get("repair_calls") or 0
+    whole_ok = sm.get("rename_check_passed") or 0
+    sm_n = sm["assets"]
 
     total_u = sum(tiers.values())
     order = [
@@ -352,7 +341,7 @@ def plot_verification_and_coverage() -> None:
         ("Minifiers\n(Terser/esbuild/SWC)", ["terser_mangle", "terser_mangle_props", "esbuild_es2015", "swc_es5"]),
         ("Closure &\nWebpack 5", ["closure_simple", "closure_advanced", "webpack5_mangle_exports"]),
         ("js-obfuscator\n(6 Profiles*)", ["obf_string_array", "obf_mangled_sa", "obf_rc4_split", "obf_cff_deadcode", "obf_self_defend", "obf_extreme"]),
-        ("js-confuser\n(20 Apps)", ["js_confuser"]),
+        ("js-confuser\n(20 Apps*)", ["js_confuser"]),
     ]
 
     glabels = [g[0] for g in groups]
@@ -395,10 +384,11 @@ def plot_verification_and_coverage() -> None:
     ax2.spines["right"].set_visible(False)
     ax2.legend(loc="upper center", ncol=2, frameon=True, facecolor="#f8fafc", edgecolor="#e2e8f0", fontsize=8.0)
 
+    norm_ov = norm["summary"]["sourcemedic-normalized"]["overall"]
     fig.text(
         0.5,
         0.012,
-        "*On js-obfuscator bundles (120 assets), unmapped raw tokens are removed decoder/CFF/dead-code wrappers; 95.4% of real app bindings remain mapped (97.7% overall across 17,402 bindings).",
+        f"*On obfuscated bundles (120 js-obfuscator + 20 js-confuser), unmapped raw tokens are stripped decoder/CFF/string-pool scaffolding; {gr_cov[2]:.1f}% / {gr_cov[3]:.1f}% of real app bindings remain mapped ({norm_ov['mapped_grounded_rate']*100:.1f}% overall across {norm_ov['grounded_bindings']:,} bindings).",
         ha="center",
         fontsize=7.9,
         color="#64748b",

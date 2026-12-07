@@ -132,7 +132,7 @@ function parseOpenCodeJsonUsage(stdout) {
   return { calls, prompt_tokens: promptTokens, completion_tokens: completionTokens };
 }
 
-async function runSourceMedic({ smUrl, item, mode = 'recovered', timeoutMs = 300000 }) {
+async function runSourceMedic({ smUrl, item, mode = 'recovered', clusterMode = '', timeoutMs = 300000 }) {
   const t0 = Date.now();
   try {
     const resp = await fetch(`${smUrl}/v1/map`, {
@@ -143,6 +143,7 @@ async function runSourceMedic({ smUrl, item, mode = 'recovered', timeoutMs = 300
         filename: item.asset,
         page: { html: item.html },
         ...(item.screenshotDataUrl ? { screenshot_data_url: item.screenshotDataUrl } : {}),
+        ...(clusterMode ? { cluster_mode: clusterMode } : {}),
         mode,
       }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -514,6 +515,7 @@ const { values: flags } = parseArgs({
     cases: { type: 'string', default: '' },
     concurrency: { type: 'string', default: '3' },
     'timeout-s': { type: 'string', default: '300' },
+    'cluster-mode': { type: 'string', default: '' },
   },
 });
 
@@ -585,7 +587,7 @@ console.error(`Wide Bench: ${items.length} cases (slice=${flags.slice}), harness
 await runPool(jobs, concurrency, async ({ harness, item, key }) => {
   let row;
   if (harness === 'sourcemedic') {
-    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'recovered', timeoutMs: Math.max(timeoutMs, 360000) });
+    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'recovered', clusterMode: flags['cluster-mode'], timeoutMs: Math.max(timeoutMs, 360000) });
   } else if (harness === 'sourcemedic-normalized') {
     row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'normalized', timeoutMs: 60000 });
   } else if (harness === 'pi') {

@@ -272,6 +272,283 @@ function unrollCffDispatchers(ast) {
   return edits;
 }
 
+/**
+ * Recognize standard SWC / Babel ES5 runtime helper functions (`_arrayLikeToArray`,
+ * `_unsupportedIterableToArray`, `_slicedToArray`, `_toConsumableArray`, `_defineProperty`,
+ * `_objectSpread`, `_classCallCheck`) so the solver can label them cleanly and skip them
+ * from LLM cluster dispatch.
+ */
+export function identifyCompilerHelper(code) {
+  const s = String(code || '').trim();
+  if (!s || s.length > 1400) return null;
+  if (/Array\.isArray\([^)]+\)/.test(s) && /Symbol\.iterator/.test(s) && /@@iterator/.test(s)) {
+    if (/Invalid attempt to destructure non-iterable instance/.test(s) || /^function\s+[A-Za-z_$][\w$]*\s*\(\s*[A-Za-z_$][\w$]*\s*,\s*[A-Za-z_$][\w$]*\s*\)/.test(s)) {
+      return { name: '_slicedToArray', summary: 'SWC/Babel ES5 array destructuring helper' };
+    }
+    return { name: '_toConsumableArray', summary: 'SWC/Babel ES5 spread-to-array helper' };
+  }
+  if (/Object\.prototype\.toString\.call\([^)]+\)\.slice\(8,\s*-1\)/.test(s) && /Map|Set|Arguments/.test(s)) {
+    return { name: '_unsupportedIterableToArray', summary: 'SWC/Babel ES5 iterable-to-array fallback helper' };
+  }
+  if (/null\s*==\s*[A-Za-z_$][\w$]*\s*\|\|\s*[A-Za-z_$][\w$]*\s*>\s*[A-Za-z_$][\w$]*\.length/.test(s) && /Array\(/.test(s) && s.length < 220) {
+    return { name: '_arrayLikeToArray', summary: 'SWC/Babel ES5 array-like copy helper' };
+  }
+  if (/Cannot call a class as a function/.test(s)) {
+    return { name: '_classCallCheck', summary: 'SWC/Babel ES5 class constructor guard' };
+  }
+  if (/Object\.defineProperty\(/.test(s) && /enumerable\s*:\s*(?:!0|true)/.test(s) && /configurable\s*:\s*(?:!0|true)/.test(s) && /writable\s*:\s*(?:!0|true)/.test(s) && s.length < 350) {
+    return { name: '_defineProperty', summary: 'SWC/Babel ES5 computed property helper' };
+  }
+  if (/Object\.getOwnPropertySymbols/.test(s) && /propertyIsEnumerable/.test(s) && s.length < 700) {
+    return { name: '_objectSpread', summary: 'SWC/Babel ES5 object spread helper' };
+  }
+  return null;
+}
+
+function isSymbolIteratorMember(node) {
+  return (
+    node?.type === 'MemberExpression' &&
+    node.computed &&
+    node.property?.type === 'MemberExpression' &&
+    !node.property.computed &&
+    node.property.object?.type === 'Identifier' &&
+    node.property.object.name === 'Symbol' &&
+    node.property.property?.type === 'Identifier' &&
+    node.property.property.name === 'iterator'
+  );
+}
+
+/**
+ * Lift SWC/Babel ES5 compiled `for (const x of iter)` try/catch/finally iterator loops back
+ * into clean ES6 `for (const x of iter)` statements.
+ */
+function liftSwcForOfLoops(ast) {
+  let lifted = 0;
+  traverse(ast, {
+    TryStatement(tryPath) {
+      const node = tryPath.node;
+      if (!node.handler || !node.finalizer || node.block?.body?.length !== 1) return;
+      const forStmt = node.block.body[0];
+      if (forStmt?.type !== 'ForStatement') return;
+      if (forStmt.init?.type !== 'VariableDeclaration' || forStmt.init.declarations.length !== 2) return;
+      const [stepDecl, iterDecl] = forStmt.init.declarations;
+      if (stepDecl.id?.type !== 'Identifier' || stepDecl.init != null) return;
+      if (iterDecl.id?.type !== 'Identifier' || iterDecl.init?.type !== 'CallExpression' || iterDecl.init.arguments.length !== 0) return;
+      if (!isSymbolIteratorMember(iterDecl.init.callee)) return;
+
+      const stepName = stepDecl.id.name;
+      const iterName = iterDecl.id.name;
+      const iterableExpr = iterDecl.init.callee.object;
+
+      // Test must be: `!(norm = (step = iter.next()).done)`
+      const test = forStmt.test;
+      if (test?.type !== 'UnaryExpression' || test.operator !== '!') return;
+      const normAssign = test.argument;
+      if (normAssign?.type !== 'AssignmentExpression' || normAssign.operator !== '=' || normAssign.left?.type !== 'Identifier') return;
+      const normName = normAssign.left.name;
+      const doneMem = normAssign.right;
+      if (doneMem?.type !== 'MemberExpression' || doneMem.computed || doneMem.property?.name !== 'done') return;
+      const stepAssign = doneMem.object;
+      if (stepAssign?.type !== 'AssignmentExpression' || stepAssign.operator !== '=' || stepAssign.left?.type !== 'Identifier' || stepAssign.left.name !== stepName) return;
+      const nextCall = stepAssign.right;
+      if (nextCall?.type !== 'CallExpression' || nextCall.arguments.length !== 0 || nextCall.callee?.type !== 'MemberExpression' ||
+          nextCall.callee.object?.name !== iterName || nextCall.callee.property?.name !== 'next') return;
+
+      // Update must be `norm = true`
+      const upd = forStmt.update;
+      if (upd?.type !== 'AssignmentExpression' || upd.operator !== '=' || upd.left?.name !== normName ||
+          !(upd.right?.type === 'BooleanLiteral' && upd.right.value === true)) return;
+
+      // Catch handler sets `didErr = true` and `err = catchParam`
+      const catchParam = node.handler.param?.type === 'Identifier' ? node.handler.param.name : null;
+      if (!catchParam) return;
+      const catchExprs = [];
+      for (const st of node.handler.body.body) {
+        if (st.type === 'ExpressionStatement') {
+          if (st.expression.type === 'SequenceExpression') catchExprs.push(...st.expression.expressions);
+          else catchExprs.push(st.expression);
+        } else {
+          return;
+        }
+      }
+      if (catchExprs.length !== 2) return;
+      let didErrName = null;
+      let errName = null;
+      for (const ex of catchExprs) {
+        if (ex.type !== 'AssignmentExpression' || ex.operator !== '=' || ex.left?.type !== 'Identifier') return;
+        if (ex.right?.type === 'BooleanLiteral' && ex.right.value === true) didErrName = ex.left.name;
+        else if (ex.right?.type === 'Identifier' && ex.right.name === catchParam) errName = ex.left.name;
+      }
+      if (!didErrName || !errName) return;
+
+      // Finalizer must contain `iter.return` and `throw err`
+      const finCode = generate(node.finalizer, { compact: true, comments: false }).code;
+      if (!finCode.includes(`${iterName}.return`) || !finCode.includes(`throw ${errName}`)) return;
+
+      // Loop body must start with `var elem = step.value;`
+      const bodyStmts = forStmt.body?.type === 'BlockStatement' ? forStmt.body.body : [forStmt.body];
+      if (!bodyStmts.length) return;
+      const firstBody = bodyStmts[0];
+      if (firstBody?.type !== 'VariableDeclaration' || firstBody.declarations.length !== 1) return;
+      const elemDecl = firstBody.declarations[0];
+      if (elemDecl.id?.type !== 'Identifier') return;
+      if (elemDecl.init?.type !== 'MemberExpression' || elemDecl.init.computed ||
+          elemDecl.init.object?.name !== stepName || elemDecl.init.property?.name !== 'value') return;
+      const elemName = elemDecl.id.name;
+
+      // Ensure `norm`, `didErr`, `err`, `step`, `iter` are only used inside the flag decls + this try statement
+      const parentList = tryPath.container;
+      if (!Array.isArray(parentList)) return;
+      const idx = tryPath.key;
+      const flagDeclPaths = [];
+      const flagNames = new Set([normName, didErrName, errName]);
+      for (let k = idx - 1; k >= Math.max(0, idx - 4); k--) {
+        const sib = tryPath.getSibling(k);
+        if (!sib?.isVariableDeclaration()) break;
+        const decls = sib.node.declarations || [];
+        if (decls.length && decls.every(d => d.id?.type === 'Identifier' && flagNames.has(d.id.name))) {
+          flagDeclPaths.push(sib);
+        } else {
+          break;
+        }
+      }
+      const allowedAncestors = [tryPath, ...flagDeclPaths];
+      const isContained = (refPath) => allowedAncestors.some(a => refPath === a || refPath.isDescendant(a));
+      for (const helperVar of [normName, didErrName, errName, stepName, iterName]) {
+        const b = tryPath.scope.getBinding(helperVar);
+        if (!b) return;
+        for (const rp of [...b.referencePaths, ...b.constantViolations]) {
+          if (!isContained(rp)) return;
+        }
+      }
+      const restBody = bodyStmts.slice(1);
+      const stepB = tryPath.scope.getBinding(stepName);
+      for (const rp of stepB.referencePaths) {
+        if (rp.node.start > firstBody.end) return;
+      }
+
+      const elemBinding = tryPath.scope.getBinding(elemName);
+      const elemOutside = elemBinding && [...elemBinding.referencePaths, ...elemBinding.constantViolations].some(
+        rp => !rp.isDescendant(tryPath)
+      );
+      const loopKind = (!elemOutside && elemBinding?.constant) ? 'const' : 'var';
+      const forOf = t.forOfStatement(
+        t.variableDeclaration(loopKind, [t.variableDeclarator(t.identifier(elemName))]),
+        t.cloneNode(iterableExpr, true),
+        t.blockStatement(restBody.map(s => t.cloneNode(s, true))),
+      );
+      forOf.loc = node.loc;
+      tryPath.replaceWith(forOf);
+      for (const fp of flagDeclPaths) {
+        if (!fp.removed) fp.remove();
+      }
+      lifted++;
+    },
+  });
+  return lifted;
+}
+
+/**
+ * Split straight-line dead-overwritten minified local slots (`a = h(k, a); ... a = JSON.stringify(...)`)
+ * into distinct `let a_1 = ...; let a_2 = ...;` bindings so Closure ADVANCED's aggressive slot reuse
+ * gives each semantic live range its own nameable binding and separate flow node.
+ */
+function splitReusedLocalSlots(ast) {
+  let splits = 0;
+  traverse(ast, {
+    Function(fnPath) {
+      const bodyPath = fnPath.get('body');
+      if (!bodyPath?.isBlockStatement()) return;
+      let hasHazard = false;
+      fnPath.traverse({
+        Function(inner) { inner.skip(); },
+        WithStatement() { hasHazard = true; },
+        Identifier(ip) {
+          if ((ip.node.name === 'eval' || ip.node.name === 'arguments') && ip.isReferencedIdentifier()) hasHazard = true;
+        },
+      });
+      if (hasHazard) return;
+
+      const stmts = bodyPath.get('body');
+      if (stmts.length < 2) return;
+
+      const usedNames = new Set(Object.keys(fnPath.scope.bindings || {}));
+      fnPath.traverse({
+        Identifier(p) { usedNames.add(p.node.name); },
+      });
+      const freshName = (base) => {
+        let idx = 1;
+        while (usedNames.has(`${base}_${idx}`)) idx++;
+        const name = `${base}_${idx}`;
+        usedNames.add(name);
+        return name;
+      };
+
+      const isEligibleBinding = (b) => {
+        if (!b || (b.kind !== 'var' && b.kind !== 'let' && b.kind !== 'param')) return false;
+        if (b.identifier.name.length > 2) return false;
+        if (!b.constantViolations?.length) return false;
+        for (const rp of [...b.referencePaths, ...b.constantViolations]) {
+          if (rp.getFunctionParent() !== fnPath) return false;
+        }
+        return true;
+      };
+
+      // Walk top-level statements in reverse so nested ranges stay clean when a slot is reused 2+ times.
+      for (let i = stmts.length - 1; i >= 0; i--) {
+        const sp = stmts[i];
+        if (!sp.isExpressionStatement()) continue;
+        const ex = sp.node.expression;
+        if (ex?.type !== 'AssignmentExpression' || ex.operator !== '=' || ex.left?.type !== 'Identifier') continue;
+        const name = ex.left.name;
+        const b = fnPath.scope.getOwnBinding(name);
+        if (!isEligibleBinding(b)) continue;
+        // Require either a param or an earlier statement using/declaring `name` before `i`.
+        if (b.kind !== 'param') {
+          const prevCut = sp.node.start ?? 0;
+          const usedBefore = (b.path.node.start ?? 0) < prevCut &&
+            ([...b.referencePaths, ...b.constantViolations].some(p => (p.node.start ?? Infinity) < prevCut) ||
+             (b.path.isVariableDeclarator() && b.path.node.init != null && (b.path.node.start ?? Infinity) < prevCut));
+          if (!usedBefore) continue;
+        }
+        // Skip simple in-place numeric/string self-refinements like `x = x + 1` or `x = x || "a"`.
+        if ((ex.right?.type === 'BinaryExpression' || ex.right?.type === 'LogicalExpression') &&
+            ((ex.right.left?.type === 'Identifier' && ex.right.left.name === name) ||
+             (ex.right.right?.type === 'Identifier' && ex.right.right.name === name))) {
+          continue;
+        }
+        // Check whether `name` is actually read in statements after `i` (up to any later unconditional overwrite).
+        const tailPaths = [];
+        for (let j = i + 1; j < stmts.length; j++) tailPaths.push(stmts[j]);
+        const targetIdNodes = new Set();
+        const collectNodes = (p) => {
+          p.traverse({
+            Function(inner) { inner.skip(); },
+            Identifier(ip) {
+              if (ip.node.name !== name) return;
+              if (!(ip.isReferencedIdentifier() || ip.isBindingIdentifier())) return;
+              if (ip.scope.getBinding(name) === b) targetIdNodes.add(ip.node);
+            },
+          });
+        };
+        for (const tp of tailPaths) collectNodes(tp);
+        if (!targetIdNodes.size) continue;
+
+        const nextName = freshName(name);
+        for (const idNode of targetIdNodes) idNode.name = nextName;
+        const decl = t.variableDeclaration('let', [
+          t.variableDeclarator(t.identifier(nextName), ex.right),
+        ]);
+        decl.loc = sp.node.loc;
+        sp.replaceWith(decl);
+        fnPath.scope.crawl();
+        splits++;
+      }
+    },
+  });
+  return splits;
+}
+
 /** 1. Constant folding, `!0`/`!1`/`void 0`, unicode/hex literal cleanup, proxy inlining, CFF unrolling, opaque predicates. */
 export function simplifyAst(code) {
   const parsed = parseUnit(code);
@@ -368,6 +645,26 @@ export function simplifyAst(code) {
           }
         },
       },
+      CallExpression: {
+        exit(p) {
+          const callee = p.node.callee;
+          // Closure ADVANCED emits `c.push.call(c, arg)` when inlining Array.prototype.push.
+          if (
+            callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier' && callee.property.name === 'call' &&
+            callee.object?.type === 'MemberExpression' && !callee.object.computed &&
+            callee.object.property?.type === 'Identifier' && (callee.object.property.name === 'push' || callee.object.property.name === 'unshift') &&
+            callee.object.object?.type === 'Identifier' &&
+            p.node.arguments.length >= 1 && p.node.arguments[0]?.type === 'Identifier' &&
+            p.node.arguments[0].name === callee.object.object.name
+          ) {
+            p.replaceWith(t.callExpression(
+              t.memberExpression(t.identifier(callee.object.object.name), t.identifier(callee.object.property.name)),
+              p.node.arguments.slice(1),
+            ));
+            changed++;
+          }
+        },
+      },
       BlockStatement: {
         exit(p) {
           const body = p.node.body;
@@ -386,6 +683,8 @@ export function simplifyAst(code) {
     edits += changed;
     if (!changed) break;
   }
+  edits += liftSwcForOfLoops(ast);
+  edits += splitReusedLocalSlots(ast);
   if (!edits) return {ok: true, code, changed: false, edits: 0};
   const next = unwrapUnit(ast, kind);
   if (!next) return {ok: false, reason: 'simplify_output_unparseable', code, changed: false, edits};
@@ -476,6 +775,8 @@ export function normalizeControlFlow(code) {
     edits += changed;
     if (!changed) break;
   }
+  edits += liftSwcForOfLoops(ast);
+  edits += splitReusedLocalSlots(ast);
   if (!edits) return {ok: true, code, changed: false, edits: 0};
   const next = unwrapUnit(ast, kind);
   if (!next) return {ok: false, reason: 'normalize_output_unparseable', code, changed: false, edits};

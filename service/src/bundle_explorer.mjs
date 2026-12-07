@@ -262,6 +262,10 @@ export class BundleContextEngine {
     /** @type {Array<{file: string, unitId: string|null, value: string}>} */
     this.stringIndex = [];
     this.semanticFactorsByFile = new Map();
+    /** @type {Map<string, Map<string, {name: string, snippet: string, start: number, end: number}>>} */
+    this.enclosingBindings = new Map();
+    /** @type {Map<string, string[]>} */
+    this.entrySnippets = new Map();
 
     for (const [file, code] of Object.entries(this.files)) {
       this._indexFile(file, String(code || ''));
@@ -385,6 +389,37 @@ export class BundleContextEngine {
       }
       return null;
     };
+
+    // Capture non-unit top-level / wrapper state bindings (e.g. `const u = [{...}]`, `var o = e(396)`)
+    // and compact bootstrap/DOM entry statements outside units so clusters see full state context.
+    const self = this;
+    const fileEntrySnippets = this.entrySnippets.get(file) || [];
+    this.entrySnippets.set(file, fileEntrySnippets);
+    traverse(ast, {
+      VariableDeclarator(p) {
+        if (nodeToUnit.has(p.node) || !p.node.init || p.node.id?.type !== 'Identifier') return;
+        if (p.node.start == null || p.node.end == null || unitAt(p.node.start)) return;
+        const name = p.node.id.name;
+        const b = p.scope.getBinding(name);
+        const sKey = b ? `${file}::${b.scope?.path?.node?.start ?? 0}` : `${file}::0`;
+        let scopeMap = self.enclosingBindings.get(sKey);
+        if (!scopeMap) { scopeMap = new Map(); self.enclosingBindings.set(sKey, scopeMap); }
+        if (scopeMap.size < 40 && !scopeMap.has(name)) {
+          scopeMap.set(name, { name, snippet: clip(code.slice(p.node.start, p.node.end), 360), start: p.node.start, end: p.node.end });
+        }
+      },
+      ExpressionStatement(p) {
+        if (fileEntrySnippets.length >= 6) return;
+        const { start, end } = p.node;
+        if (start == null || end == null || end - start < 12 || end - start > 650 || unitAt(start)) return;
+        // Skip trivial directive strings or webpack helper definitions (`e.d=...`, `e.o=...`)
+        if (p.node.expression?.type === 'StringLiteral') return;
+        const raw = code.slice(start, end);
+        if (/^[a-zA-Z_$][\w$]*\.[do]\s*=/.test(raw) || /Object\.defineProperty\([^)]*enumerable/.test(raw)) return;
+        const sn = clip(raw, 240);
+        if (sn && !fileEntrySnippets.includes(sn)) fileEntrySnippets.push(sn);
+      },
+    });
 
     // Helper to record any invocation/callback/listener/JSX/handler site with compact snippet
     const recordSite = (targetName, p, extra = {}) => {
@@ -754,6 +789,19 @@ export class BundleContextEngine {
       u.params.includes(e.u) || u.params.includes(e.v) || e.u === u.name || e.v === u.name
     ).slice(0, 12);
 
+    // Enclosing non-unit state/module bindings referenced by this unit (same scope or file top-level)
+    const enclosingBindings = {};
+    const scopeMaps = [this.enclosingBindings.get(u.scopeKey), this.enclosingBindings.get(`${u.file}::0`)].filter(Boolean);
+    for (const sm of scopeMaps) {
+      for (const [bname, brec] of sm.entries()) {
+        if (Object.keys(enclosingBindings).length >= 12) break;
+        if (enclosingBindings[bname] || bname === u.name) continue;
+        if (u.references.has(bname) || new RegExp(`\\b${bname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(u.code)) {
+          enclosingBindings[bname] = brec.snippet;
+        }
+      }
+    }
+
     return {
       unit_id: u.id,
       file: u.file,
@@ -761,6 +809,7 @@ export class BundleContextEngine {
       compiled_signature: u.signature,
       exports: exportsOfUnit,
       connected_names: connectedNames,
+      ...(Object.keys(enclosingBindings).length ? {enclosing_bindings: enclosingBindings} : {}),
       caller_sites: callerSites,
       total_call_contexts: filteredCallers.length,
       caller_arg_shapes: argShapes,

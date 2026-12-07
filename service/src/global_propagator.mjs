@@ -9,8 +9,28 @@ import {BundleContextEngine} from './bundle_explorer.mjs';
 import {SharedSymbolTable} from './shared_symbol_table.mjs';
 import {LatentTypeRegistry} from './type_registry.mjs';
 import {partitionBundle} from './bundle_partitioner.mjs';
+import {identifyCompilerHelper} from './deterministic_lifter.mjs';
 
 
+
+export function isObfuscatorScaffoldingUnit(u) {
+  const code = String(u?.code || '').trim();
+  if (!code) return false;
+  // js-confuser base-91 decoder
+  if (/&\s*8191\s*\)\s*>\s*88\s*\?\s*13\s*:\s*14/.test(code)) return true;
+  // js-confuser globalThis finder
+  if (/new\s+Function\(["']return this["']\)/.test(code) && /\bglobalThis\b/.test(code)) return true;
+  // js-confuser utf8 / TextDecoder helper
+  if (/\bTextDecoder\b/.test(code) && /\bUint8Array\b/.test(code) && /\bBuffer\b/.test(code)) return true;
+  if (/\bfromCodePoint\b/.test(code) && /\bfromCharCode\b/.test(code) && /223/.test(code) && /239/.test(code)) return true;
+  // Empty opaque-predicate stub (`function foo() {}`)
+  if (/^function\s+[A-Za-z_$][\w$]*\s*\(\s*\)\s*\{\s*\}$/.test(code)) return true;
+  // javascript-obfuscator string-array decoder / rotator / self-defending stub
+  if (/while\s*\(\s*(?:!!\s*\[\s*\]|true|1)\s*\)\s*\{[\s\S]{0,300}\bparseInt\([\s\S]{0,300}shift\(\)/.test(code)) return true;
+  if (/\(\(\(\.\+\)\+\)\+\)\+\$/.test(code) && /\btoString\b/.test(code)) return true;
+  if (/\bconstructor\(["']debu["']\s*\+\s*["']gger["']\)/.test(code)) return true;
+  return false;
+}
 
 /**
  * Compute initial top-down anchor priority for a unit.
@@ -98,6 +118,21 @@ export class GlobalBeliefPropagator {
   /** Extract latent types and partition the bundle into semantic modules. */
   async prepare() {
     if (this._prepared) return this;
+    // Pre-label recognized SWC/Babel ES5 compiler runtime helpers so callers see their real
+    // role (`_toConsumableArray`, `_slicedToArray`, etc.) and LLM clusters skip them.
+    for (const u of this.engine.units.values()) {
+      const helper = identifyCompilerHelper(u.code);
+      if (helper && (this.engine.byName.get(u.name) || []).length === 1 && !this.engine.symbolTable.has(u.name)) {
+        this.engine.symbolTable.set(u.name, {
+          restoredName: helper.name,
+          summary: helper.summary,
+          confidence: 0.99,
+          layer: 1,
+          pinned: true,
+          verified: true,
+        });
+      }
+    }
     this.typeRegistry.extractFromEngine(this.engine);
     this.partition = await partitionBundle(this.engine, {
       typeRegistry: this.typeRegistry,
@@ -231,125 +266,12 @@ export class GlobalBeliefPropagator {
   }
 
   /**
-   * Build the full Global Context Pack for a single unit `unitId`:
-   *   - Base rich context (ALL call/callback/JSX/listener contexts, DOM triggers, AppContextHeader + screenshot)
-   *   - Module architecture (module path, summary, exports, sibling units & restored names)
-   *   - Latent domain types touched by this unit (with TypeScript interfaces)
-   *   - Lateral sibling names + unresolved callees (`callees_to_name`) for top-down callee hinting
-   *   - Incoming top-down caller hints (`incoming_top_down_hints`) + `propagation_inbox`
-   */
-  buildGlobalContext(unitId, propagationInbox = []) {
-    const base = this.engine.buildRichUnitContext(unitId, {includeAllCallers: true});
-    if (!base) return null;
-
-    const u = this.engine.units.get(unitId);
-    const modId = this.unitToModule.get(unitId);
-    const mod = modId ? this.moduleById.get(modId) : null;
-    const latentTypes = this.typeRegistry.typesForUnit(unitId);
-    const lateralUnitIds = this.typeRegistry.lateralNeighbors(unitId);
-
-    const lateralSiblings = [];
-    const mergedConnected = {...(base.connected_names || {})};
-
-    for (const sid of lateralUnitIds.slice(0, 12)) {
-      const su = this.engine.units.get(sid);
-      if (!su) continue;
-      const st = this.engine.symbolTable.get(su.name);
-      lateralSiblings.push({
-        unit_id: sid,
-        emitted: su.name,
-        restored_name: st?.restoredName || null,
-        summary: st?.summary || null,
-        relation: 'shared_latent_type',
-      });
-      if (st && !mergedConnected[su.name]) {
-        mergedConnected[su.name] = {
-          restored_name: st.restoredName,
-          signature: st.signature,
-          summary: st.summary,
-          confidence: st.confidence,
-          layer: st.layer,
-          pinned: Boolean(st.pinned),
-          verified: Boolean(st.verified),
-          relation: 'lateral_type',
-        };
-      }
-    }
-
-    const moduleSiblings = [];
-    if (mod) {
-      for (const sid of mod.unitIds) {
-        if (sid === unitId) continue;
-        const su = this.engine.units.get(sid);
-        if (!su) continue;
-        const st = this.engine.symbolTable.get(su.name);
-        moduleSiblings.push({
-          unit_id: sid,
-          emitted: su.name,
-          restored_name: st?.restoredName || null,
-          summary: st?.summary || null,
-        });
-        if (st && !mergedConnected[su.name]) {
-          mergedConnected[su.name] = {
-            restored_name: st.restoredName,
-            signature: st.signature,
-            summary: st.summary,
-            confidence: st.confidence,
-            layer: st.layer,
-            pinned: Boolean(st.pinned),
-            verified: Boolean(st.verified),
-            relation: 'same_module',
-          };
-        }
-      }
-    }
-
-    // List unresolved internal callees explicitly so callers can propose top-down `calleeHints`!
-    const unambiguous = (name) => (this.engine.byName.get(name) || []).length <= 1;
-    const calleesToName = [];
-    for (const c of (base.callees || [])) {
-      const st = unambiguous(c.emitted) ? this.engine.symbolTable.get(c.emitted) : null;
-      if (st?.pinned || (st?.verified && st.layer >= 2)) continue;
-      if (!c.unit_id && !this.engine.byName.has(c.emitted)) continue;
-      const priorHint = unambiguous(c.emitted) ? this.engine.symbolTable.getTopDownConsensus(c.emitted) : null;
-      calleesToName.push({
-        ...(c.unit_id ? {unit_id: c.unit_id} : {}),
-        emitted: c.emitted,
-        compiled_signature: c.compiled_signature || null,
-        snippet: c.snippet || null,
-        strings: c.strings || [],
-        existing_top_down_hint: priorHint ? {name: priorHint.name, role: priorHint.role, votes: priorHint.votes} : null,
-      });
-    }
-
-    const incomingTopDown = (u && unambiguous(u.name)) ? this.engine.symbolTable.getTopDownConsensus(u.name) : null;
-
-    return {
-      ...base,
-      connected_names: mergedConnected,
-      callees_to_name: calleesToName,
-      incoming_top_down_hints: incomingTopDown,
-      module: mod
-        ? {
-            id: mod.id,
-            path: mod.path,
-            summary: mod.summary,
-            exports: mod.exports,
-            sibling_count: moduleSiblings.length,
-            siblings: moduleSiblings.slice(0, 12),
-          }
-        : null,
-      latent_types: latentTypes,
-      lateral_siblings: lateralSiblings,
-      propagation_inbox: propagationInbox.slice(-10),
-    };
-  }
-
-  /**
    * Partition target units into cohesive, token-bounded translation clusters within each module.
    */
   buildTranslationClusters({maxClusterUnits = 6, maxClusterChars = 12000} = {}) {
-    const orderedUnits = this.engine.getBottomUpUnits({functionsOnly: this.functionsOnly});
+    const orderedUnits = this.engine
+      .getBottomUpUnits({functionsOnly: this.functionsOnly})
+      .filter(u => !isObfuscatorScaffoldingUnit(u) && !identifyCompilerHelper(u.code));
     const targetIds = new Set(orderedUnits.map(u => u.id));
     const clusters = [];
     const unitToCluster = new Map();
@@ -358,6 +280,9 @@ export class GlobalBeliefPropagator {
     for (const mod of this.partition.modules) {
       const members = mod.unitIds.filter(uid => targetIds.has(uid));
       if (!members.length) continue;
+      const modChars = members.reduce((s, uid) => s + (this.engine.units.get(uid)?.code?.length || 0), 0);
+      // Keep small single-module apps (<=10 units, <=10KB) together in one cohesive cluster.
+      const effMaxUnits = (members.length <= 10 && modChars <= 10000) ? Math.max(maxClusterUnits, members.length) : maxClusterUnits;
 
       // Sort members by anchorPriority descending so roots/DOM-listeners lead each cluster!
       const ranked = [...members].sort((a, b) => {
@@ -378,7 +303,7 @@ export class GlobalBeliefPropagator {
 
         // BFS over intra-module call + lateral-type neighbors so tightly coupled helpers stay in the same cluster!
         const queue = [seedId];
-        while (queue.length && picked.length < maxClusterUnits) {
+        while (queue.length && picked.length < effMaxUnits) {
           const curId = queue.shift();
           const curU = this.engine.units.get(curId);
           if (!curU) continue;
@@ -395,12 +320,24 @@ export class GlobalBeliefPropagator {
             if (!unassigned.has(nid)) continue;
             const nu = this.engine.units.get(nid);
             if (!nu) continue;
-            if (picked.length >= maxClusterUnits) break;
+            if (picked.length >= effMaxUnits) break;
             if (chars + nu.code.length > maxClusterChars && picked.length >= 1) continue;
             picked.push(nid);
             unassigned.delete(nid);
             chars += nu.code.length;
             queue.push(nid);
+          }
+        }
+        // For compact modules (<=10 units, <=10KB), include remaining disconnected module siblings
+        // so helper + entry units share full context in one joint pass.
+        if (members.length <= 10 && modChars <= 10000 && picked.length < effMaxUnits) {
+          for (const remId of ranked) {
+            if (!unassigned.has(remId) || picked.length >= effMaxUnits) continue;
+            const ru = this.engine.units.get(remId);
+            if (!ru || (chars + ru.code.length > maxClusterChars && picked.length >= 1)) continue;
+            picked.push(remId);
+            unassigned.delete(remId);
+            chars += ru.code.length;
           }
         }
 
@@ -437,13 +374,21 @@ export class GlobalBeliefPropagator {
     const externalConnected = {};
     const externalCalleesToName = new Map();
     const clusterDomTriggers = [];
+    const enclosingBindings = {};
+    const clusterFiles = new Set();
 
     const unitPacks = clusterRec.unitIds.map(uid => {
       const u = this.engine.units.get(uid);
+      if (u?.file) clusterFiles.add(u.file);
       const prior = resultsById.get(uid);
       const ctx = this.buildGlobalContext(uid, [], {includeAllCallers: true});
       for (const lt of (ctx.latent_types || [])) {
         if (!latentTypeMap.has(lt.id)) latentTypeMap.set(lt.id, lt);
+      }
+      for (const [bk, bv] of Object.entries(ctx.enclosing_bindings || {})) {
+        if (Object.keys(enclosingBindings).length < 16 && !enclosingBindings[bk]) {
+          enclosingBindings[bk] = bv;
+        }
       }
       for (const [k, v] of Object.entries(ctx.connected_names || {})) {
         const tids = this.engine.byName.get(k) || [];
@@ -479,6 +424,15 @@ export class GlobalBeliefPropagator {
     });
 
     const appHeader = this.engine.domEventGraph ? this.engine.domEventGraph.getAppContextHeader() : null;
+    const totalBundleChars = Object.values(this.engine.files || {}).reduce((s, c) => s + String(c || '').length, 0);
+    const entryContext = [];
+    if (totalBundleChars <= 16384) {
+      for (const f of clusterFiles) {
+        for (const sn of (this.engine.entrySnippets?.get(f) || []).slice(0, 4)) {
+          if (entryContext.length < 4 && !entryContext.includes(sn)) entryContext.push(sn);
+        }
+      }
+    }
 
     return {
       cluster_id: clusterRec.id,
@@ -488,6 +442,8 @@ export class GlobalBeliefPropagator {
       latent_types: [...latentTypeMap.values()],
       units: unitPacks,
       connected_names: externalConnected,
+      ...(Object.keys(enclosingBindings).length ? {enclosing_bindings: enclosingBindings} : {}),
+      ...(entryContext.length ? {entry_context: entryContext} : {}),
       external_callees_to_name: [...externalCalleesToName.values()],
       propagation_inbox: propagationInbox.slice(-10),
     };

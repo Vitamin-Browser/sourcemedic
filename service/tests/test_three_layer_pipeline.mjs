@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {simplifyAst, normalizeControlFlow, liftJsxCalls, liftDeterministic} from '../src/deterministic_lifter.mjs';
+import {simplifyAst, normalizeControlFlow, liftJsxCalls, liftDeterministic, identifyCompilerHelper} from '../src/deterministic_lifter.mjs';
 import {extractSemanticFactors, extractCallerContext} from '../src/semantic_factor_extractor.mjs';
 
 let passed = 0;
@@ -56,5 +56,30 @@ await test('Layer 2: extractSemanticFactors finds call-site arg<->param agreemen
   assert.ok(snippets.some(s => s.includes('processItems(items, summary, isEnabled)')));
 });
 
+
+await test('Layer 1: lifts SWC ES5 Symbol.iterator for-of boilerplate and identifies SWC/Babel helpers', () => {
+  const swcForOf = `function sumItems(t){var s=0,n=!0,a=!1,i=void 0;try{for(var o,l=t[Symbol.iterator]();!(n=(o=l.next()).done);n=!0){var d=o.value;s+=d}}catch(e){a=!0,i=e}finally{try{n||null==l.return||l.return()}finally{if(a)throw i}}return s}`;
+  const lifted = liftDeterministic(swcForOf);
+  assert.equal(lifted.ok, true);
+  assert.equal(lifted.changed, true);
+  assert.ok(!lifted.code.includes('Symbol.iterator'), `expected Symbol.iterator lifted, got:\n${lifted.code}`);
+  assert.ok(/for\s*\(\s*(?:const|var)\s+d\s+of\s+t\s*\)/.test(lifted.code), `expected for-of loop, got:\n${lifted.code}`);
+
+  const arrLike = 'function e(e,t){(null==t||t>e.length)&&(t=e.length);for(var r=0,n=Array(t);r<t;r++)n[r]=e[r];return n}';
+  assert.equal(identifyCompilerHelper(arrLike)?.name, '_arrayLikeToArray');
+  const spread = 'function r(t){return function(t){if(Array.isArray(t))return e(t)}(t)||function(e){if("u">typeof Symbol&&null!=e[Symbol.iterator]||null!=e["@@iterator"])return Array.from(e)}(t)||n(t)}';
+  assert.equal(identifyCompilerHelper(spread)?.name, '_toConsumableArray');
+  assert.equal(identifyCompilerHelper('function add(a, b) { return a + b; }'), null);
+});
+
+await test('Layer 1: lifts Closure ADVANCED push.call idiom and splits dead-overwritten local slots', () => {
+  const src = `function g(a){a=compute(a);var d=[];d.push.call(d,a.score);a=JSON.stringify({ok:d.length});window.u=a;return d.length}`;
+  const lifted = liftDeterministic(src);
+  assert.equal(lifted.ok, true);
+  assert.equal(lifted.changed, true);
+  assert.ok(!lifted.code.includes('.push.call('), `expected push.call normalized, got:\n${lifted.code}`);
+  assert.ok(lifted.code.includes('d.push(a_'), `expected d.push with split slot, got:\n${lifted.code}`);
+  assert.ok(/let\s+a_\d+\s*=\s*JSON\.stringify/.test(lifted.code), `expected split JSON payload slot, got:\n${lifted.code}`);
+});
 
 console.log(`${passed} 3-layer pipeline tests passed`);
