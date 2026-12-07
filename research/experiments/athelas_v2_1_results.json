@@ -1,0 +1,107 @@
+{
+  "schema_version": "sourcemedic.athelas_v2_1.results.v1",
+  "promoted_checkpoint": {
+    "alias": "athelas-26b",
+    "sampler_uri": "tinker://174ca8f7-bdd6-5c61-ae17-f0f6869ccbb7:train:0/sampler_weights/athelas-v2-1-rl-sampler",
+    "state_uri": "tinker://174ca8f7-bdd6-5c61-ae17-f0f6869ccbb7:train:0/weights/athelas-v2-1-rl-state",
+    "effort": 0.0
+  },
+  "training_recipe": {
+    "dataset": {
+      "train_clusters": 2674,
+      "train_repos": 174,
+      "webpack_mangle_exports_clusters": 288,
+      "webpack_mangle_props_clusters": 136,
+      "enriched_closure_advanced_clusters": 273,
+      "enriched_terser_mangle_props_clusters": 235,
+      "prior_wave2_consistency_clusters": 360,
+      "type_names_supervised_clusters": 1015,
+      "multimodal_screenshot_clusters": 1224,
+      "train_dev_overlap": 0,
+      "heldout_touched": false
+    },
+    "stage1_sft": {
+      "steps": 84,
+      "batch_size": 32,
+      "lr": 2.5e-5,
+      "init_state": "sourcemedic-v2-diverse-rl-state",
+      "dev_nll_start": 0.1444,
+      "dev_nll_final": 0.1444
+    },
+    "stage1b_fixup_sft": {
+      "steps": 46,
+      "batch_size": 32,
+      "lr": 2.0e-5,
+      "fixup_share": 0.5,
+      "dev_nll_final": 0.1456
+    },
+    "stage2_rl_polish": {
+      "steps": 20,
+      "batch_size": 4,
+      "group_size": 4,
+      "fixup_group_size": 2,
+      "lr": 1.5e-5,
+      "enable_fixup": true,
+      "allow_tested": true,
+      "rewards": ["mean_tier", "name_f1", "prop_f1", "bad_prop_rate_penalty", "type_f1", "callee_f1_with_inline_proposals"]
+    }
+  },
+  "unseen_dev_props_42_clusters": {
+    "athelas_v2_champion": {
+      "json_ok_rate": 1.0,
+      "mean_reward": 1.2361,
+      "p1_proven_tested_unit_rate": 0.6111,
+      "after_p2_proven_tested_unit_rate": 0.6528,
+      "mean_name_f1": 0.3227,
+      "mean_prop_f1": 0.0421,
+      "mean_bad_prop_rate": 0.0476,
+      "mean_callee_f1": 0.2074,
+      "mean_type_f1": 0.2917,
+      "p2_resolved_frac": 0.0789,
+      "p2_mean_tier_gain": 0.0763
+    },
+    "athelas_v2_1_rl": {
+      "json_ok_rate": 1.0,
+      "mean_reward": 1.2245,
+      "p1_proven_tested_unit_rate": 0.625,
+      "after_p2_proven_tested_unit_rate": 0.6806,
+      "mean_name_f1": 0.363,
+      "mean_prop_f1": 0.1351,
+      "mean_bad_prop_rate": 0.0833,
+      "mean_callee_f1": 0.2463,
+      "mean_type_f1": 0.2917,
+      "p2_resolved_frac": 0.1316,
+      "p2_mean_tier_gain": 0.2237
+    }
+  },
+  "unseen_11_repo_oss_dev_bubblewrap": {
+    "athelas_v2_champion": {
+      "json_ok_rate": 0.9048,
+      "after_p2_proven_tested_unit_rate": 0.7949,
+      "p2_resolved_frac": 0.5417,
+      "mean_name_f1": 0.4136,
+      "mean_prop_f1": 0.0
+    },
+    "athelas_v2_1_rl": {
+      "json_ok_rate": 0.9048,
+      "after_p2_proven_tested_unit_rate": 0.7949,
+      "p2_resolved_frac": 0.6944,
+      "p2_mean_tier_gain": 0.4389,
+      "mean_name_f1": 0.4122,
+      "mean_prop_f1": 0.1429,
+      "mean_bad_prop_rate": 0.0079
+    }
+  },
+  "chrome_v0_whole_app_24_variants": {
+    "cases": 24,
+    "verified_maps": 24,
+    "browser_passed": 24,
+    "errors": 0,
+    "rename_coverage": 0.5534,
+    "exact_match": 0.2059,
+    "subtoken_f1": 0.2512,
+    "obfuscated_rename_coverage": 0.6628,
+    "obfuscated_exact_match": 0.3156,
+    "obfuscated_subtoken_f1": 0.3394
+  }
+}
