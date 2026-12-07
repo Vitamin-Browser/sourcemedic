@@ -842,8 +842,8 @@ class StructuralRestorer:
                     u_occs = finfo.get("unit_occs") or {}
                     if uid not in u_occs:
                         continue
-                    peer_fid = finfo.get("peer_family")
-                    peers = [peer_fid] if peer_fid and peer_fid in family_info else [
+                    # Propagate ONLY one-way: concrete literal source family -> blind copy-through peer family
+                    peers = [
                         ofid for ofid, oinfo in family_info.items() if oinfo.get("peer_family") == fid
                     ]
                     for pfid in peers:
@@ -1191,7 +1191,8 @@ class StructuralRestorer:
                     for other_fid, other_info in family_info.items():
                         if other_fid == str(fid):
                             continue
-                        is_peer = (other_info.get("peer_family") == str(fid)) or (finfo.get("peer_family") == other_fid)
+                        # Propagate ONLY one-way: concrete literal source family -> blind copy-through peer family
+                        is_peer = (other_info.get("peer_family") == str(fid))
                         if is_peer and known_prop_rank.get(other_fid, 0) < 2 and other_info.get("key") == orig_k:
                             o_occs = other_info.get("unit_occs") or {}
                             if o_occs:

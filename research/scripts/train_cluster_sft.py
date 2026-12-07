@@ -226,7 +226,7 @@ def _eval_dev_loss(
     total_w = 0.0
     for i in range(0, len(datums), 8):
         chunk = datums[i : i + 8]
-        fwd = tc.forward(chunk, loss_fn="cross_entropy").result(timeout=180.0)
+        fwd = tc.forward(chunk, loss_fn="cross_entropy").result(timeout=420.0)
         m = fwd.metrics or {}
         total_loss += float(m.get("loss:sum", 0.0))
         chunk_w = float(m.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in chunk)
