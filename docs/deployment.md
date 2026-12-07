@@ -86,7 +86,11 @@ docker run --rm -p 127.0.0.1:47822:47822 sourcemedic --mock-mode
 To use an inference server, pass the service arguments in place of
 `--mock-mode`, and set `SOURCEMEDIC_API_KEY`: in a container the service
 listens on all interfaces, and requests from outside loopback need a key.
-Build with `--build-arg INSTALL_TINKER=1` for the Tinker backend.
+Build with `--build-arg INSTALL_TINKER=1` for the Tinker backend, or
+`--build-arg BUILD_LIBRARY_INDEX=1` to bake the quick default library index
+into `/var/cache/sourcemedic/library-index.jsonl.gz` (or mount a host-built
+index at `/var/cache/sourcemedic/library-index.jsonl.gz` / set
+`SOURCEMEDIC_LIBRARY_INDEX`).
 
 [service/compose.yaml](../service/compose.yaml) supports three modes: connecting to an external OpenAI-compatible server, starting a local GPU `vllm` sidecar (`--profile vllm`, defaulting to `Vitamin-Browser/athelas-26b`), or running hosted Tinker inference (`--profile tinker`, building with `INSTALL_TINKER=1` and reading `TINKER_API_KEY`).
 

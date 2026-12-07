@@ -109,5 +109,74 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   assert.deepEqual([...mod2O.callers], [mod2R.id]);
   assert.equal(eng.buildRichUnitContext(mod1O.id).caller_sites.length, 1);
   assert.equal(eng.buildRichUnitContext(mod1O.id).caller_sites[0].caller, 'r');
+  // Cross-module `e(1).a(3)` and `e(2).a(4)` resolve cleanly to mod1R and mod2R without colliding!
+  const entryU = byNm.find(u => u.name === 'u');
+  assert.ok(entryU.calleeIds.has(mod1R.id), 'expected u -> mod1.r via e(1).a');
+  assert.ok(entryU.calleeIds.has(mod2R.id), 'expected u -> mod2.r via e(2).a');
+  assert.ok(mod1R.callers.has(entryU.id));
+  assert.ok(mod2R.callers.has(entryU.id));
   console.log('PASS colliding closure units and shadowed locals stay isolated in call graph');
+}
+
+// Webpack 5 mangled exports: `o = e(396); o.b(...)`, `(0, r.a)(...)`, arg shapes, return props, 2-hop DOM triggers
+{
+  const wp5 = `(()=>{var t={
+    396(t,n,e){
+      function o(x){return x.fuel*2}
+      function r(a,b){return {total:o(a)+b}}
+      function u(z){return JSON.stringify(z)}
+      e.d(n,{a:()=>u,b:()=>r});
+    },
+    490(t,n,e){
+      function r(el,rows){if(el)el.textContent=String(rows.length)}
+      e.d(n,{a:()=>r});
+    }
+  };const n={};function e(i){const r=n[i];if(void 0!==r)return r.exports;const u=n[i]={exports:{}};return t[i](u,u.exports,e),u.exports}
+  e.d=(t,n)=>{for(var o in n)Object.defineProperty(t,o,{enumerable:!0,get:n[o]})};
+  var o=e(396),r=e(490);
+  function d(w){const x=o.b({fuel:10,payload:20},w).total;(0,r.a)(document.getElementById("out"),[x]);return o.a(x)}
+  function c(){return d(1.5)}
+  document.getElementById("run-btn").addEventListener("click",c);
+  })();`;
+  const html = `<button id="run-btn">Dispatch</button><div id="out"></div>`;
+  const eng = new BundleContextEngine({ 'bundle.js': wp5 }, { html });
+  const units = [...eng.units.values()];
+  const u396r = units.find(u => u.name === 'r' && u.code.includes('o(a)+b'));
+  const u396u = units.find(u => u.name === 'u' && u.code.includes('JSON.stringify'));
+  const u490r = units.find(u => u.name === 'r' && u.code.includes('textContent'));
+  const uD = units.find(u => u.name === 'd');
+  assert.ok(u396r && u396u && u490r && uD);
+  assert.ok(uD.calleeIds.has(u396r.id));
+  assert.ok(uD.calleeIds.has(u396u.id));
+  assert.ok(uD.calleeIds.has(u490r.id));
+  assert.equal(uD.calleeExprById.get(u396r.id), 'o.b');
+  assert.equal(uD.calleeExprById.get(u490r.id), 'r.a');
+  assert.equal(uD.calleeExprById.get(u396u.id), 'o.a');
+
+  const ctx396r = eng.buildRichUnitContext(u396r.id);
+  assert.ok(ctx396r.caller_sites.some(cs => cs.caller === 'd' && cs.snippet.includes('o.b')), 'missing caller site for 396::r');
+  assert.deepEqual(ctx396r.caller_arg_shapes.arg0, ['fuel', 'payload']);
+  assert.deepEqual(ctx396r.return_value_props, ['total']);
+  assert.ok(ctx396r.inherited_dom_triggers.some(tr => tr.event === 'click'), 'expected 2-hop DOM click trigger on 396::r');
+
+  const ctxD = eng.buildRichUnitContext(uD.id);
+  const emittedCallees = ctxD.callees.map(c => c.emitted).sort();
+  assert.deepEqual(emittedCallees, ['o.a', 'o.b', 'r.a']);
+  console.log('PASS webpack 5 mangled exports resolve cross-module call graph, shapes, return props & 2-hop DOM triggers');
+}
+
+// Multi-file ESM namespace & aliased named imports resolve across files
+{
+  const eng = new BundleContextEngine({
+    'src/math.js': `export function a(x) { return x.price * x.qty; }\nexport function b(items) { return items.length; }`,
+    'src/app.js': `import * as m from './math.js';\nimport { b as count } from './math.js';\nfunction run(list) { return m.a({ price: 5, qty: 2 }) + count(list); }`,
+  });
+  const uA = [...eng.units.values()].find(u => u.file === 'src/math.js' && u.name === 'a');
+  const uB = [...eng.units.values()].find(u => u.file === 'src/math.js' && u.name === 'b');
+  const uRun = [...eng.units.values()].find(u => u.file === 'src/app.js' && u.name === 'run');
+  assert.ok(uRun.calleeIds.has(uA.id), 'expected run -> math.a via namespace import');
+  assert.ok(uRun.calleeIds.has(uB.id), 'expected run -> math.b via aliased named import');
+  assert.equal(uRun.calleeExprById.get(uA.id), 'm.a');
+  assert.deepEqual(eng.buildRichUnitContext(uA.id).caller_arg_shapes.arg0, ['price', 'qty']);
+  console.log('PASS multi-file ESM namespace & aliased imports resolve across modules');
 }

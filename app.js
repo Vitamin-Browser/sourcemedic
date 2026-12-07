@@ -1,10 +1,14 @@
 // Map a whole web app: collect its shipped scripts (from a build directory or a live URL), ask the
 // service for a source map per script, and write the maps, annotated copies and recovered sources.
+import { spawn } from 'node:child_process';
+import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const SCRIPT_FILE = /\.(?:m|c)?js$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', '.sourcemedic']);
+const NON_JS_SCRIPT_TYPE = /\btype\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|speculationrules|text\/(?:template|html|plain)|x-shader\/)/i;
+const MIN_INLINE_SCRIPT_CHARS = 20;
 
 /** The last `sourceMappingURL` comment of a script, or null. */
 export function sourceMappingURL(code) {
@@ -26,8 +30,25 @@ export function safeRelative(value) {
   return parts.join('/') || 'index';
 }
 
+/** Extract executable inline `<script>` blocks from HTML as virtual assets (`__inline_0.js`, ...). */
+export function extractInlineScripts(html, { minChars = MIN_INLINE_SCRIPT_CHARS } = {}) {
+  const out = [];
+  let idx = 0;
+  for (const match of String(html || '').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const attrs = match[1] || '';
+    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
+    if (src) continue;
+    if (NON_JS_SCRIPT_TYPE.test(attrs)) continue;
+    const code = (match[2] || '').trim();
+    if (code.length < minChars) continue;
+    out.push({ path: `__inline_${idx}.js`, code, inline: true, inlineIndex: idx });
+    idx++;
+  }
+  return out;
+}
+
 /** Scripts under a build directory, with the native map each one points to or sits next to. */
-export async function collectFromDirectory(root, { maxAssets = 500 } = {}) {
+export async function collectFromDirectory(root, { maxAssets = 500, includeInline = true } = {}) {
   const assets = [];
   const skipped = [];
   async function walk(dir) {
@@ -57,7 +78,20 @@ export async function collectFromDirectory(root, { maxAssets = 500 } = {}) {
   if (!(await stat(root)).isDirectory()) throw new TypeError(`${root} is not a directory`);
   await walk(root);
   let page;
-  try { page = { html: await readFile(path.join(root, 'index.html'), 'utf8') }; } catch { /* no page shell */ }
+  let inlineNotMapped = 0;
+  try {
+    const html = await readFile(path.join(root, 'index.html'), 'utf8');
+    page = { html };
+    const inlineAssets = extractInlineScripts(html);
+    if (includeInline) {
+      for (const ia of inlineAssets) {
+        if (assets.length >= maxAssets) { skipped.push({ path: ia.path, reason: 'max_assets' }); continue; }
+        assets.push(ia);
+      }
+    } else {
+      inlineNotMapped = inlineAssets.length;
+    }
+  } catch { /* no page shell */ }
   let screenshotDataUrl;
   for (const [name, mime] of [['screenshot.png', 'image/png'], ['screenshot.jpg', 'image/jpeg'], ['screenshot.jpeg', 'image/jpeg'], ['screenshot.webp', 'image/webp']]) {
     try {
@@ -68,7 +102,13 @@ export async function collectFromDirectory(root, { maxAssets = 500 } = {}) {
       }
     } catch { /* no screenshot file */ }
   }
-  return { assets, skipped, ...(page ? { page } : {}), ...(screenshotDataUrl ? { screenshotDataUrl } : {}) };
+  return {
+    assets,
+    skipped,
+    ...(inlineNotMapped ? { inline_scripts: inlineNotMapped } : {}),
+    ...(page ? { page } : {}),
+    ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+  };
 }
 
 function scriptUrlsInHtml(html, base) {
@@ -77,7 +117,7 @@ function scriptUrlsInHtml(html, base) {
   for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(match[1])?.[1];
     if (src) urls.push(new URL(src, base).href);
-    else if (match[2].trim() && !/type\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|text\/(?:template|html))/i.test(match[1])) inline++;
+    else if (match[2].trim().length >= MIN_INLINE_SCRIPT_CHARS && !NON_JS_SCRIPT_TYPE.test(match[1])) inline++;
   }
   for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
     const rel = /\brel\s*=\s*["']?([^"'>]+)/i.exec(match[1])?.[1] || '';
@@ -86,6 +126,271 @@ function scriptUrlsInHtml(html, base) {
     if (href && (/\bmodulepreload\b/i.test(rel) || (/\bpreload\b/i.test(rel) && as === 'script'))) urls.push(new URL(href, base).href);
   }
   return { urls, inline };
+}
+
+/** Locate an installed Chromium / Google Chrome executable, or null if none is found. */
+export function findBrowserBinary() {
+  const candidates = [];
+  if (process.env.SOURCEMEDIC_BROWSER) candidates.push(process.env.SOURCEMEDIC_BROWSER);
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const names = process.platform === 'win32'
+    ? ['chrome.exe', 'msedge.exe', 'chromium.exe']
+    : ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable'];
+  for (const dir of pathDirs) {
+    for (const name of names) candidates.push(path.join(dir, name));
+  }
+  if (process.platform === 'darwin') {
+    candidates.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium');
+  }
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch { /* not executable */ }
+  }
+  return null;
+}
+
+function summarizeJsonSchema(text) {
+  try {
+    const parsed = JSON.parse(text);
+    const sample = Array.isArray(parsed) ? parsed[0] : parsed;
+    if (sample && typeof sample === 'object' && !Array.isArray(sample)) {
+      const keys = Object.keys(sample).slice(0, 16);
+      if (keys.length) return { shape: Array.isArray(parsed) ? 'array' : 'object', keys };
+    }
+  } catch { /* not JSON */ }
+  return null;
+}
+
+/**
+ * Capture a live URL with a headless Chromium/Chrome browser via pure-Node CDP (zero extra deps):
+ * collects dynamically loaded same-origin scripts, rendered DOM HTML, visible text, intercepted
+ * same-origin JSON API key schemas (`page.ref_dom.api_schemas`), and a 640x400 JPEG screenshot.
+ */
+export async function collectFromUrlBrowser(pageUrl, {
+  browserPath = findBrowserBinary(),
+  maxAssets = 200,
+  includeInline = true,
+  timeoutMs = 20_000,
+  waitAfterLoadMs = 900,
+} = {}) {
+  if (!browserPath) throw new Error('No Chromium/Chrome binary found (set SOURCEMEDIC_BROWSER or pass --no-browser)');
+  if (typeof globalThis.WebSocket !== 'function') throw new Error('WebSocket global unavailable (requires Node.js 22+)');
+
+  const child = spawn(browserPath, [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-extensions',
+    '--remote-debugging-port=0',
+    '--window-size=1280,800',
+    'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+
+  let ws;
+  try {
+    const wsBase = await new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('Headless browser startup timed out')), Math.min(timeoutMs, 10_000));
+      const onData = (chunk) => {
+        buf += chunk.toString('utf8');
+        const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          child.stderr.off('data', onData);
+          resolve(m[1]);
+        }
+      };
+      child.stderr.on('data', onData);
+      child.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Headless browser exited early (code ${code})`));
+      });
+      child.once('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    const dbgOrigin = wsBase.replace(/^ws:/, 'http:').replace(/\/devtools\/.*$/, '');
+    const targets = await (await globalThis.fetch(`${dbgOrigin}/json/list`)).json();
+    const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!pageTarget) throw new Error('No CDP page target available');
+
+    ws = new globalThis.WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CDP WebSocket connection timed out')), 5000);
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+      ws.addEventListener('error', (ev) => { clearTimeout(timer); reject(new Error(ev?.message || 'CDP WebSocket error')); }, { once: true });
+    });
+
+    let nextId = 1;
+    const pending = new Map();
+    const listeners = new Map();
+    ws.addEventListener('message', (ev) => {
+      let msg;
+      try { msg = JSON.parse(String(ev.data)); } catch { return; }
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || 'CDP error'));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        const list = listeners.get(msg.method);
+        if (list) for (const fn of list) fn(msg.params);
+      }
+    });
+
+    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = nextId++;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timed out`));
+      }, Math.min(timeoutMs, 15_000));
+      pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const onEvent = (method, fn) => {
+      if (!listeners.has(method)) listeners.set(method, []);
+      listeners.get(method).push(fn);
+    };
+
+    const scriptRequests = new Map(); // requestId -> { url, headers }
+    const jsonRequests = new Map();   // requestId -> { url }
+    const finished = new Set();
+
+    onEvent('Network.responseReceived', (p) => {
+      const resp = p?.response;
+      if (!resp?.url || resp.status >= 400) return;
+      const mime = String(resp.mimeType || '').toLowerCase();
+      if (p.type === 'Script' || /javascript|ecmascript/.test(mime)) {
+        scriptRequests.set(p.requestId, { url: resp.url, headers: resp.headers || {} });
+      } else if (/json/.test(mime)) {
+        jsonRequests.set(p.requestId, { url: resp.url });
+      }
+    });
+    onEvent('Network.loadingFinished', (p) => {
+      if (p?.requestId) finished.add(p.requestId);
+    });
+
+    let loadFired;
+    const loadPromise = new Promise((resolve) => { loadFired = resolve; });
+    onEvent('Page.loadEventFired', () => loadFired());
+
+    await cdp('Network.enable');
+    await cdp('Page.enable');
+    await cdp('Runtime.enable');
+    await cdp('Page.navigate', { url: pageUrl });
+    await Promise.race([loadPromise, new Promise((r) => setTimeout(r, Math.max(2000, timeoutMs - 3000)))]);
+    if (waitAfterLoadMs > 0) await new Promise((r) => setTimeout(r, waitAfterLoadMs));
+
+    const evalRes = await cdp('Runtime.evaluate', {
+      expression: 'JSON.stringify({ url: location.href, html: document.documentElement.outerHTML, text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 1200) : "") })',
+      returnByValue: true,
+    });
+    const pageInfo = JSON.parse(evalRes?.result?.value || '{}');
+    const finalUrl = pageInfo.url || pageUrl;
+    const origin = new URL(finalUrl).origin;
+    const html = String(pageInfo.html || '');
+    const visibleText = String(pageInfo.text || '').trim();
+
+    let screenshotDataUrl;
+    try {
+      const shot = await cdp('Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 72,
+        clip: { x: 0, y: 0, width: 1280, height: 800, scale: 0.5 },
+      });
+      if (shot?.data) screenshotDataUrl = `data:image/jpeg;base64,${shot.data}`;
+    } catch { /* screenshot is best-effort */ }
+
+    const assets = [];
+    const skipped = [];
+    const usedPaths = new Set();
+    const seenUrls = new Set();
+    for (const [reqId, info] of scriptRequests.entries()) {
+      if (seenUrls.has(info.url)) continue;
+      seenUrls.add(info.url);
+      let parsedUrl;
+      try { parsedUrl = new URL(info.url); } catch { continue; }
+      if (parsedUrl.origin !== origin) { skipped.push({ url: info.url, reason: 'cross_origin' }); continue; }
+      if (assets.length >= maxAssets) { skipped.push({ url: info.url, reason: 'max_assets' }); continue; }
+      if (!finished.has(reqId)) continue;
+      let code;
+      try {
+        const bodyRes = await cdp('Network.getResponseBody', { requestId: reqId });
+        code = bodyRes.base64Encoded ? Buffer.from(bodyRes.body || '', 'base64').toString('utf8') : String(bodyRes.body || '');
+      } catch {
+        skipped.push({ url: info.url, reason: 'body_unavailable' });
+        continue;
+      }
+      if (!code.trim()) continue;
+      let assetPath = safeRelative(decodeURIComponent(parsedUrl.pathname));
+      if (!SCRIPT_FILE.test(assetPath)) assetPath += '.js';
+      for (let n = 2; usedPaths.has(assetPath); n++) assetPath = assetPath.replace(/(\.[a-z]+)$/i, `-${n}$1`);
+      usedPaths.add(assetPath);
+      const asset = { path: assetPath, url: info.url, code };
+      const hdrMap = Object.fromEntries(Object.entries(info.headers).map(([k, v]) => [k.toLowerCase(), v]));
+      const mapUrl = hdrMap.sourcemap || hdrMap['x-sourcemap'] || sourceMappingURL(code);
+      if (mapUrl?.startsWith('data:')) asset.sourcemap = decodeDataUrl(mapUrl);
+      else if (mapUrl) {
+        try {
+          const resolved = new URL(mapUrl, info.url);
+          if (resolved.origin === origin) {
+            const resp = await globalThis.fetch(resolved.href, { redirect: 'follow' });
+            if (resp.ok) asset.sourcemap = await resp.text();
+          }
+        } catch { /* missing map leaves asset to recovery */ }
+      }
+      assets.push(asset);
+    }
+
+    // Extract intercepted same-origin JSON API key schemas (for ref_dom.api_schemas)
+    const apiSchemas = [];
+    for (const [reqId, info] of jsonRequests.entries()) {
+      if (apiSchemas.length >= 8) break;
+      try {
+        const u = new URL(info.url);
+        if (u.origin !== origin || !finished.has(reqId)) continue;
+        const bodyRes = await cdp('Network.getResponseBody', { requestId: reqId });
+        const raw = bodyRes.base64Encoded ? Buffer.from(bodyRes.body || '', 'base64').toString('utf8') : String(bodyRes.body || '');
+        const schema = summarizeJsonSchema(raw);
+        if (schema) apiSchemas.push({ endpoint: u.pathname, ...schema });
+      } catch { /* ignore unreadable API bodies */ }
+    }
+
+    let inlineNotMapped = 0;
+    const inlineAssets = extractInlineScripts(html);
+    if (includeInline) {
+      for (const ia of inlineAssets) {
+        if (assets.length >= maxAssets) { skipped.push({ path: ia.path, reason: 'max_assets' }); continue; }
+        assets.push(ia);
+      }
+    } else {
+      inlineNotMapped = inlineAssets.length;
+    }
+
+    const refDom = {};
+    if (visibleText) refDom.text = visibleText;
+    if (apiSchemas.length) refDom.api_schemas = apiSchemas;
+    const pageContext = { html, url: finalUrl, ...(Object.keys(refDom).length ? { ref_dom: refDom } : {}) };
+    return {
+      assets,
+      skipped,
+      capture: 'browser',
+      ...(inlineNotMapped ? { inline_scripts: inlineNotMapped } : {}),
+      page: pageContext,
+      ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
+    };
+  } finally {
+    try { ws?.close(); } catch { /* ignore */ }
+    try { child.kill('SIGKILL'); } catch { /* ignore */ }
+  }
 }
 
 /** Relative and same-origin module specifiers that appear as string literals in import syntax. */
@@ -107,11 +412,38 @@ export function moduleImports(code, base) {
 }
 
 /**
- * Scripts a page loads statically: `<script src>`, module preloads and the static or literal
- * dynamic imports of those scripts, same origin only. Chunks loaded through computed URLs (most
- * webpack runtimes) need a browser capture instead.
+ * Scripts a page loads. By default (`browser: 'auto'`), uses a headless Chromium/Chrome browser
+ * when installed (and no custom `fetch` is provided) to capture dynamically loaded chunks,
+ * rendered DOM, intercepted JSON API schemas, and a viewport screenshot; falls back cleanly to
+ * static HTTP fetch (`<script src>`, module preloads, literal imports, inline scripts).
  */
-export async function collectFromUrl(pageUrl, { fetch: send = globalThis.fetch, maxAssets = 200 } = {}) {
+export async function collectFromUrl(pageUrl, {
+  fetch: customFetch,
+  maxAssets = 200,
+  browser = 'auto',
+  includeInline = true,
+  timeoutMs,
+  waitAfterLoadMs,
+} = {}) {
+  const isDirectScript = SCRIPT_FILE.test(new URL(pageUrl).pathname);
+  if (!customFetch && !isDirectScript && browser !== false) {
+    const browserPath = typeof browser === 'string' && browser !== 'auto' ? browser : findBrowserBinary();
+    if (browser === true || browserPath) {
+      try {
+        return await collectFromUrlBrowser(pageUrl, {
+          browserPath,
+          maxAssets,
+          includeInline,
+          ...(timeoutMs ? { timeoutMs } : {}),
+          ...(waitAfterLoadMs !== undefined ? { waitAfterLoadMs } : {}),
+        });
+      } catch (err) {
+        if (browser === true) throw err;
+        // Fall back cleanly to static HTTP fetch in `auto` mode
+      }
+    }
+  }
+  const send = customFetch || globalThis.fetch;
   const page = await send(pageUrl, { redirect: 'follow' });
   if (!page.ok) throw new Error(`GET ${pageUrl}: HTTP ${page.status}`);
   const base = page.url || pageUrl;
@@ -119,12 +451,14 @@ export async function collectFromUrl(pageUrl, { fetch: send = globalThis.fetch, 
   const type = page.headers.get('content-type') || '';
   const body = await page.text();
   const queue = [];
-  let inline = 0;
+  let inlineNotMapped = 0;
+  let inlineAssets = [];
   if (/javascript|ecmascript/i.test(type) || SCRIPT_FILE.test(new URL(base).pathname)) queue.push({ url: base, code: body, headers: page.headers });
   else {
     const found = scriptUrlsInHtml(body, base);
-    inline = found.inline;
     for (const url of found.urls) queue.push({ url });
+    if (includeInline) inlineAssets = extractInlineScripts(body);
+    else inlineNotMapped = found.inline;
   }
   const seen = new Set(queue.map((item) => item.url));
   const assets = [];
@@ -161,8 +495,18 @@ export async function collectFromUrl(pageUrl, { fetch: send = globalThis.fetch, 
     assets.push(asset);
     for (const url of moduleImports(code, item.url)) if (!seen.has(url)) { seen.add(url); queue.push({ url }); }
   }
+  for (const ia of inlineAssets) {
+    if (assets.length >= maxAssets) { skipped.push({ path: ia.path, reason: 'max_assets' }); continue; }
+    assets.push(ia);
+  }
   const pageContext = /html/i.test(type) ? { html: body, url: base } : undefined;
-  return { assets, skipped, inline_scripts: inline, ...(pageContext ? { page: pageContext } : {}) };
+  return {
+    assets,
+    skipped,
+    capture: 'fetch',
+    ...(inlineNotMapped ? { inline_scripts: inlineNotMapped } : {}),
+    ...(pageContext ? { page: pageContext } : {}),
+  };
 }
 
 /** Ask the service for a map per asset, `concurrency` at a time; `page` ({html, url}) is naming evidence. */
@@ -257,22 +601,56 @@ async function writeInside(root, relative, content) {
 
 /**
  * Write `<asset>` (annotated with its sourceMappingURL), `<asset>.map`, the map's sources under
- * `sources/<asset>/` and `sourcemedic-report.json`.
+ * `sources/<asset>/`, optional Chrome/Firefox DevTools Local Overrides under `devtools-overrides/`,
+ * and `sourcemedic-report.json`.
  */
 export async function writeMapOutput(outDir, assets, results, extra = {}) {
   await mkdir(outDir, { recursive: true });
-  const report = { schema_version: 'sourcemedic.app-map.v1', ...extra, assets: [] };
+  const { devtoolsOverrides, ...reportExtra } = extra;
+  const emitOverrides = devtoolsOverrides === false
+    ? false
+    : Boolean(devtoolsOverrides) || assets.some((a) => Boolean(a.url));
+  const overridesOrigin = typeof devtoolsOverrides === 'string' && /^https?:\/\//i.test(devtoolsOverrides)
+    ? new URL(devtoolsOverrides).host
+    : null;
+  let overridesWritten = 0;
+
+  const report = { schema_version: 'sourcemedic.app-map.v1', ...reportExtra, assets: [] };
   for (const [index, asset] of assets.entries()) {
     const result = results[index];
-    const entry = { path: asset.path, ...(asset.url ? { url: asset.url } : {}), native_map_shipped: Boolean(asset.sourcemap) };
+    const entry = {
+      path: asset.path,
+      ...(asset.url ? { url: asset.url } : {}),
+      ...(asset.inline ? { inline: true } : {}),
+      native_map_shipped: Boolean(asset.sourcemap),
+    };
     if (result?.ok) {
       const mapName = path.posix.basename(asset.path) + '.map';
+      const mapObj = { ...result.source_map, file: path.posix.basename(asset.path) };
+      const mapJson = JSON.stringify(mapObj);
       await writeInside(outDir, asset.path, withMapComment(asset.code, mapName));
-      await writeInside(outDir, asset.path + '.map', JSON.stringify({ ...result.source_map, file: path.posix.basename(asset.path) }));
+      await writeInside(outDir, asset.path + '.map', mapJson);
       const sources = result.source_map.sources || [];
       for (const [i, source] of sources.entries()) {
         const content = result.source_map.sourcesContent?.[i];
         if (typeof content === 'string') await writeInside(outDir, `sources/${asset.path}/${safeRelative(source.replace(/^[a-z][a-z0-9+.-]*:\/\/\/?/i, ''))}`, content);
+      }
+      if (emitOverrides && !asset.inline) {
+        let host = overridesOrigin;
+        let urlPath = asset.path;
+        if (asset.url) {
+          try {
+            const parsed = new URL(asset.url);
+            host = parsed.host;
+            urlPath = safeRelative(decodeURIComponent(parsed.pathname));
+          } catch { /* fall back to overridesOrigin/asset.path */ }
+        }
+        if (host && urlPath) {
+          const safeHost = host.replace(/[^a-zA-Z0-9._:-]/g, '_');
+          const dataMapUrl = `data:application/json;charset=utf-8;base64,${Buffer.from(mapJson, 'utf8').toString('base64')}`;
+          await writeInside(outDir, `devtools-overrides/${safeHost}/${urlPath}`, withMapComment(asset.code, dataMapUrl));
+          overridesWritten++;
+        }
       }
       Object.assign(entry, { origin: result.origin, sources: sources.length,
         coverage: result.report?.coverage ?? null, identifier_coverage: result.report?.identifier_coverage ?? null,
@@ -285,6 +663,7 @@ export async function writeMapOutput(outDir, assets, results, extra = {}) {
   const counts = {};
   for (const entry of report.assets) counts[entry.origin ?? 'failed'] = (counts[entry.origin ?? 'failed'] || 0) + 1;
   report.summary = counts;
+  if (overridesWritten > 0) report.devtools_overrides_dir = 'devtools-overrides';
   await writeInside(outDir, 'sourcemedic-report.json', JSON.stringify(report, null, 2) + '\n');
   return report;
 }

@@ -61,6 +61,7 @@ def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any]
     """The `structural-prepare` request for an asset. Training data is built from the same request."""
     html = str((page or {}).get("html") or "")
     page_url = str((page or {}).get("url") or "")
+    ref_dom = (page or {}).get("ref_dom")
     # Keep `ui_context` page-scoped (omit per-file `filename`) so `## Page & UI Context` stays
     # bit-for-bit identical across every cluster and every file on the page for KV prefix caching.
     ui_ctx: dict[str, Any] = {}
@@ -72,6 +73,7 @@ def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any]
         "default_virtual_path": _default_virtual_path(filename),
         "html": html,
         "ui_context": ui_ctx,
+        **({"ref_dom": ref_dom} if isinstance(ref_dom, dict) and ref_dom else {}),
         "screenshot_path": screenshot_path,
         "screenshot_data_url": screenshot_data_url,
         "max_cluster_units": max_cluster_units,
@@ -113,9 +115,11 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
         scoped_candidates: dict[str, set[str]] = {}
         for uid in pack_uids:
             sp = unit_spans.get(uid) or {}
+            callee_exprs = sp.get("callee_exprs") or {}
             for tid in sp.get("callee_ids") or []:
                 if tid not in pack_uids and tid in unit_known:
-                    nm = (unit_spans.get(tid) or {}).get("name")
+                    expr_nm = callee_exprs.get(tid)
+                    nm = expr_nm or (unit_spans.get(tid) or {}).get("name")
                     if nm:
                         scoped_candidates.setdefault(nm, set()).add(tid)
         for sid, sp in unit_spans.items():
@@ -126,7 +130,14 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
         for nm, tids in scoped_candidates.items():
             if len(tids) == 1:
                 connected[nm] = unit_known[next(iter(tids))]
-    pack["connected_names"] = dict(list({k: v for k, v in connected.items() if k in mentioned}.items())[:MAX_CONNECTED])
+
+    def _is_mentioned(key: str) -> bool:
+        if key in mentioned:
+            return True
+        parts = IDENT_RE.findall(key)
+        return bool(parts) and all(part in mentioned for part in parts)
+
+    pack["connected_names"] = dict(list({k: v for k, v in connected.items() if _is_mentioned(k)}.items())[:MAX_CONNECTED])
     renamable_keys = {p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")}
     renamable_fams = {p["family"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")}
     prop_scope = renamable_keys | renamable_fams | mentioned
@@ -938,7 +949,11 @@ class StructuralRestorer:
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
             _DISAMBIG_RE = re.compile(r"^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$")
-            _MINIFIED_RE = re.compile(r"^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,})$", re.IGNORECASE)
+            _MINIFIED_RE = re.compile(r"^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$", re.IGNORECASE)
+            _JSCONFUSER_GIBBERISH_RE = re.compile(r"^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))")
+
+            def _is_minified_or_obf(name: str) -> bool:
+                return bool(_MINIFIED_RE.match(name) or _JSCONFUSER_GIBBERISH_RE.match(name))
 
             def _missed_minified(uid: str, a: dict[str, Any]) -> tuple[list[str], list[str], int]:
                 """Return (all_missed_minified, leaked_disambig_ids, total_minified_bindings) for a unit."""
@@ -951,7 +966,7 @@ class StructuralRestorer:
                 leaked: list[str] = []
                 total_min = 0
                 own = ids.get("own")
-                if own and "__top_" not in uid and (_MINIFIED_RE.match(str(own)) or _DISAMBIG_RE.match(str(own))):
+                if own and "__top_" not in uid and (_is_minified_or_obf(str(own)) or _DISAMBIG_RE.match(str(own))):
                     total_min += 1
                     if own not in renamed_own:
                         missed.append(str(own))
@@ -960,7 +975,7 @@ class StructuralRestorer:
                     if not bid:
                         continue
                     is_dis = bool(_DISAMBIG_RE.match(bid))
-                    if is_dis or _MINIFIED_RE.match(bid):
+                    if is_dis or _is_minified_or_obf(bid):
                         total_min += 1
                         if bid not in renamed_all:
                             missed.append(bid)

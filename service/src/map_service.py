@@ -212,9 +212,12 @@ def validate_map_request(body: dict[str, Any]) -> None:
         if not isinstance(page, dict):
             raise BadRequestError("page_must_be_object")
         for k in page:
-            if k not in ("html", "url"):
+            if k not in ("html", "url", "ref_dom"):
                 raise BadRequestError(f"unknown_page_field:{k}")
-            if not isinstance(page[k], str):
+            if k == "ref_dom":
+                if not isinstance(page[k], dict):
+                    raise BadRequestError("page_ref_dom_must_be_object")
+            elif not isinstance(page[k], str):
                 raise BadRequestError(f"page_{k}_must_be_string")
     if "function_probes" in body:
         probes = body["function_probes"]
@@ -298,7 +301,11 @@ class MapService:
         mode = body.get("mode", "auto")
         results: list[dict[str, Any] | None] = [None] * len(requests)
         recover: list[int] = []
-        read_only = inline_scripts(str((body.get("page") or {}).get("html") or ""))
+        mapped_codes = {str(r.get("code") or "").strip() for r in requests}
+        read_only = [
+            s for s in inline_scripts(str((body.get("page") or {}).get("html") or ""))
+            if str(s.get("code") or "").strip() not in mapped_codes
+        ]
         native_attempts: dict[int, list[dict[str, Any]]] = {}
         for i, req in enumerate(requests):
             # Without recovery (or with only a native map to try) an asset is mapped on its own;

@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 
 const cli = path.join(import.meta.dirname, 'cli.js');
 async function serve(handler) {
@@ -92,5 +93,101 @@ test('sends parity options and uses distinct exit codes', async () => {
   assert.equal((await run(['map', '/nonexistent/file.js', '-o', dir], {})).code, 1);
   assert.equal((await run(['map', file, '-o', dir, '--probes', 'p.json'], {})).code, 1);
   assert.equal((await run(['map', file, '-o', dir, '--mode', 'bogus'], {})).code, 1);
+  assert.equal((await run(['map', file, '-o', dir, '--cluster-mode', 'bogus'], {})).code, 1);
   assert.equal((await run(['--help'], {})).code, 0);
+});
+
+test('maps inline scripts jointly, emits DevTools Local Overrides, and supports --cluster-mode', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-inline-'));
+  const srcDir = path.join(dir, 'src');
+  await mkdir(srcDir);
+  await writeFile(path.join(srcDir, 'app.js'), 'function a(){return 1;}\n');
+  await writeFile(path.join(srcDir, 'index.html'), '<button id="go">Go</button><script>window.bootApp = function(x){ return x + 1; };</script><script type="application/json">{"ignored":true}</script>');
+  const { url, requests } = await serve((body) => {
+    if (body.assets) {
+      return [200, { ok: true, results: body.assets.map((a) => ({ ok: true, filename: a.filename, origin: 'recovered', source_map: map, report: { coverage: 1 }, attempts: [] })) }];
+    }
+    return mapped(body);
+  });
+  const out = path.join(dir, 'out');
+  const res = await run(['map', srcDir, '-o', out, '--cluster-mode', 'rename_manifest', '--devtools-overrides', 'https://app.example.com', '-q'], { url });
+  assert.equal(res.code, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout), { recovered: 2 });
+  assert.equal(requests[0].cluster_mode, 'rename_manifest');
+  assert.deepEqual(requests[0].assets.map((a) => a.filename), ['app.js', '__inline_0.js']);
+  // DevTools Local Overrides written for non-inline script with inline base64 data URL source map
+  const overrideCode = await readFile(path.join(out, 'devtools-overrides/app.example.com/app.js'), 'utf8');
+  assert.ok(overrideCode.includes('//# sourceMappingURL=data:application/json;charset=utf-8;base64,'));
+  const report = JSON.parse(await readFile(path.join(out, 'sourcemedic-report.json'), 'utf8'));
+  assert.equal(report.devtools_overrides_dir, 'devtools-overrides');
+  assert.equal(report.assets.find((a) => a.path === '__inline_0.js').inline, true);
+
+  // --no-inline-scripts skips inline script mapping and records inline_scripts_not_mapped
+  const outNoInline = path.join(dir, 'out-no-inline');
+  const res2 = await run(['map', srcDir, '-o', outNoInline, '--no-inline-scripts', '-q'], { url });
+  assert.equal(res2.code, 0, res2.stderr);
+  assert.deepEqual(JSON.parse(res2.stdout), { native: 1 });
+  const report2 = JSON.parse(await readFile(path.join(outNoInline, 'sourcemedic-report.json'), 'utf8'));
+  assert.equal(report2.inline_scripts_not_mapped, 1);
+});
+
+test('maps a live URL with static --no-browser fallback and auto-emits DevTools Local Overrides', async () => {
+  const site = createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<html><body><button id="buy">Buy</button><script src="/static/main.js"></script><script>function initPage(){ return 42; }</script></body></html>');
+    } else if (req.url === '/static/main.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      res.end('function f(x){ return x * 2; }\n');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
+  test.after(() => site.close());
+  const sitePort = site.address().port;
+  const siteUrl = `http://127.0.0.1:${sitePort}/`;
+
+  const { url } = await serve((body) => {
+    if (body.assets) {
+      return [200, { ok: true, results: body.assets.map((a) => ({ ok: true, filename: a.filename, origin: 'recovered', source_map: map, report: { coverage: 1 }, attempts: [] })) }];
+    }
+    return mapped(body);
+  });
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-url-'));
+  const out = path.join(dir, 'out');
+  const res = await run(['map', siteUrl, '-o', out, '--no-browser', '-q'], { url });
+  assert.equal(res.code, 0, res.stderr);
+  assert.deepEqual(JSON.parse(res.stdout), { recovered: 2 });
+  const overridePath = path.join(out, `devtools-overrides/127.0.0.1:${sitePort}/static/main.js`);
+  const overrideText = await readFile(overridePath, 'utf8');
+  assert.ok(overrideText.includes('data:application/json;charset=utf-8;base64,'));
+  const report = JSON.parse(await readFile(path.join(out, 'sourcemedic-report.json'), 'utf8'));
+  assert.equal(report.capture, 'fetch');
+  assert.equal(report.devtools_overrides_dir, 'devtools-overrides');
+});
+
+test('index status reports missing and populated library indexes', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-idx-'));
+  const missing = path.join(dir, 'none.jsonl.gz');
+  const r1 = await run(['index', 'status', '-o', missing]);
+  assert.equal(r1.code, 0, r1.stderr);
+  assert.equal(JSON.parse(r1.stdout).exists, false);
+
+  const idxFile = path.join(dir, 'libs.jsonl.gz');
+  const lines = [
+    JSON.stringify({ fp: 'abc', package: 'preact', version: '10.0.0' }),
+    JSON.stringify({ fp: 'def', package: 'preact', version: '10.0.0' }),
+    JSON.stringify({ fp: 'ghi', package: 'lodash-es', version: '4.17.21' }),
+    JSON.stringify({ type: 'file', key: 'preact@10.0.0/index.js', code: '' }),
+  ].join('\n') + '\n';
+  await writeFile(idxFile, gzipSync(Buffer.from(lines, 'utf8')));
+  const r2 = await run(['index', 'status', '-o', idxFile]);
+  assert.equal(r2.code, 0, r2.stderr);
+  const status = JSON.parse(r2.stdout);
+  assert.equal(status.exists, true);
+  assert.equal(status.entries, 3);
+  assert.equal(status.packages, 2);
+  assert.equal(status.top_packages[0].name, 'preact');
 });

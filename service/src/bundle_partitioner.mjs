@@ -66,8 +66,17 @@ export function buildAffinityGraph(engine, typeRegistry = null, {
   // 1. Direct call edges with hub-dampening (global utils like `die()`/`isObject()` called everywhere
   //    get dampened by 1/sqrt(inDegree) so they don't collapse unrelated modules into a hairball!)
   for (const u of unitList) {
-    for (const calleeName of u.callees) {
+    if (u.calleeIds && u.calleeIds.size > 0) {
+      for (const tid of u.calleeIds) {
+        const target = engine.units.get(tid);
+        const inDeg = Math.max(1, target?.callers?.size || 1);
+        addEdge(u.id, tid, callWeight / Math.sqrt(inDeg));
+      }
+    }
+    const freeSet = u.freeCallees && u.calleeIds ? u.freeCallees : u.callees;
+    for (const calleeName of freeSet) {
       for (const tid of (engine.byName.get(calleeName) || [])) {
+        if (u.calleeIds?.has(tid)) continue;
         const target = engine.units.get(tid);
         const inDeg = Math.max(1, target?.callers?.size || 1);
         addEdge(u.id, tid, callWeight / Math.sqrt(inDeg));

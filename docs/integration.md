@@ -16,24 +16,32 @@ verify for it.
 output that `sourcemedic map` writes:
 
 - `collectFromDirectory(dir)` finds `.js`, `.mjs` and `.cjs` files (skipping
-  `node_modules`) with the map each one points to or sits next to, and reads
-  `index.html` at the root as the page.
-- `collectFromUrl(url)` fetches the page, its `<script src>` and module
-  preloads, and same-origin literal imports of those scripts, with their maps
-  from `sourceMappingURL` comments or `SourceMap` headers. Inline scripts are
-  counted, not mapped.
-- `mapAssets(client, assets, { page, concurrency, options, prior })` asks the
-  service for one map per script, two at a time by default. Failures are
-  returned per script rather than thrown.
+  `node_modules`) with the map each one points to or sits next to, reads
+  `index.html` at the root as the page, auto-discovers `screenshot.{png,jpg,webp}`,
+  and extracts executable inline `<script>` blocks as `__inline_N.js` assets by
+  default (`includeInline: false` to skip).
+- `collectFromUrl(url)` uses headless Chromium/Chrome automatically when
+  installed (`browser: 'auto'`, pass `browser: false` / `--no-browser` for
+  static HTTP fetch) to capture dynamically loaded same-origin chunks, rendered
+  DOM HTML, intercepted JSON API response key schemas (`page.ref_dom.api_schemas`),
+  executable inline `<script>` blocks, and a `640×400` JPEG viewport screenshot.
+- `mapAssets(client, assets, { page, concurrency, options, prior })` sends the
+  app's scripts together in one `mapApp` request when supported so shared
+  exports, globals, DOM event triggers, and property keys are restored jointly.
+  Failures are returned per script rather than thrown.
 - `writeMapOutput(dir, assets, results)` writes each script with a
-  `sourceMappingURL` comment, its `.map`, the map's sources under `sources/` and
+  `sourceMappingURL` comment, its `.map`, the map's sources under `sources/`,
+  Chrome/Firefox DevTools Local Overrides under `devtools-overrides/<host>/<path>`
+  (automatically for URLs, or with `--devtools-overrides <origin>`), and
   `sourcemedic-report.json`. Paths from URLs and maps cannot escape `dir`.
 - `loadPriorOutput(dir)` reads an earlier `writeMapOutput` directory for
   `mapAssets({ prior })` (see [the next deploy](#the-next-deploy)).
 
-Pass the page (`{ html, url }`, the rendered DOM if you have it) whenever you
-can: the service links functions to the elements and events that trigger them
-and reads the page's visible text, which improves the recovered names.
+Pass the page (`{ html, url, ref_dom? }`, the rendered DOM if you have it) and
+viewport screenshot (`screenshotDataUrl`) whenever you can: the service links
+functions to the elements and events that trigger them, summarizes the HTML
+page's semantic structure (headings, forms, tables, labels), and conditions
+naming on both visual and DOM context.
 
 ## The next deploy
 
@@ -76,6 +84,8 @@ An index is loaded by streaming, with token positions packed and long code
 kept compressed in memory; formatting variants of one unit are stored once.
 
 ```sh
+sourcemedic index build --default --quick                       # build default ~150-package index
+sourcemedic index status                                        # inspect index path, size & packages
 node service/scripts/build_library_index.mjs --default
 node service/scripts/build_library_index.mjs -o libs.jsonl.gz --install preact@10 --install lit@3
 node service/scripts/build_library_index.mjs -o libs.jsonl.gz --node-modules ./node_modules
@@ -118,7 +128,9 @@ is 120 seconds; whole-bundle recovery of a large asset can take longer.
     with, as an object or JSON text);
   - `mode`: `auto` (default), `native`, `recovered` or `normalized`. Any mode
     except `auto` fails instead of falling back;
-  - `page` and `screenshotDataUrl` (naming evidence);
+  - `clusterMode`: `auto` (default: unified rewrite + deterministic manifest on
+    literal-heavy and repair units), `rewrite`, or `rename_manifest`;
+  - `page` (`{ html?, url?, ref_dom? }`) and `screenshotDataUrl` (naming evidence);
   - `prior` (an earlier build and its map, above);
   - `maxRepairs` (0–3, default 1): repair turns for units whose rewrite was not
     kept, with the verifier's feedback;
@@ -137,16 +149,24 @@ can incur another inference charge. The timeout covers all attempts.
 ## Command line
 
 ```sh
-sourcemedic map https://app.example.com/ -o maps/             # a live app
-sourcemedic map dist/ -o maps/ --concurrency 4                 # a build directory
-sourcemedic map dist/ -o maps-next/ --prior maps/              # the next deploy
-sourcemedic map app.min.js -o maps/ --mode normalized          # no model
+sourcemedic map https://app.example.com/ -o maps/               # headless browser capture + DevTools overrides
+sourcemedic map https://app.example.com/ -o maps/ --no-browser  # static HTTP fetch only
+sourcemedic map dist/ -o maps/ --screenshot page.png --html dist/index.html
+sourcemedic map dist/ -o maps-next/ --prior maps/               # the next deploy
+sourcemedic map app.min.js -o maps/ --mode normalized           # no model
 sourcemedic map lib.js -o maps/ --verify-parity --probes probes.json
+sourcemedic index build --default --quick                       # build local library index
+sourcemedic index status                                        # check library index status
 ```
+
+To debug a live site with recovered sources in Chrome DevTools, open
+**DevTools → Sources → Overrides → Select folder for overrides** and pick
+`maps/devtools-overrides/`.
 
 `map` prints the count of scripts per origin and exits with 2 if any script
 could not be mapped, and with 1 for a usage error. The CLI reads
-`SOURCEMEDIC_URL`, `SOURCEMEDIC_API_KEY` and `SOURCEMEDIC_TIMEOUT_MS`. Run
+`SOURCEMEDIC_URL`, `SOURCEMEDIC_API_KEY`, `SOURCEMEDIC_TIMEOUT_MS`,
+`SOURCEMEDIC_BROWSER`, and `SOURCEMEDIC_LIBRARY_INDEX`. Run
 `sourcemedic --help` for every option.
 
 ## HTTP and other languages

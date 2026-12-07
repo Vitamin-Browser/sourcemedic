@@ -125,3 +125,40 @@ test('collects literal same-origin module imports only', async () => {
   assert.equal(safeRelative('webpack:///./src/x.ts'.replace(/^webpack:\/\/\//, '')), 'src/x.ts');
   assert.equal(sourceMappingURL('x\n//# sourceMappingURL=a.map\n'), 'a.map');
 });
+
+test('browser capture collects dynamic chunks, rendered DOM, API schemas and screenshot when Chrome is installed', async (t) => {
+  const { createServer } = await import('node:http');
+  const { collectFromUrl, findBrowserBinary } = await import('./app.js');
+  if (!findBrowserBinary()) {
+    t.skip('No Chromium/Chrome binary installed');
+    return;
+  }
+  const site = createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><body><h1>Live Dashboard</h1><div id="out">loading</div><script>
+        fetch('/api/orders').then(r => r.json()).then(d => { document.getElementById('out').textContent = d[0].orderId; });
+        const s = document.createElement('script'); s.src = '/chunks/dynamic.js'; document.head.appendChild(s);
+      </script></body></html>`);
+    } else if (req.url === '/chunks/dynamic.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript' });
+      res.end('window.__dynLoaded = function computeTotal(items) { return items.length; };\n');
+    } else if (req.url === '/api/orders') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{ orderId: 'ORD-42', totalCents: 1999, status: 'shipped' }]));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
+  t.after(() => site.close());
+  const url = `http://127.0.0.1:${site.address().port}/`;
+  const collected = await collectFromUrl(url, { waitAfterLoadMs: 600 });
+  assert.equal(collected.capture, 'browser');
+  assert.ok(collected.assets.some((a) => a.path === 'chunks/dynamic.js'), 'captured dynamically injected chunk');
+  assert.ok(collected.assets.some((a) => a.inline && a.path === '__inline_0.js'), 'captured inline script');
+  assert.ok(collected.page?.html?.includes('ORD-42'), 'captured rendered DOM after fetch');
+  assert.ok(collected.page?.ref_dom?.api_schemas?.some((s) => s.endpoint === '/api/orders' && s.keys.includes('totalCents')), 'captured JSON API schema');
+  assert.ok(collected.screenshotDataUrl?.startsWith('data:image/jpeg;base64,'), 'captured JPEG screenshot');
+});

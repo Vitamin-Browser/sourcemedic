@@ -365,6 +365,7 @@ async function dispatch(method, params = {}) {
           isFunction: u.isFunction,
           scope: u.scopeKey || null,
           callee_ids: [...(u.calleeIds || [])],
+          ...(u.calleeExprById?.size ? { callee_exprs: Object.fromEntries(u.calleeExprById.entries()) } : {}),
           code: liftedCode.slice(u.start, u.end),
         };
       }

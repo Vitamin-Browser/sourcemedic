@@ -53,18 +53,10 @@ properties and exports keep their external names (`{a}` becomes `{a: total}`,
 name is moved aside, and collisions get a suffix. The renamed file is then
 checked against the original as a whole (`verification.rename_check`).
 
-Some bindings are never renamed because their names or text are observable:
+Some bindings cannot be renamed directly because their names or source text are observable. During Layer-1 preparation (`service/src/reflection_rewriter.mjs`, chained via source maps), resolved immutable `.name` reads (`fn.name`), `.toString()` / `Function.prototype.toString.call(fn)` calls, and the bundler global-accessor idiom `Function("return this")()` are snapshotted to `(fn, "origName")`, `(fn, "origSource")`, and `globalThis` (assuming unmodified `Function` intrinsics and CSP permission for the original accessor), unlocking lexical renaming for those functions. Any remaining unresolved or unsafe reflection stays protected:
 
-- names of functions or classes that reach a `.name` read (also `f[k]` where `k`
-  may be `"name"`), found by following values through the whole file (below);
-- everything written inside a function or class whose source text is read
-  (`String(f)`, `f + ''`, template literals, `f.toString()`,
-  `Function.prototype.toString.call(f)` or an alias of it), and every binding
-  that text names. Only the functions that reach a stringification through the
-  flow count; the rest of the file is renamed and normalized as usual, and the
-  observed text is printed exactly as shipped. A value from outside that is
-  converted to text is assumed not to be one of the file's own functions
-  returning from the outside;
+- names of functions or classes that reach an unrewritten `.name` read (e.g., mutated callables, escaping aliases, or `f[k]` where `k` may be `"name"`), found by following values through the whole file (below);
+- everything written inside a function or class whose source text is read through an unrewritten stringification (`String(f)`, `f + ''`, template literals, mutated `.toString()`, or dynamic aliases), and every binding that text names. Only the functions that reach a stringification through the flow count; the rest of the file is renamed and normalized as usual, and the observed text is printed exactly as shipped. A value from outside that is converted to text is assumed not to be one of the file's own functions returning from the outside;
 - for code compiled from strings, the bindings it can name. Its text is traced:
   string literals, constant variables, the arguments of functions only ever
   called directly, concatenation, templates, conditionals and `[...].join()`
@@ -78,9 +70,7 @@ Some bindings are never renamed because their names or text are observable:
 - in a classic script, top-level `var` and function bindings read as properties
   of the global object (`window.x`, `self[k]`, `this.x` at the top level);
 - anything in a `with` body, and `arguments` aliasing;
-- when an app is mapped together, a classic script's top-level bindings whose
-  names the page's other scripts (inline scripts included) declare or use: they
-  are shared globals. No top-level binding is renamed to such a name either.
+- when an app is mapped together (`assets: [...]`), top-level classic-script bindings shared only across editable scripts are **jointly renamed atomically** to a single collision-free consensus name across all files (`applyAppGlobalRenames`), while top-level bindings touched by read-only scripts (unmapped inline `<script>` tags, HTML `on*` event attributes, or native-mapped assets) keep their original names. No top-level binding is renamed to a read-only shared global either.
 
 ## Property keys
 

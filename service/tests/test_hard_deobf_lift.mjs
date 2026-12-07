@@ -142,6 +142,82 @@ function render(el){if(!(w(${s1.length + s2.length},${s3.length}) in emptyOpaque
   assert.ok(r.map && r.map.sourcesContent?.[0] === jc, 'source map generated for js-confuser lift');
   assert.equal(isObfuscatorScaffoldingUnit({ code: 'function emptyOpaque() {}' }), true);
   assert.equal(isObfuscatorScaffoldingUnit({ code: 'function render(el) { el.textContent = "Hello"; }' }), false);
+
+  // 8. Pure js-confuser dispatcher + switch-calculator + linear CFF switch unfolding with runtime parity!
+  const kCalc = encodeB91(alpha, 'divOp');
+  const kMul = encodeB91(alpha, 'mulFn');
+  const kSum = encodeB91(alpha, 'sumFn');
+  const kEmpty = encodeB91(alpha, 'EMPTY_M');
+  const kFnMode = encodeB91(alpha, 'FN_M');
+  const kWrap = encodeB91(alpha, 'WRAP_M');
+  const kProp = encodeB91(alpha, 'resProp');
+  const pool2 = kCalc + kMul + kSum + kEmpty + kFnMode + kWrap + kProp;
+  const off = (s) => {
+    const start = pool2.indexOf(s);
+    return `w(${start},${s.length})`;
+  };
+  const jcFull = `"use strict";
+function dec(x){var a=${JSON.stringify(alpha)};var s=""+(x||"");var l=s.length;var out=[];var b=0;var n=0;var v=-1;for(var i=0;i<l;i++){var c=a.indexOf(s[i]);if(c===-1)continue;if(v<0){v=c}else{v+=c*91;b|=v<<n;n+=(v&8191)>88?13:14;do{out.push(b&255);b>>=8;n-=8}while(n>7);v=-1}}if(v>-1){out.push((b|v<<n)&255)}return u8(out)}
+function w(o,l){return dec(POOL["slice"](o,o+l))}
+var POOL=${JSON.stringify(pool2)};
+function u8(b){return new TextDecoder().decode(new Uint8Array(b))}
+function deadStub(){}
+function calcProxy(op, x, y) { switch (op) { case ${off(kCalc)}: return x / y; } }
+var cacheObj = Object.create(null);
+var argsBox;
+function disp(k, m, wr, lenMap = {}) {
+  var res;
+  var tbl = {
+    [${off(kMul)}]: function () {
+      var [a, b] = argsBox;
+      var st = "step1";
+      var acc = 0;
+      while (true) {
+        switch (st) {
+          case "step1": acc = a * b; st = "step2"; continue;
+          case "step2": return calcProxy(${off(kCalc)}, acc, 2);
+        }
+        break;
+      }
+    },
+    [${off(kSum)}]: function () {
+      var [arr] = argsBox;
+      return arr.map((v) => (argsBox = [v, 4], new disp(${off(kMul)}, "other", ${off(kWrap)})[${off(kProp)}])).reduce((p, q) => p + q, 0);
+    }
+  };
+  if (m === ${off(kEmpty)}) { argsBox = []; }
+  if (m === ${off(kFnMode)}) {
+    function mk() {
+      var f = function (...a) { argsBox = a; return tbl[k].apply(this); };
+      var ln = lenMap[k];
+      if (ln) deadStub(f, ln);
+      return f;
+    }
+    res = cacheObj[k] || (cacheObj[k] = mk());
+  } else {
+    res = tbl[k]();
+  }
+  if (wr === ${off(kWrap)}) { return { [${off(kProp)}]: res }; } else { return res; }
+}
+const fnRef = disp(${off(kMul)}, ${off(kFnMode)});
+const outA = (argsBox = [[1, 2, 3]], disp(${off(kSum)}));
+const outB = fnRef(5, 6);`;
+  const r2 = deobfuscateJsConfuser(jcFull, { withMap: true, sourceFileName: 'jc_full.js' });
+  assert.equal(r2.deobfuscated, true);
+  assert.equal(r2.unfolded_calculators, 1, 'calculator proxy unfolded');
+  assert.equal(r2.unfolded_dispatchers, 1, 'dispatcher unfolded');
+  assert.equal(r2.unfolded_cff, 1, 'linear CFF switch unfolded');
+  assert.ok(!r2.code.includes('calcProxy'), 'calculator pruned');
+  assert.ok(!r2.code.includes('argsBox'), 'dispatcher argsBox pruned');
+  assert.ok(!r2.code.includes('cacheObj'), 'dispatcher cacheObj pruned');
+  assert.ok(!r2.code.includes('deadStub'), 'dead empty stub pruned');
+  assert.ok(!r2.code.includes('switch'), 'linear CFF switch eliminated');
+  assert.ok(r2.code.includes('function mulFn(a, b)'), `expected hoisted mulFn(a, b), got:\n${r2.code}`);
+  assert.ok(r2.code.includes('function sumFn(arr)'), `expected hoisted sumFn(arr), got:\n${r2.code}`);
+  // Exact runtime equivalence check!
+  const evalOrig = new Function(`${jcFull}; return [outA, outB];`)();
+  const evalLift = new Function(`${r2.code}; return [outA, outB];`)();
+  assert.deepEqual(evalLift, evalOrig, 'lifted js-confuser code matches original runtime outputs exactly');
 }
 
 // 9. `tested` tier must reject local/param shadowing an outer free name even when already shadowed in candidate

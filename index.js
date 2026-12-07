@@ -15,6 +15,7 @@ const mapFields = {
   filename: 'filename',
   sourcemap: 'sourcemap',
   mode: 'mode',
+  clusterMode: 'cluster_mode',
   nativeMinCoverage: 'native_min_coverage',
   page: 'page',
   screenshotDataUrl: 'screenshot_data_url',

@@ -1,6 +1,6 @@
 type Data = Record<string, unknown>;
-/** The page a script runs in: its HTML (rendered DOM preferred) and URL. Used for DOM trigger & UI conditioning. */
-export type PageContext = { html?: string; url?: string };
+/** The page a script runs in: its HTML (rendered DOM preferred), URL, and optional live browser telemetry (`ref_dom`). */
+export type PageContext = { html?: string; url?: string; ref_dom?: Data };
 /** One shipped JavaScript asset; `sourcemap` is the map it shipped with, if any. */
 export type MapInput = {
   code: string;
@@ -8,6 +8,8 @@ export type MapInput = {
   sourcemap?: string | Data;
   /** auto (default): native map if it checks out, else whole-bundle structural recovery, else Layer-1 normalized map. */
   mode?: 'auto' | 'native' | 'recovered' | 'normalized';
+  /** Cluster decoding strategy: auto (default: rewrite + manifest on literal-heavy & repair units), rewrite, or rename_manifest. */
+  clusterMode?: 'auto' | 'rewrite' | 'rename_manifest';
   nativeMinCoverage?: number;
   page?: PageContext;
   screenshotDataUrl?: string;

@@ -539,6 +539,16 @@
               "normalized"
             ]
           },
+          "cluster_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "rewrite",
+              "rename_manifest"
+            ],
+            "default": "auto",
+            "description": "Cluster decoding mode: unified auto (default), rewrite, or rename_manifest."
+          },
           "sourcemap": {
             "oneOf": [
               {
@@ -549,6 +559,16 @@
               }
             ],
             "description": "The Source Map v3 the asset shipped with (object or JSON text)."
+          },
+          "cluster_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "rewrite",
+              "rename_manifest"
+            ],
+            "default": "auto",
+            "description": "Cluster decoding mode: unified auto (default), rewrite, or rename_manifest."
           },
           "native_min_coverage": {
             "type": "number"
@@ -561,6 +581,10 @@
               },
               "url": {
                 "type": "string"
+              },
+              "ref_dom": {
+                "type": "object",
+                "description": "Optional live browser telemetry (rendered visible text, intercepted API JSON key schemas, accessibility controls)."
               }
             }
           },
@@ -794,6 +818,16 @@
             ],
             "description": "The Source Map v3 the asset shipped with (object or JSON text)."
           },
+          "cluster_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "rewrite",
+              "rename_manifest"
+            ],
+            "default": "auto",
+            "description": "Cluster decoding mode: unified auto (default), rewrite, or rename_manifest."
+          },
           "prior": {
             "type": "object",
             "additionalProperties": false,
@@ -892,6 +926,16 @@
               "normalized"
             ]
           },
+          "cluster_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "rewrite",
+              "rename_manifest"
+            ],
+            "default": "auto",
+            "description": "Cluster decoding mode: unified auto (default), rewrite, or rename_manifest."
+          },
           "native_min_coverage": {
             "type": "number"
           },
@@ -903,6 +947,10 @@
               },
               "url": {
                 "type": "string"
+              },
+              "ref_dom": {
+                "type": "object",
+                "description": "Optional live browser telemetry (rendered visible text, intercepted API JSON key schemas, accessibility controls)."
               }
             }
           },

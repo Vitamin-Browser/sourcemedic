@@ -147,6 +147,574 @@ function isEffectivelyConstant(binding, declPath) {
   return (binding.constantViolations || []).every((v) => v === declPath);
 }
 
+function propKeyName(node, computed = false) {
+  if (!node) return null;
+  if (!computed && node.type === 'Identifier') return node.name;
+  if (node.type === 'StringLiteral') return node.value;
+  if (node.type === 'NumericLiteral') return String(node.value);
+  return null;
+}
+
+/**
+ * Unfold `js-confuser` switch-based calculator proxy functions:
+ *   function calc(op, a, b) { switch (op) { case "k": return a / b; ... } }
+ * replacing `calc("k", x, y)` -> `x / y` and marking `calc` for pruning.
+ */
+function unfoldJsConfuserCalculators(ast, scaffoldingBindings) {
+  let folded = 0;
+  const calcMap = new Map(); // Binding -> Map<string, { kind: 'binary'|'unary'|'logical', operator, leftIdx, rightIdx }>
+
+  const inspectCalc = (fnPath, binding) => {
+    if (!binding || !isEffectivelyConstant(binding, fnPath)) return;
+    const params = fnPath.node.params || [];
+    if (params.length < 2 || params.length > 4 || !params.every((p) => p.type === 'Identifier')) return;
+    const body = fnPath.node.body?.body;
+    if (!Array.isArray(body) || body.length !== 1 || body[0].type !== 'SwitchStatement') return;
+    const sw = body[0];
+    if (sw.discriminant?.type !== 'Identifier' || sw.discriminant.name !== params[0].name) return;
+    const paramIndex = new Map(params.map((p, idx) => [p.name, idx]));
+    const cases = new Map();
+    for (const c of sw.cases || []) {
+      if (!c.test || c.test.type !== 'StringLiteral') return;
+      const stmts = (c.consequent || []).filter((s) => s.type !== 'BreakStatement');
+      if (stmts.length !== 1 || stmts[0].type !== 'ReturnStatement' || !stmts[0].argument) return;
+      const ret = stmts[0].argument;
+      if ((ret.type === 'BinaryExpression' || ret.type === 'LogicalExpression') &&
+          ret.left?.type === 'Identifier' && ret.right?.type === 'Identifier' &&
+          paramIndex.has(ret.left.name) && paramIndex.has(ret.right.name)) {
+        cases.set(c.test.value, {
+          kind: ret.type === 'LogicalExpression' ? 'logical' : 'binary',
+          operator: ret.operator,
+          leftIdx: paramIndex.get(ret.left.name),
+          rightIdx: paramIndex.get(ret.right.name),
+        });
+      } else if (ret.type === 'UnaryExpression' && ret.argument?.type === 'Identifier' && paramIndex.has(ret.argument.name)) {
+        cases.set(c.test.value, {
+          kind: 'unary',
+          operator: ret.operator,
+          argIdx: paramIndex.get(ret.argument.name),
+        });
+      } else {
+        return;
+      }
+    }
+    if (cases.size > 0) {
+      calcMap.set(binding, cases);
+      scaffoldingBindings.add(binding);
+    }
+  };
+
+  traverse(ast, {
+    FunctionDeclaration(path) {
+      if (!path.node.id) return;
+      const b = path.scope.parent?.getBinding(path.node.id.name) ?? path.scope.getBinding(path.node.id.name);
+      inspectCalc(path, b);
+    },
+    VariableDeclarator(path) {
+      if (path.node.id?.type !== 'Identifier' || path.node.init?.type !== 'FunctionExpression') return;
+      const b = path.scope.getBinding(path.node.id.name);
+      inspectCalc(path.get('init'), b);
+    },
+  });
+
+  if (calcMap.size === 0) return 0;
+
+  traverse(ast, {
+    CallExpression(path) {
+      if (path.node.callee?.type !== 'Identifier') return;
+      const b = path.scope.getBinding(path.node.callee.name);
+      const cases = b ? calcMap.get(b) : null;
+      if (!cases) return;
+      const a0 = path.node.arguments?.[0];
+      if (!a0 || a0.type !== 'StringLiteral') return;
+      const spec = cases.get(a0.value);
+      if (!spec) return;
+      if (spec.kind === 'unary') {
+        const arg = path.node.arguments[spec.argIdx];
+        if (!arg || arg.type === 'SpreadElement') return;
+        const rep = t.unaryExpression(spec.operator, arg);
+        rep.loc = path.node.loc;
+        path.replaceWith(rep);
+        folded++;
+      } else {
+        const left = path.node.arguments[spec.leftIdx];
+        const right = path.node.arguments[spec.rightIdx];
+        if (!left || !right || left.type === 'SpreadElement' || right.type === 'SpreadElement') return;
+        const rep = spec.kind === 'logical'
+          ? t.logicalExpression(spec.operator, left, right)
+          : t.binaryExpression(spec.operator, left, right);
+        rep.loc = path.node.loc;
+        path.replaceWith(rep);
+        folded++;
+      }
+    },
+  });
+  return folded;
+}
+
+/**
+ * Unfold `js-confuser` function dispatcher (`dispatcher` transform):
+ *   var cache = Object.create(null);
+ *   var argsVar;
+ *   function disp(key, mode, wrap, lenMap = {}) {
+ *     var res;
+ *     var table = { k1: function() { var [a, b] = argsVar; ... }, ... };
+ *     if (mode === EMPTY) argsVar = [];
+ *     if (mode === FN) { ... } else { res = table[key](); }
+ *     if (wrap === WRAP) return { PROP: res }; else return res;
+ *   }
+ * Hoists each handler into a standalone top-level function with recovered parameters and
+ * rewrites `(argsVar = [...], disp("k1"))` / `new disp("k1", ..., WRAP).PROP` -> `k1(...)`.
+ */
+function unfoldJsConfuserDispatchers(ast, programPath, scaffoldingBindings) {
+  if (!programPath) return 0;
+  programPath.scope.crawl();
+  let unfolded = 0;
+
+  const candidates = [];
+  for (const stmtPath of programPath.get('body')) {
+    if (!stmtPath.isFunctionDeclaration() || !stmtPath.node.id?.name) continue;
+    const params = stmtPath.node.params || [];
+    if (params.length < 2 || params.length > 4) continue;
+    const keyParam = params[0]?.type === 'Identifier' ? params[0].name : null;
+    const modeParam = params[1]?.type === 'Identifier' ? params[1].name : null;
+    const wrapParam = params[2]?.type === 'Identifier' ? params[2].name : null;
+    const lenParamNode = params[3] || null;
+    const lenParamName = lenParamNode?.type === 'Identifier'
+      ? lenParamNode.name
+      : (lenParamNode?.type === 'AssignmentPattern' && lenParamNode.left?.type === 'Identifier' ? lenParamNode.left.name : null);
+    const lenParamDefault = lenParamNode?.type === 'AssignmentPattern' ? lenParamNode.right : null;
+    if (!keyParam || !modeParam) continue;
+
+    const dispBinding = programPath.scope.getBinding(stmtPath.node.id.name);
+    if (!dispBinding || !isEffectivelyConstant(dispBinding, stmtPath)) continue;
+
+    const bodyPaths = stmtPath.get('body.body');
+    let tableVarName = null;
+    let tableObjPath = null;
+    let argsVarName = null;
+    let cacheVarName = null;
+    let setLenFnName = null;
+    let emptyModeStr = null;
+    let fnModeStr = null;
+    let wrapModeStr = null;
+    let wrapPropName = null;
+    let hasTableCall = false;
+
+    for (const bp of bodyPaths) {
+      if (bp.isVariableDeclaration()) {
+        for (const decl of bp.get('declarations')) {
+          if (decl.node.id?.type === 'Identifier' && decl.node.init?.type === 'ObjectExpression') {
+            const props = decl.node.init.properties || [];
+            if (props.length >= 1 && props.every((pr) => pr.type === 'ObjectProperty' && pr.value?.type === 'FunctionExpression')) {
+              tableVarName = decl.node.id.name;
+              tableObjPath = decl.get('init');
+            }
+          }
+        }
+      } else if (bp.isIfStatement()) {
+        const test = bp.node.test;
+        if (test?.type === 'BinaryExpression' && (test.operator === '===' || test.operator === '==') &&
+            test.left?.type === 'Identifier' && test.right?.type === 'StringLiteral') {
+          const lhs = test.left.name;
+          const rhs = test.right.value;
+          if (lhs === modeParam) {
+            const cons = bp.node.consequent?.type === 'BlockStatement' ? bp.node.consequent.body : [bp.node.consequent];
+            if (cons.length === 1 && cons[0]?.type === 'ExpressionStatement' &&
+                cons[0].expression?.type === 'AssignmentExpression' &&
+                cons[0].expression.left?.type === 'Identifier' &&
+                cons[0].expression.right?.type === 'ArrayExpression' &&
+                cons[0].expression.right.elements.length === 0) {
+              emptyModeStr = rhs;
+              argsVarName = cons[0].expression.left.name;
+            } else if (bp.node.alternate) {
+              fnModeStr = rhs;
+              // Detect `cacheObj[keyParam]` and optional `setLen(fn, len)` inside `FN_MODE`
+              bp.get('consequent').traverse({
+                MemberExpression(mp) {
+                  if (!cacheVarName && mp.node.computed && mp.node.object?.type === 'Identifier' &&
+                      mp.node.property?.type === 'Identifier' && mp.node.property.name === keyParam) {
+                    const cb = programPath.scope.getBinding(mp.node.object.name);
+                    if (cb && cb.path.isVariableDeclarator()) cacheVarName = mp.node.object.name;
+                  }
+                },
+                CallExpression(cp) {
+                  if (!setLenFnName && cp.node.callee?.type === 'Identifier' && cp.node.arguments.length === 2) {
+                    const sb = programPath.scope.getBinding(cp.node.callee.name);
+                    if (sb && sb.path.isFunctionDeclaration()) setLenFnName = cp.node.callee.name;
+                  }
+                },
+              });
+              // Confirm alternate invokes `tableVarName[keyParam]()`
+              bp.get('alternate').traverse({
+                CallExpression(cp) {
+                  const c = cp.node.callee;
+                  if (c?.type === 'MemberExpression' && c.computed &&
+                      c.object?.type === 'Identifier' && c.object.name === tableVarName &&
+                      c.property?.type === 'Identifier' && c.property.name === keyParam) {
+                    hasTableCall = true;
+                  }
+                },
+              });
+            }
+          } else if (wrapParam && lhs === wrapParam) {
+            const cons = bp.node.consequent?.type === 'BlockStatement' ? bp.node.consequent.body : [bp.node.consequent];
+            if (cons.length === 1 && cons[0]?.type === 'ReturnStatement' &&
+                cons[0].argument?.type === 'ObjectExpression' &&
+                cons[0].argument.properties.length === 1 &&
+                cons[0].argument.properties[0].type === 'ObjectProperty') {
+              const pr = cons[0].argument.properties[0];
+              const pk = propKeyName(pr.key, pr.computed);
+              if (pk) {
+                wrapModeStr = rhs;
+                wrapPropName = pk;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!tableObjPath || !hasTableCall) continue;
+    candidates.push({
+      stmtPath,
+      dispName: stmtPath.node.id.name,
+      keyParam,
+      modeParam,
+      wrapParam,
+      lenParamName,
+      lenParamDefault,
+      tableObjPath,
+      argsVarName,
+      cacheVarName,
+      setLenFnName,
+      emptyModeStr,
+      fnModeStr,
+      wrapModeStr,
+      wrapPropName,
+    });
+  }
+
+  for (const cand of candidates) {
+    const {
+      stmtPath, dispName, keyParam, modeParam, wrapParam, lenParamName, lenParamDefault,
+      tableObjPath, argsVarName, cacheVarName, setLenFnName,
+      fnModeStr, wrapModeStr, wrapPropName,
+    } = cand;
+    programPath.scope.crawl();
+    const dispBinding = programPath.scope.getBinding(dispName);
+    if (!dispBinding) continue;
+    const argsBinding = argsVarName ? programPath.scope.getBinding(argsVarName) : null;
+    const cacheBinding = cacheVarName ? programPath.scope.getBinding(cacheVarName) : null;
+    const setLenBinding = setLenFnName ? programPath.scope.getBinding(setLenFnName) : null;
+
+    // Map every handler key -> ObjectProperty path
+    const handlers = new Map();
+    let handlersOk = true;
+    for (const propPath of tableObjPath.get('properties')) {
+      if (!propPath.isObjectProperty()) { handlersOk = false; break; }
+      const k = propKeyName(propPath.node.key, propPath.node.computed);
+      const fnPath = propPath.get('value');
+      if (!k || !fnPath.isFunctionExpression() || fnPath.node.params.length > 0) {
+        handlersOk = false;
+        break;
+      }
+      handlers.set(k, fnPath);
+    }
+    if (!handlersOk || handlers.size === 0) continue;
+
+    // Verify every reference to `dispBinding` is a valid constant-key call or `new disp(...)`
+    const callSites = [];
+    let allSitesSafe = true;
+    const dispRefs = [...(dispBinding.referencePaths || [])];
+    for (const refPath of dispRefs) {
+      const parent = refPath.parentPath;
+      if (!parent || (!parent.isCallExpression() && !parent.isNewExpression()) || parent.get('callee') !== refPath) {
+        allSitesSafe = false;
+        break;
+      }
+      const args = parent.node.arguments || [];
+      if (args.length < 1 || args.length > 3 || args[0]?.type !== 'StringLiteral' || !handlers.has(args[0].value)) {
+        allSitesSafe = false;
+        break;
+      }
+      const key = args[0].value;
+      const modeArg = args[1]?.type === 'StringLiteral' ? args[1].value : null;
+      const wrapArg = args[2]?.type === 'StringLiteral' ? args[2].value : null;
+      const isFnRef = Boolean(fnModeStr && modeArg === fnModeStr);
+      const isWrapped = Boolean(wrapModeStr && wrapPropName && wrapArg === wrapModeStr);
+
+      let replaceTarget = parent;
+      if (isWrapped) {
+        const gp = parent.parentPath;
+        if (!gp || !gp.isMemberExpression() || gp.get('object') !== parent ||
+            propKeyName(gp.node.property, gp.node.computed) !== wrapPropName) {
+          allSitesSafe = false;
+          break;
+        }
+        replaceTarget = gp;
+      } else if (parent.isNewExpression()) {
+        allSitesSafe = false;
+        break;
+      }
+      callSites.push({ key, isFnRef, replaceTarget });
+    }
+    if (!allSitesSafe) continue;
+
+    // Inspect each handler: check leading `var [p0, ...] = argsVar;` and check outer disp param references
+    const dispInnerBindings = new Set(
+      [keyParam, modeParam, wrapParam]
+        .map((nm) => (nm ? stmtPath.scope.getBinding(nm) : null))
+        .filter(Boolean)
+    );
+    const lenParamBinding = lenParamName ? stmtPath.scope.getBinding(lenParamName) : null;
+    const handlerPlans = new Map();
+    for (const [k, fnPath] of handlers.entries()) {
+      const stmts = fnPath.get('body.body');
+      let extractedParams = [];
+      let stripFirstStmt = false;
+      let readsDispParam = false;
+      let readsLenParam = false;
+      let badArgsUse = false;
+
+      let stripStmtIdx = -1;
+      if (argsBinding) {
+        for (let si = 0; si < stmts.length; si++) {
+          const st = stmts[si];
+          if (st.isVariableDeclaration() && st.node.declarations.length === 1) {
+            const d0 = st.get('declarations.0');
+            const init0 = d0.get('init');
+            if (d0.node.id?.type === 'ArrayPattern' && init0.isIdentifier() &&
+                init0.scope.getBinding(init0.node.name) === argsBinding) {
+              const elems = d0.node.id.elements || [];
+              if (elems.every((el) => el && el.type !== 'SpreadElement')) {
+                extractedParams = elems.map((el) => t.cloneNode(el, true));
+                stripStmtIdx = si;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      fnPath.traverse({
+        ReferencedIdentifier(idPath) {
+          const b = idPath.scope.getBinding(idPath.node.name);
+          if (!b) return;
+          if (dispInnerBindings.has(b)) readsDispParam = true;
+          if (lenParamBinding && b === lenParamBinding) readsLenParam = true;
+          if (argsBinding && b === argsBinding) {
+            if (!(stripStmtIdx >= 0 && idPath.isDescendant(stmts[stripStmtIdx]))) {
+              badArgsUse = true;
+            }
+          }
+        },
+      });
+      if (readsDispParam || badArgsUse) {
+        handlersOk = false;
+        break;
+      }
+      if (readsLenParam && !lenParamDefault) {
+        handlersOk = false;
+        break;
+      }
+      handlerPlans.set(k, { fnPath, extractedParams, stripStmtIdx, needsLenDefault: readsLenParam });
+    }
+    if (!handlersOk) continue;
+
+    // Pick unique, clean function names in program scope for each hoisted handler
+    const usedNames = new Set(Object.keys(programPath.scope.bindings || {}));
+    const hoistedNames = new Map();
+    for (const k of handlers.keys()) {
+      let base = SIMPLE_PROP_RE.test(k) ? k : `_fn_${k.replace(/[^A-Za-z0-9_$]/g, '_')}`;
+      if (/^(?:break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|function|if|import|in|instanceof|new|null|return|super|switch|this|throw|true|try|typeof|var|void|while|with|yield|let|static|implements|interface|package|private|protected|public)$/.test(base)) {
+        base = `_fn_${base}`;
+      }
+      let candName = base;
+      let idx = 1;
+      while (usedNames.has(candName)) {
+        candName = `${base}_${idx++}`;
+      }
+      usedNames.add(candName);
+      hoistedNames.set(k, candName);
+    }
+
+    // Rewrite every call site FIRST (including calls nested inside the handlers themselves!)
+    for (const site of callSites) {
+      const targetName = hoistedNames.get(site.key);
+      const repPath = site.replaceTarget;
+      if (!repPath || !repPath.node) continue;
+      if (site.isFnRef) {
+        const idNode = t.identifier(targetName);
+        idNode.loc = repPath.node.loc;
+        repPath.replaceWith(idNode);
+        continue;
+      }
+      // Check if immediately preceded in a SequenceExpression by `argsVar = [a, b, ...]`
+      let callArgs = [];
+      const seqParent = repPath.parentPath;
+      if (argsBinding && seqParent?.isSequenceExpression()) {
+        const exprPaths = seqParent.get('expressions');
+        const pos = exprPaths.indexOf(repPath);
+        if (pos > 0) {
+          const prev = exprPaths[pos - 1];
+          if (prev.isAssignmentExpression() && prev.node.operator === '=' &&
+              prev.node.left?.type === 'Identifier' &&
+              prev.scope.getBinding(prev.node.left.name) === argsBinding &&
+              prev.node.right?.type === 'ArrayExpression') {
+            callArgs = (prev.node.right.elements || []).map((el) => el ? t.cloneNode(el, true) : t.identifier('undefined'));
+            const callNode = t.callExpression(t.identifier(targetName), callArgs);
+            callNode.loc = repPath.node.loc;
+            if (exprPaths.length === 2) {
+              seqParent.replaceWith(callNode);
+            } else {
+              repPath.replaceWith(callNode);
+              prev.remove();
+            }
+            continue;
+          }
+        }
+      }
+      const callNode = t.callExpression(t.identifier(targetName), callArgs);
+      callNode.loc = repPath.node.loc;
+      repPath.replaceWith(callNode);
+    }
+
+    // Build hoisted FunctionDeclarations and insert them in place of the dispatcher function
+    const hoistedDecls = [];
+    for (const [k, plan] of handlerPlans.entries()) {
+      const bodyStmts = plan.fnPath.node.body.body
+        .filter((_, idx) => idx !== plan.stripStmtIdx)
+        .map((s) => t.cloneNode(s, true));
+      if (plan.needsLenDefault && lenParamName && lenParamDefault) {
+        bodyStmts.unshift(t.variableDeclaration('const', [
+          t.variableDeclarator(t.identifier(lenParamName), t.cloneNode(lenParamDefault, true)),
+        ]));
+      }
+      const fnDecl = t.functionDeclaration(
+        t.identifier(hoistedNames.get(k)),
+        plan.extractedParams,
+        t.blockStatement(bodyStmts),
+        Boolean(plan.fnPath.node.generator),
+        Boolean(plan.fnPath.node.async),
+      );
+      fnDecl.loc = plan.fnPath.node.loc;
+      hoistedDecls.push(fnDecl);
+    }
+
+    stmtPath.replaceWithMultiple(hoistedDecls);
+    if (argsBinding) scaffoldingBindings.add(argsBinding);
+    if (cacheBinding) scaffoldingBindings.add(cacheBinding);
+    if (setLenBinding) scaffoldingBindings.add(setLenBinding);
+    unfolded++;
+  }
+
+  return unfolded;
+}
+
+/**
+ * Unfold linear constant-state switch-loop control-flow flattening:
+ *   var state = "a";
+ *   while (true) { switch (state) { case "a": ...; state = "b"; continue; case "b": ...; break; } break; }
+ */
+function unfoldLinearCffSwitches(ast) {
+  let unfolded = 0;
+  traverse(ast, {
+    WhileStatement(path) {
+      const test = path.node.test;
+      const isAlwaysTrue = (test?.type === 'BooleanLiteral' && test.value === true) ||
+        (test?.type === 'NumericLiteral' && test.value === 1) ||
+        (test?.type === 'UnaryExpression' && test.operator === '!' && test.argument?.type === 'UnaryExpression' &&
+         test.argument.operator === '!' && test.argument.argument?.type === 'ArrayExpression');
+      if (!isAlwaysTrue) return;
+      const body = path.node.body?.type === 'BlockStatement' ? path.node.body.body : [path.node.body];
+      if (!body.length || body[0]?.type !== 'SwitchStatement') return;
+      if (body.length > 2 || (body.length === 2 && body[1]?.type !== 'BreakStatement')) return;
+      const sw = body[0];
+      if (sw.discriminant?.type !== 'Identifier') return;
+      const stateName = sw.discriminant.name;
+      // Locate preceding `var/let state = <literal>` in same block (allowing intervening temp declarations)
+      if (!path.parentPath?.isBlockStatement() && !path.parentPath?.isProgram()) return;
+      const sibs = path.parentPath.get('body');
+      const idx = sibs.indexOf(path);
+      if (idx <= 0) return;
+      let initVal = null;
+      let initDecl = null;
+      for (let back = idx - 1; back >= Math.max(0, idx - 5); back--) {
+        const prev = sibs[back];
+        if (prev.isVariableDeclaration() && prev.node.declarations.length === 1) {
+          const d = prev.node.declarations[0];
+          if (d.id?.type === 'Identifier' && d.id.name === stateName &&
+              (d.init?.type === 'StringLiteral' || d.init?.type === 'NumericLiteral')) {
+            initVal = d.init.value;
+            initDecl = prev;
+            break;
+          }
+        }
+      }
+      if (initVal == null || !initDecl) return;
+      const stateBinding = path.scope.getBinding(stateName);
+      if (!stateBinding) return;
+
+      // Index switch cases: each case must end cleanly with either `state = <lit>; continue;` or `return`/`break`
+      const caseMap = new Map();
+      for (const c of sw.cases || []) {
+        if (!c.test || (c.test.type !== 'StringLiteral' && c.test.type !== 'NumericLiteral')) return;
+        const stmts = [...(c.consequent || [])];
+        if (!stmts.length) return;
+        const last = stmts[stmts.length - 1];
+        if (last.type === 'ContinueStatement' && !last.label) {
+          stmts.pop();
+          if (!stmts.length) return;
+          const assign = stmts[stmts.length - 1];
+          if (assign.type === 'ExpressionStatement' && assign.expression?.type === 'AssignmentExpression' &&
+              assign.expression.operator === '=' && assign.expression.left?.type === 'Identifier' &&
+              assign.expression.left.name === stateName &&
+              (assign.expression.right?.type === 'StringLiteral' || assign.expression.right?.type === 'NumericLiteral')) {
+            stmts.pop();
+            caseMap.set(c.test.value, { stmts, next: assign.expression.right.value, terminal: false });
+          } else {
+            return;
+          }
+        } else if (last.type === 'ReturnStatement' || last.type === 'ThrowStatement') {
+          caseMap.set(c.test.value, { stmts, next: null, terminal: true });
+        } else if (last.type === 'BreakStatement' && !last.label && body.length === 2 && body[1].type === 'BreakStatement') {
+          stmts.pop();
+          caseMap.set(c.test.value, { stmts, next: null, terminal: true });
+        } else {
+          return;
+        }
+      }
+
+      // Walk deterministic linear chain from `initVal`
+      const visited = new Set();
+      const linearStmts = [];
+      let cur = initVal;
+      while (cur != null) {
+        if (visited.has(cur)) return; // cyclic loop -> don't flatten
+        visited.add(cur);
+        const entry = caseMap.get(cur);
+        if (!entry) return;
+        for (const s of entry.stmts) linearStmts.push(t.cloneNode(s, true));
+        if (entry.terminal) break;
+        cur = entry.next;
+      }
+      if (!linearStmts.length || visited.size !== caseMap.size) return;
+
+      // Make sure `stateName` isn't referenced anywhere outside `initDecl` and `path`
+      const outsideUse = [...stateBinding.referencePaths, ...stateBinding.constantViolations].some(
+        (rp) => !rp.isDescendant(path) && !rp.isDescendant(initDecl) && rp !== initDecl
+      );
+      if (outsideUse) return;
+
+      path.replaceWithMultiple(linearStmts);
+      initDecl.remove();
+      unfolded++;
+    },
+  });
+  return unfolded;
+}
+
 export function detectJsConfuser(code) {
   return Boolean(code && /&\s*8191\s*\)\s*>\s*88\s*\?\s*13\s*:\s*14/.test(code));
 }
@@ -333,48 +901,76 @@ export function deobfuscateJsConfuser(code, { withMap = false, sourceFileName = 
     },
   });
 
-  // Fold constant `true && expr` and `if (true) { ... } else { ... }` created by opaque predicate removal.
+  // Fold constant boolean logicals and branches created by opaque predicate removal.
   traverse(ast, {
     LogicalExpression(path) {
-      if (path.node.operator === '&&' && path.node.left?.type === 'BooleanLiteral' && path.node.left.value === true) {
-        path.replaceWith(path.node.right);
+      if (path.node.left?.type === 'BooleanLiteral') {
+        if (path.node.operator === '&&') {
+          path.replaceWith(path.node.left.value ? path.node.right : t.booleanLiteral(false));
+        } else if (path.node.operator === '||') {
+          path.replaceWith(path.node.left.value ? t.booleanLiteral(true) : path.node.right);
+        }
       }
     },
     IfStatement(path) {
-      if (path.node.test?.type === 'BooleanLiteral' && path.node.test.value === true) {
-        if (path.node.consequent?.type === 'BlockStatement' && path.parentPath?.isBlockStatement()) {
-          path.replaceWithMultiple(path.node.consequent.body);
+      if (path.node.test?.type === 'BooleanLiteral') {
+        const chosen = path.node.test.value ? path.node.consequent : path.node.alternate;
+        if (!chosen) {
+          path.remove();
+        } else if (chosen.type === 'BlockStatement' && (path.parentPath?.isBlockStatement() || path.parentPath?.isProgram())) {
+          path.replaceWithMultiple(chosen.body);
         } else {
-          path.replaceWith(path.node.consequent);
+          path.replaceWith(chosen);
         }
       }
     },
   });
 
-  // Fifth pass: prune dead js-confuser runtime/decoder bindings (fixpoint by AST node identity,
-  // because opaque-predicate `if (true)` unwrapping can replace parent NodePaths).
-  const scaffoldingNodes = new Set([...scaffoldingBindings].map((b) => b.path?.node).filter(Boolean));
-  for (let round = 0; round < 12 && programPath; round++) {
+  const pruneDeadScaffolding = () => {
+    const scaffoldingNodes = new Set([...scaffoldingBindings].map((b) => b.path?.node).filter(Boolean));
+    for (let round = 0; round < 12 && programPath; round++) {
+      programPath.scope.crawl();
+      let removed = 0;
+      traverse(ast, {
+        'FunctionDeclaration|VariableDeclarator'(declPath) {
+          if (!scaffoldingNodes.has(declPath.node)) return;
+          const idName = declPath.isFunctionDeclaration()
+            ? declPath.node.id?.name
+            : (declPath.node.id?.type === 'Identifier' ? declPath.node.id.name : null);
+          if (!idName) return;
+          const lookupScope = declPath.isFunctionDeclaration() ? (declPath.scope.parent || declPath.scope) : declPath.scope;
+          const b = lookupScope.getBinding(idName);
+          if (!b || b.referencePaths.length === 0) {
+            scaffoldingNodes.delete(declPath.node);
+            declPath.remove();
+            removed++;
+          }
+        },
+      });
+      if (!removed) break;
+    }
+  };
+
+  // Pass 5a: prune dead base-91 decoders & runtime scaffolding FIRST so calculators,
+  // dispatchers, and handler bodies are clean before unfolding!
+  pruneDeadScaffolding();
+
+  // Pass 5b: Unfold `js-confuser` switch-calculator proxies, function dispatchers, and linear CFF switches!
+  if (programPath) programPath.scope.crawl();
+  const unfoldedCalculators = unfoldJsConfuserCalculators(ast, scaffoldingBindings);
+  const unfoldedDispatchers = unfoldJsConfuserDispatchers(ast, programPath, scaffoldingBindings);
+  const unfoldedCff = unfoldLinearCffSwitches(ast);
+
+  // Mark dead top-level empty opaque stub functions (`function Qo90U6y() {}`) for pruning if unreferenced.
+  if (programPath) {
     programPath.scope.crawl();
-    let removed = 0;
-    traverse(ast, {
-      'FunctionDeclaration|VariableDeclarator'(declPath) {
-        if (!scaffoldingNodes.has(declPath.node)) return;
-        const idName = declPath.isFunctionDeclaration()
-          ? declPath.node.id?.name
-          : (declPath.node.id?.type === 'Identifier' ? declPath.node.id.name : null);
-        if (!idName) return;
-        const lookupScope = declPath.isFunctionDeclaration() ? (declPath.scope.parent || declPath.scope) : declPath.scope;
-        const b = lookupScope.getBinding(idName);
-        if (!b || b.referencePaths.length === 0) {
-          scaffoldingNodes.delete(declPath.node);
-          declPath.remove();
-          removed++;
-        }
-      },
-    });
-    if (!removed) break;
+    for (const b of emptyOpaqueFns) {
+      scaffoldingBindings.add(b);
+    }
   }
+
+  // Pass 5c: prune unfolded dispatchers, calculators, args/cache vars, and dead empty stubs.
+  pruneDeadScaffolding();
 
   try {
     const gen = generate(ast, {
@@ -397,6 +993,9 @@ export function deobfuscateJsConfuser(code, { withMap = false, sourceFileName = 
       map: outMap,
       deobfuscated: true,
       decoded_strings: decodedCalls,
+      unfolded_calculators: unfoldedCalculators,
+      unfolded_dispatchers: unfoldedDispatchers,
+      unfolded_cff: unfoldedCff,
       lifter: 'js_confuser_base91',
       orig_len: src.length,
       out_len: gen.code.length,

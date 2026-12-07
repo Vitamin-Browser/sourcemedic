@@ -266,10 +266,19 @@ export class BundleContextEngine {
     this.enclosingBindings = new Map();
     /** @type {Map<string, string[]>} */
     this.entrySnippets = new Map();
+    /** @type {Map<string, Map<string, {unitId: string, name: string}>>} webpackModuleId -> exportKey -> target */
+    this.webpackExports = new Map();
+    /** @type {Map<string, Map<string, {unitId: string, name: string}>>} file -> exportKey -> target */
+    this.fileExports = new Map();
+    /** @type {Array<object>} deferred cross-module call / reference sites resolved after all files are indexed */
+    this._pendingModuleSites = [];
+    /** @type {Array<object>} deferred cross-module return-prop / arg-shape records */
+    this._pendingModuleMeta = [];
 
     for (const [file, code] of Object.entries(this.files)) {
       this._indexFile(file, String(code || ''));
     }
+    this._resolveCrossModuleEdges();
     this.domEventGraph = domEventGraph || new DomEventGraph({
       html,
       refDom,
@@ -325,6 +334,7 @@ export class BundleContextEngine {
         references: new Set(),
         callees: new Set(),
         calleeIds: new Set(),
+        calleeExprById: new Map(),
         freeCallees: new Set(),
         callers: new Set(),
         strings: [],
@@ -373,6 +383,349 @@ export class BundleContextEngine {
         return hit ? { targetId: hit.id, shadowed: false } : { targetId: null, shadowed: true };
       }
       return { targetId: null, shadowed: false };
+    };
+
+    // Index file-level ES/CJS exports for multi-file Vite/Rollup cross-module resolution.
+    if (found.exports.length) {
+      let fExp = this.fileExports.get(file);
+      if (!fExp) { fExp = new Map(); this.fileExports.set(file, fExp); }
+      const topUnitsByName = new Map();
+      for (const u of fileUnits) {
+        if (u.scopeKey === `${file}::0` && !topUnitsByName.has(u.name)) topUnitsByName.set(u.name, u);
+      }
+      for (const [local, exp] of found.exports) {
+        const tu = topUnitsByName.get(local);
+        if (tu && !fExp.has(exp)) fExp.set(exp, { unitId: tu.id, name: tu.name });
+      }
+    }
+
+    // Index Webpack 4/5 module factories, export tables (`e.d`, `Object.defineProperty`, `m.exports`),
+    // require functions (`function e(o) { ... t[o](u, u.exports, e) ... }`), module bindings (`var o = e(396)`),
+    // CJS interop wrappers (`var od = e.n(o)`), and ESM namespace/named imports (`import * as ns from './mod.js'`).
+    const requireBindings = new Set();
+    const bindingToWebpackMod = new Map(); // Babel binding -> moduleId string
+    const bindingToWebpackInterop = new Map(); // Babel binding (`e.n(o)`) -> moduleId string
+    const bindingToEsmNamespace = new Map(); // Babel binding -> source specifier string
+    const bindingToEsmNamed = new Map(); // Babel binding -> { source, imported }
+
+    const propKeyName = (node, computed = false) => {
+      if (!node) return null;
+      if (!computed && node.type === 'Identifier') return node.name;
+      if (node.type === 'StringLiteral') return node.value;
+      if (node.type === 'NumericLiteral') return String(node.value);
+      return null;
+    };
+
+    const unwrapReturnIdentPath = (fnPath) => {
+      if (!fnPath || !fnPath.node) return null;
+      const body = fnPath.get('body');
+      if (body.isIdentifier()) return body;
+      if (body.isBlockStatement()) {
+        const stmts = body.get('body');
+        if (stmts.length === 1 && stmts[0].isReturnStatement()) {
+          const arg = stmts[0].get('argument');
+          if (arg?.isIdentifier()) return arg;
+        }
+      }
+      return null;
+    };
+
+    const registerWebpackExport = (modId, expKey, identPath) => {
+      if (modId == null || !expKey || !identPath?.isIdentifier()) return;
+      const res = resolveTarget(identPath, identPath.node.name);
+      if (!res.targetId) return;
+      const key = String(modId);
+      let modMap = this.webpackExports.get(key);
+      if (!modMap) { modMap = new Map(); this.webpackExports.set(key, modMap); }
+      if (!modMap.has(expKey)) {
+        modMap.set(expKey, { unitId: res.targetId, name: identPath.node.name });
+      }
+    };
+
+    const inspectWebpackFactory = (modId, fnPath) => {
+      const params = fnPath.node.params || [];
+      if (params.length < 1 || params.length > 3 || !params.every(p => p.type === 'Identifier')) return;
+      const modParam = params[0]?.name || null;
+      const expParam = params[1]?.name || null;
+      const reqParam = params[2]?.name || null;
+      const modBinding = modParam ? fnPath.scope.getBinding(modParam) : null;
+      const expBinding = expParam ? fnPath.scope.getBinding(expParam) : null;
+      const reqBinding = reqParam ? fnPath.scope.getBinding(reqParam) : null;
+      let sawExportOrReq = false;
+
+      const isExpRef = (p) => {
+        if (!p?.node) return false;
+        if (expBinding && p.isIdentifier() && p.scope.getBinding(p.node.name) === expBinding) return true;
+        if (modBinding && p.isMemberExpression() && !p.node.computed &&
+            p.node.object.type === 'Identifier' && p.node.property.type === 'Identifier' &&
+            p.node.property.name === 'exports' && p.scope.getBinding(p.node.object.name) === modBinding) {
+          return true;
+        }
+        return false;
+      };
+      const isReqRef = (p) => Boolean(reqBinding && p?.isIdentifier() && p.scope.getBinding(p.node.name) === reqBinding);
+
+      fnPath.traverse({
+        CallExpression(cp) {
+          const callee = cp.get('callee');
+          const args = cp.get('arguments');
+          // Webpack 5: `req.d(exports, { a: () => fn, b: () => fn2 })`
+          // Webpack 4: `req.d(exports, "a", () => fn)`
+          if (callee.isMemberExpression() && !callee.node.computed &&
+              callee.node.property.type === 'Identifier' && callee.node.property.name === 'd' &&
+              isReqRef(callee.get('object')) && args.length >= 2 && isExpRef(args[0])) {
+            sawExportOrReq = true;
+            if (args.length === 2 && args[1].isObjectExpression()) {
+              for (const propPath of args[1].get('properties')) {
+                if (propPath.isObjectProperty()) {
+                  const ek = propKeyName(propPath.node.key, propPath.node.computed);
+                  const valPath = propPath.get('value');
+                  const idPath = valPath.isFunction() ? unwrapReturnIdentPath(valPath) : (valPath.isIdentifier() ? valPath : null);
+                  if (ek && idPath) registerWebpackExport(modId, ek, idPath);
+                } else if (propPath.isObjectMethod()) {
+                  const ek = propKeyName(propPath.node.key, propPath.node.computed);
+                  const idPath = unwrapReturnIdentPath(propPath);
+                  if (ek && idPath) registerWebpackExport(modId, ek, idPath);
+                }
+              }
+            } else if (args.length >= 3 && args[1].isStringLiteral()) {
+              const ek = args[1].node.value;
+              const idPath = args[2].isFunction() ? unwrapReturnIdentPath(args[2]) : (args[2].isIdentifier() ? args[2] : null);
+              if (ek && idPath) registerWebpackExport(modId, ek, idPath);
+            }
+          }
+          // `Object.defineProperty(exports, "a", { get: () => fn })`
+          if (callee.isMemberExpression() && !callee.node.computed &&
+              callee.node.object.type === 'Identifier' && callee.node.object.name === 'Object' &&
+              callee.node.property.type === 'Identifier' && callee.node.property.name === 'defineProperty' &&
+              args.length >= 3 && isExpRef(args[0]) && args[1].isStringLiteral() && args[2].isObjectExpression()) {
+            const ek = args[1].node.value;
+            for (const propPath of args[2].get('properties')) {
+              const pk = propKeyName(propPath.node.key, propPath.node.computed);
+              if (pk === 'get') {
+                const fnP = propPath.isObjectMethod() ? propPath : propPath.get('value');
+                const idPath = fnP.isFunction() ? unwrapReturnIdentPath(fnP) : null;
+                if (idPath) { sawExportOrReq = true; registerWebpackExport(modId, ek, idPath); }
+              } else if (pk === 'value' && propPath.isObjectProperty() && propPath.get('value').isIdentifier()) {
+                sawExportOrReq = true;
+                registerWebpackExport(modId, ek, propPath.get('value'));
+              }
+            }
+          }
+          // Direct `req(otherModId)` marks this factory as using webpack require
+          if (isReqRef(callee) && args.length >= 1 && (args[0].isNumericLiteral() || args[0].isStringLiteral())) {
+            sawExportOrReq = true;
+          }
+        },
+        AssignmentExpression(ap) {
+          const left = ap.get('left');
+          const right = ap.get('right');
+          // `module.exports = fn` or `module.exports = { a: fn, b }`
+          if (isExpRef(left)) {
+            sawExportOrReq = true;
+            if (right.isIdentifier()) {
+              registerWebpackExport(modId, 'default', right);
+            } else if (right.isObjectExpression()) {
+              for (const propPath of right.get('properties')) {
+                if (propPath.isObjectProperty()) {
+                  const ek = propKeyName(propPath.node.key, propPath.node.computed);
+                  const vp = propPath.get('value');
+                  if (ek && vp.isIdentifier()) registerWebpackExport(modId, ek, vp);
+                }
+              }
+            }
+          } else if (left.isMemberExpression() && isExpRef(left.get('object'))) {
+            // `exports.a = fn` or `module.exports.a = fn`
+            const ek = propKeyName(left.node.property, left.node.computed);
+            if (ek && right.isIdentifier()) {
+              sawExportOrReq = true;
+              registerWebpackExport(modId, ek, right);
+            }
+          }
+        },
+      });
+      if (sawExportOrReq && reqBinding) requireBindings.add(reqBinding);
+    };
+
+    traverse(ast, {
+      ImportDeclaration(p) {
+        const src = p.node.source?.value || '';
+        if (!src) return;
+        for (const spec of p.node.specifiers || []) {
+          const local = spec.local?.name;
+          if (!local) continue;
+          const b = p.scope.getBinding(local);
+          if (!b) continue;
+          if (spec.type === 'ImportNamespaceSpecifier') {
+            bindingToEsmNamespace.set(b, src);
+          } else if (spec.type === 'ImportDefaultSpecifier') {
+            bindingToEsmNamed.set(b, { source: src, imported: 'default' });
+          } else if (spec.type === 'ImportSpecifier') {
+            bindingToEsmNamed.set(b, { source: src, imported: spec.imported?.name || spec.imported?.value || local });
+          }
+        }
+      },
+      ObjectProperty(p) {
+        const val = p.get('value');
+        if (!val.isFunctionExpression() && !val.isArrowFunctionExpression()) return;
+        const modId = propKeyName(p.node.key, p.node.computed);
+        if (modId == null) return;
+        inspectWebpackFactory(modId, val);
+      },
+      ObjectMethod(p) {
+        const modId = propKeyName(p.node.key, p.node.computed);
+        if (modId == null) return;
+        inspectWebpackFactory(modId, p);
+      },
+      // Detect outer webpack runtime require function: `e.d = ...` / `e.o = ...` / `e.n = ...` / `e.r = ...`
+      AssignmentExpression(p) {
+        const l = p.node.left;
+        if (l?.type === 'MemberExpression' && !l.computed && l.object?.type === 'Identifier' &&
+            l.property?.type === 'Identifier' && ['d', 'o', 'n', 'r', 'm', 'c'].includes(l.property.name)) {
+          const b = p.scope.getBinding(l.object.name);
+          if (b && (b.path.isFunctionDeclaration() || b.path.isVariableDeclarator())) {
+            requireBindings.add(b);
+          }
+        }
+      },
+      FunctionDeclaration(p) {
+        if (!p.node.id?.name || p.node.params.length !== 1) return;
+        const fnText = code.slice(p.node.start, Math.min(p.node.end, p.node.start + 320));
+        if (fnText.includes('.exports') && /\[[^\]]+\]\([^)]*\.exports/.test(fnText)) {
+          const b = p.scope.parent?.getBinding(p.node.id.name) ?? p.scope.getBinding(p.node.id.name);
+          if (b) requireBindings.add(b);
+        }
+      },
+    });
+
+    // Second quick pass: map `const o = req(396)` and `const od = req.n(o)` bindings
+    if (requireBindings.size > 0) {
+      const isRequireCall = (callPath) => {
+        if (!callPath?.isCallExpression()) return null;
+        const callee = callPath.get('callee');
+        if (!callee.isIdentifier()) return null;
+        const b = callee.scope.getBinding(callee.node.name);
+        if (!b || !requireBindings.has(b)) return null;
+        const arg0 = callPath.node.arguments?.[0];
+        if (arg0?.type === 'NumericLiteral') return String(arg0.value);
+        if (arg0?.type === 'StringLiteral') return arg0.value;
+        return null;
+      };
+      const isInteropCall = (callPath) => {
+        if (!callPath?.isCallExpression()) return null;
+        const callee = callPath.get('callee');
+        if (!callee.isMemberExpression() || callee.node.computed ||
+            callee.node.property.type !== 'Identifier' || callee.node.property.name !== 'n' ||
+            callee.node.object.type !== 'Identifier') return null;
+        const b = callee.scope.getBinding(callee.node.object.name);
+        if (!b || !requireBindings.has(b)) return null;
+        const arg0 = callPath.get('arguments.0');
+        if (arg0?.isIdentifier()) {
+          const mb = arg0.scope.getBinding(arg0.node.name);
+          if (mb && bindingToWebpackMod.has(mb)) return bindingToWebpackMod.get(mb);
+        }
+        return null;
+      };
+      traverse(ast, {
+        VariableDeclarator(p) {
+          if (p.node.id?.type !== 'Identifier' || !p.node.init) return;
+          const b = p.scope.getBinding(p.node.id.name);
+          if (!b) return;
+          const init = p.get('init');
+          const modId = isRequireCall(init);
+          if (modId != null) {
+            bindingToWebpackMod.set(b, modId);
+            return;
+          }
+          const interopModId = isInteropCall(init);
+          if (interopModId != null) {
+            bindingToWebpackInterop.set(b, interopModId);
+          }
+        },
+        AssignmentExpression(p) {
+          if (p.node.left?.type !== 'Identifier') return;
+          const b = p.scope.getBinding(p.node.left.name);
+          if (!b) return;
+          const modId = isRequireCall(p.get('right'));
+          if (modId != null && !bindingToWebpackMod.has(b)) {
+            bindingToWebpackMod.set(b, modId);
+          }
+        },
+      });
+    }
+
+    const extractModuleRef = (exprPath) => {
+      if (!exprPath?.node) return null;
+      // Unwrap `(0, o.b)` sequence expression emitted by Webpack/Babel
+      let cur = exprPath;
+      while (cur.isParenthesizedExpression()) cur = cur.get('expression');
+      if (cur.isSequenceExpression()) {
+        const exprs = cur.get('expressions');
+        if (exprs.length) cur = exprs[exprs.length - 1];
+      }
+      while (cur.isParenthesizedExpression()) cur = cur.get('expression');
+
+      // Case 1: MemberExpression `o.b`, `e(396).a`, `oDefault().a`, `ns.foo`
+      if (cur.isMemberExpression()) {
+        const ek = propKeyName(cur.node.property, cur.node.computed);
+        if (!ek) return null;
+        const obj = cur.get('object');
+        if (obj.isIdentifier()) {
+          const b = obj.scope.getBinding(obj.node.name);
+          if (b && bindingToWebpackMod.has(b)) {
+            return { kind: 'webpack', moduleId: bindingToWebpackMod.get(b), exportKey: ek, callExpr: `${obj.node.name}.${ek}` };
+          }
+          if (b && bindingToEsmNamespace.has(b)) {
+            return { kind: 'esm', source: bindingToEsmNamespace.get(b), exportKey: ek, callExpr: `${obj.node.name}.${ek}` };
+          }
+        } else if (obj.isCallExpression()) {
+          const oc = obj.get('callee');
+          if (oc.isIdentifier()) {
+            const b = oc.scope.getBinding(oc.node.name);
+            if (b && requireBindings.has(b)) {
+              const a0 = obj.node.arguments?.[0];
+              const mid = a0?.type === 'NumericLiteral' ? String(a0.value) : (a0?.type === 'StringLiteral' ? a0.value : null);
+              if (mid != null) {
+                return { kind: 'webpack', moduleId: mid, exportKey: ek, callExpr: `${oc.node.name}(${mid}).${ek}` };
+              }
+            }
+            if (b && bindingToWebpackInterop.has(b)) {
+              return { kind: 'webpack', moduleId: bindingToWebpackInterop.get(b), exportKey: ek, callExpr: `${oc.node.name}().${ek}` };
+            }
+          }
+        }
+        return null;
+      }
+
+      // Case 2: Direct call on interop getter `oDefault()` or direct default-export variable / ESM named import
+      if (cur.isCallExpression()) {
+        const oc = cur.get('callee');
+        if (oc.isIdentifier()) {
+          const b = oc.scope.getBinding(oc.node.name);
+          if (b && bindingToWebpackInterop.has(b)) {
+            return { kind: 'webpack', moduleId: bindingToWebpackInterop.get(b), exportKey: 'default', callExpr: `${oc.node.name}()` };
+          }
+          if (b && requireBindings.has(b)) {
+            const a0 = cur.node.arguments?.[0];
+            const mid = a0?.type === 'NumericLiteral' ? String(a0.value) : (a0?.type === 'StringLiteral' ? a0.value : null);
+            if (mid != null) {
+              return { kind: 'webpack', moduleId: mid, exportKey: 'default', callExpr: `${oc.node.name}(${mid})` };
+            }
+          }
+        }
+      }
+
+      if (cur.isIdentifier()) {
+        const b = cur.scope.getBinding(cur.node.name);
+        if (b && bindingToWebpackMod.has(b)) {
+          return { kind: 'webpack', moduleId: bindingToWebpackMod.get(b), exportKey: 'default', callExpr: cur.node.name };
+        }
+        if (b && bindingToEsmNamed.has(b)) {
+          const info = bindingToEsmNamed.get(b);
+          return { kind: 'esm', source: info.source, exportKey: info.imported, callExpr: cur.node.name };
+        }
+      }
+      return null;
     };
 
     // Helper to locate which unit owns a source offset
@@ -466,6 +819,26 @@ export class BundleContextEngine {
       }
     };
 
+    const recordPendingModuleSite = (modRef, p, extra = {}) => {
+      if (!modRef) return;
+      const owner = unitAt(p.node.start);
+      let cur = p.parentPath;
+      while (cur && !cur.isStatement() && !cur.isVariableDeclarator() && !cur.isObjectProperty() && !cur.isJSXElement()) {
+        cur = cur.parentPath;
+      }
+      const spanNode = (cur && cur.node.start != null && cur.node.end != null && (cur.node.end - cur.node.start) < 260)
+        ? cur.node : p.node;
+      const snippet = clip(code.slice(spanNode.start, spanNode.end), 180);
+      this._pendingModuleSites.push({
+        modRef,
+        file,
+        ownerId: owner?.id || null,
+        ownerName: owner?.name || null,
+        snippet,
+        extra,
+      });
+    };
+
     // Step 2: Walk AST once to index ALL references, direct calls, callbacks, listeners, JSX props, object handlers, arg shapes, return props, and strings!
     const engine = this;
     traverse(ast, {
@@ -497,34 +870,50 @@ export class BundleContextEngine {
         }
       },
       ObjectProperty(p) {
-        if (p.node.value?.type !== 'Identifier') return;
-        const targetName = p.node.value.name;
-        const res = resolveTarget(p.get('value'), targetName);
-        if (res.shadowed || (!res.targetId && !engine.byName.has(targetName))) return;
         const propKey = p.node.key?.type === 'Identifier' ? p.node.key.name
           : (p.node.key?.type === 'StringLiteral' ? p.node.key.value : null);
         if (!propKey) return;
-        // Detect compiled JSX factory props (`jsx("button", { onClick: fn })`) vs general object handler tables (`{ onSubmit: fn }`)
         const grand = p.parentPath?.parentPath?.node;
         const isCompiledJsx = grand?.type === 'CallExpression' && (
           (grand.callee?.type === 'Identifier' && /^(?:_?jsx|jsxs|jsxDEV|createElement|h)$/.test(grand.callee.name)) ||
           (grand.callee?.type === 'MemberExpression' && /^(?:_?jsx|jsxs|jsxDEV|createElement|h)$/.test(grand.callee.property?.name || ''))
         );
         const jsxTag = isCompiledJsx && grand.arguments?.[0]?.type === 'StringLiteral' ? grand.arguments[0].value : null;
-        recordSite(targetName, p, {
-          kind: isCompiledJsx ? 'jsx_prop' : 'object_handler',
-          propKey,
-          ...(jsxTag ? {jsxTag} : {}),
-          ...(res.targetId ? {targetId: res.targetId} : {}),
-        });
+        if (p.node.value?.type === 'Identifier') {
+          const targetName = p.node.value.name;
+          const res = resolveTarget(p.get('value'), targetName);
+          if (!res.shadowed && (res.targetId || engine.byName.has(targetName))) {
+            recordSite(targetName, p, {
+              kind: isCompiledJsx ? 'jsx_prop' : 'object_handler',
+              propKey,
+              ...(jsxTag ? {jsxTag} : {}),
+              ...(res.targetId ? {targetId: res.targetId} : {}),
+            });
+            return;
+          }
+        }
+        const modRef = extractModuleRef(p.get('value'));
+        if (modRef) {
+          recordPendingModuleSite(modRef, p, {
+            kind: isCompiledJsx ? 'jsx_prop' : 'object_handler',
+            propKey,
+            ...(jsxTag ? {jsxTag} : {}),
+          });
+        }
       },
       AssignmentExpression(p) {
-        if (p.node.right?.type === 'Identifier') {
-          const res = resolveTarget(p.get('right'), p.node.right.name);
-          if (res.shadowed || (!res.targetId && !engine.byName.has(p.node.right.name))) return;
-          const l = p.node.left;
-          if (l?.type === 'MemberExpression' && !l.computed && l.property?.type === 'Identifier' && /^on[a-z]{3,}$/.test(l.property.name)) {
-            recordSite(p.node.right.name, p, {kind: 'event_listener', propKey: l.property.name, ...(res.targetId ? {targetId: res.targetId} : {})});
+        const l = p.node.left;
+        if (l?.type === 'MemberExpression' && !l.computed && l.property?.type === 'Identifier' && /^on[a-z]{3,}$/.test(l.property.name)) {
+          if (p.node.right?.type === 'Identifier') {
+            const res = resolveTarget(p.get('right'), p.node.right.name);
+            if (!res.shadowed && (res.targetId || engine.byName.has(p.node.right.name))) {
+              recordSite(p.node.right.name, p, {kind: 'event_listener', propKey: l.property.name, ...(res.targetId ? {targetId: res.targetId} : {})});
+              return;
+            }
+          }
+          const modRef = extractModuleRef(p.get('right'));
+          if (modRef) {
+            recordPendingModuleSite(modRef, p, {kind: 'event_listener', propKey: l.property.name});
           }
         }
       },
@@ -555,16 +944,22 @@ export class BundleContextEngine {
             else engine._addToSetMap(engine.propAccesses, p.node.object.name, propName);
             if (res.targetId) engine._addToSetMap(engine.propAccesses, p.node.object.name, propName);
           }
-        } else if (p.node.object.type === 'CallExpression' && p.node.object.callee.type === 'Identifier') {
-          const res = resolveTarget(p.get('object.callee'), p.node.object.callee.name);
-          if (!res.shadowed) {
-            if (res.targetId) {
-              engine._addToSetMap(engine.returnPropsByUnit, res.targetId, propName);
-              engine._addToSetMap(engine.returnProps, p.node.object.callee.name, propName);
-            } else {
-              engine._addToSetMap(engine.returnProps, p.node.object.callee.name, propName);
-              engine.symbolTable.recordReturnProps(p.node.object.callee.name, [propName]);
+        } else if (p.node.object.type === 'CallExpression') {
+          if (p.node.object.callee.type === 'Identifier') {
+            const res = resolveTarget(p.get('object.callee'), p.node.object.callee.name);
+            if (!res.shadowed) {
+              if (res.targetId) {
+                engine._addToSetMap(engine.returnPropsByUnit, res.targetId, propName);
+                engine._addToSetMap(engine.returnProps, p.node.object.callee.name, propName);
+              } else {
+                engine._addToSetMap(engine.returnProps, p.node.object.callee.name, propName);
+                engine.symbolTable.recordReturnProps(p.node.object.callee.name, [propName]);
+              }
             }
+          }
+          const modRef = extractModuleRef(p.get('object.callee'));
+          if (modRef) {
+            engine._pendingModuleMeta.push({ kind: 'return_prop', modRef, propName, file });
           }
         }
       },
@@ -578,22 +973,55 @@ export class BundleContextEngine {
               : null);
         for (let i = 0; i < p.node.arguments.length; i++) {
           const arg = p.node.arguments[i];
+          const isListener = enclosingCall === 'addEventListener';
+          const evName = isListener && p.node.arguments[0]?.type === 'StringLiteral' ? p.node.arguments[0].value : null;
           if (arg?.type === 'Identifier') {
             const res = resolveTarget(p.get(`arguments.${i}`), arg.name);
-            if (res.shadowed || (!res.targetId && !engine.byName.has(arg.name))) continue;
-            const isListener = enclosingCall === 'addEventListener';
-            const evName = isListener && p.node.arguments[0]?.type === 'StringLiteral' ? p.node.arguments[0].value : null;
-            recordSite(arg.name, p, {
+            if (!res.shadowed && (res.targetId || engine.byName.has(arg.name))) {
+              recordSite(arg.name, p, {
+                kind: isListener ? 'event_listener' : 'callback_arg',
+                enclosingCall,
+                argIndex: i,
+                ...(evName ? {event: evName} : {}),
+                ...(res.targetId ? {targetId: res.targetId} : {}),
+              });
+              continue;
+            }
+          }
+          const argModRef = extractModuleRef(p.get(`arguments.${i}`));
+          if (argModRef) {
+            recordPendingModuleSite(argModRef, p, {
               kind: isListener ? 'event_listener' : 'callback_arg',
               enclosingCall,
               argIndex: i,
               ...(evName ? {event: evName} : {}),
-              ...(res.targetId ? {targetId: res.targetId} : {}),
             });
           }
         }
 
-        // 2. Direct call `calleeName(...)`
+        const argShapes = [];
+        for (let i = 0; i < p.node.arguments.length; i++) {
+          const keys = objectKeysOf(p.node.arguments[i]);
+          if (keys.length) argShapes.push({argIndex: i, keys});
+        }
+        let assignedTo = null;
+        if (p.parentPath?.isVariableDeclarator() && p.parentPath.node.id?.type === 'Identifier') {
+          assignedTo = p.parentPath.node.id.name;
+        } else if (p.parentPath?.isAssignmentExpression() && p.parentPath.node.left?.type === 'Identifier') {
+          assignedTo = p.parentPath.node.left.name;
+        }
+
+        // 2. Cross-module Webpack / ESM call (`o.b(...)`, `(0, o.b)(...)`, `e(396).a(...)`, `ns.foo(...)`, `importedFn(...)`)
+        const modCallRef = extractModuleRef(p.get('callee'));
+        if (modCallRef) {
+          recordPendingModuleSite(modCallRef, p, { kind: 'direct_call', assignedTo, argShapes });
+          for (const sh of argShapes) {
+            engine._pendingModuleMeta.push({ kind: 'arg_shape', modRef: modCallRef, argIndex: sh.argIndex, keys: sh.keys, file });
+          }
+          return;
+        }
+
+        // 3. Direct call `calleeName(...)`
         if (p.node.callee.type !== 'Identifier') return;
         const calleeName = p.node.callee.name;
         const calleeRes = resolveTarget(p.get('callee'), calleeName);
@@ -604,38 +1032,126 @@ export class BundleContextEngine {
           else owner.freeCallees.add(calleeName);
         }
         // Record passed object-literal shapes per argument position!
-        const argShapes = [];
-        for (let i = 0; i < p.node.arguments.length; i++) {
-          const keys = objectKeysOf(p.node.arguments[i]);
-          if (keys.length) {
-            argShapes.push({argIndex: i, keys});
-            const shapeTarget = calleeRes.targetId ? engine.argObjectShapesByUnit : engine.argObjectShapes;
-            const shapeKey = calleeRes.targetId || calleeName;
-            let m = shapeTarget.get(shapeKey);
-            if (!m) { m = new Map(); shapeTarget.set(shapeKey, m); }
-            let s = m.get(i);
-            if (!s) { s = new Set(); m.set(i, s); }
-            for (const k of keys) s.add(k);
-            if (calleeRes.targetId) {
-              let gm = engine.argObjectShapes.get(calleeName);
-              if (!gm) { gm = new Map(); engine.argObjectShapes.set(calleeName, gm); }
-              let gs = gm.get(i);
-              if (!gs) { gs = new Set(); gm.set(i, gs); }
-              for (const k of keys) gs.add(k);
-            } else {
-              engine.symbolTable.recordArgShape(calleeName, keys);
-            }
+        for (const {argIndex: i, keys} of argShapes) {
+          const shapeTarget = calleeRes.targetId ? engine.argObjectShapesByUnit : engine.argObjectShapes;
+          const shapeKey = calleeRes.targetId || calleeName;
+          let m = shapeTarget.get(shapeKey);
+          if (!m) { m = new Map(); shapeTarget.set(shapeKey, m); }
+          let s = m.get(i);
+          if (!s) { s = new Set(); m.set(i, s); }
+          for (const k of keys) s.add(k);
+          if (calleeRes.targetId) {
+            let gm = engine.argObjectShapes.get(calleeName);
+            if (!gm) { gm = new Map(); engine.argObjectShapes.set(calleeName, gm); }
+            let gs = gm.get(i);
+            if (!gs) { gs = new Set(); gm.set(i, gs); }
+            for (const k of keys) gs.add(k);
+          } else {
+            engine.symbolTable.recordArgShape(calleeName, keys);
           }
-        }
-        let assignedTo = null;
-        if (p.parentPath?.isVariableDeclarator() && p.parentPath.node.id?.type === 'Identifier') {
-          assignedTo = p.parentPath.node.id.name;
-        } else if (p.parentPath?.isAssignmentExpression() && p.parentPath.node.left?.type === 'Identifier') {
-          assignedTo = p.parentPath.node.left.name;
         }
         recordSite(calleeName, p, {kind: 'direct_call', assignedTo, argShapes, ...(calleeRes.targetId ? {targetId: calleeRes.targetId} : {})});
       },
     });
+  }
+
+  _resolveEsmFile(fromFile, specifier) {
+    if (!specifier || !specifier.startsWith('.')) return null;
+    const baseDir = fromFile.includes('/') ? fromFile.slice(0, fromFile.lastIndexOf('/')) : '';
+    const joined = (baseDir ? `${baseDir}/${specifier}` : specifier).replace(/\\/g, '/');
+    const parts = [];
+    for (const seg of joined.split('/')) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    const norm = parts.join('/');
+    const cands = [norm, `${norm}.js`, `${norm}.mjs`, `${norm}.ts`, `${norm}.jsx`, `${norm}.tsx`, `${norm}/index.js`];
+    for (const c of cands) {
+      if (this.fileExports.has(c)) return c;
+    }
+    // Fallback basename match when bundle keys omit leading path segments
+    const tail = norm.split('/').pop();
+    if (tail) {
+      for (const f of this.fileExports.keys()) {
+        if (f === tail || f.endsWith(`/${tail}`) || f.endsWith(`/${tail}.js`)) return f;
+      }
+    }
+    return null;
+  }
+
+  _resolveModuleRefTarget(modRef, fromFile) {
+    if (!modRef) return null;
+    if (modRef.kind === 'webpack') {
+      return this.webpackExports.get(String(modRef.moduleId))?.get(modRef.exportKey) || null;
+    }
+    if (modRef.kind === 'esm') {
+      const targetFile = this._resolveEsmFile(fromFile, modRef.source);
+      if (!targetFile) return null;
+      return this.fileExports.get(targetFile)?.get(modRef.exportKey) || null;
+    }
+    return null;
+  }
+
+  _resolveCrossModuleEdges() {
+    for (const item of this._pendingModuleSites) {
+      const target = this._resolveModuleRefTarget(item.modRef, item.file);
+      if (!target) continue;
+      const targetUnit = this.units.get(target.unitId);
+      if (!targetUnit) continue;
+      const owner = item.ownerId ? this.units.get(item.ownerId) : null;
+      if (owner && targetUnit.id !== owner.id) {
+        owner.callees.add(targetUnit.name);
+        owner.calleeIds.add(targetUnit.id);
+        if (item.modRef.callExpr && !owner.calleeExprById.has(targetUnit.id)) {
+          owner.calleeExprById.set(targetUnit.id, item.modRef.callExpr);
+        }
+      }
+      const rec = {
+        file: item.file,
+        kind: item.extra?.kind || 'direct_call',
+        callerId: owner?.id || null,
+        callerName: owner?.name || null,
+        snippet: item.snippet,
+        targetId: targetUnit.id,
+        ...(item.modRef.callExpr ? {callExpr: item.modRef.callExpr} : {}),
+        ...(item.extra || {}),
+      };
+      const list = this.callSites.get(targetUnit.name) || [];
+      if (list.length < 50) {
+        list.push(rec);
+        this.callSites.set(targetUnit.name, list);
+      }
+      const ulist = this.callSitesByUnit.get(targetUnit.id) || [];
+      if (ulist.length < 50) {
+        ulist.push(rec);
+        this.callSitesByUnit.set(targetUnit.id, ulist);
+      }
+    }
+
+    for (const meta of this._pendingModuleMeta) {
+      const target = this._resolveModuleRefTarget(meta.modRef, meta.file);
+      if (!target) continue;
+      const targetUnit = this.units.get(target.unitId);
+      if (!targetUnit) continue;
+      if (meta.kind === 'return_prop') {
+        this._addToSetMap(this.returnPropsByUnit, targetUnit.id, meta.propName);
+        this._addToSetMap(this.returnProps, targetUnit.name, meta.propName);
+      } else if (meta.kind === 'arg_shape') {
+        let m = this.argObjectShapesByUnit.get(targetUnit.id);
+        if (!m) { m = new Map(); this.argObjectShapesByUnit.set(targetUnit.id, m); }
+        let s = m.get(meta.argIndex);
+        if (!s) { s = new Set(); m.set(meta.argIndex, s); }
+        for (const k of meta.keys) s.add(k);
+        let gm = this.argObjectShapes.get(targetUnit.name);
+        if (!gm) { gm = new Map(); this.argObjectShapes.set(targetUnit.name, gm); }
+        let gs = gm.get(meta.argIndex);
+        if (!gs) { gs = new Set(); gm.set(meta.argIndex, gs); }
+        for (const k of meta.keys) gs.add(k);
+      }
+    }
+    this._pendingModuleSites = [];
+    this._pendingModuleMeta = [];
   }
 
   _seedAnchors() {
@@ -721,19 +1237,34 @@ export class BundleContextEngine {
       };
     });
 
-    // Direct DOM/HTML/JSX event triggers + 1-hop inherited triggers from callers!
+    // Direct DOM/HTML/JSX event triggers + up to 2-hop inherited triggers from callers!
     const directDomTriggers = this.domEventGraph ? this.domEventGraph.triggersForSymbol(u.name) : [];
     const inheritedDomTriggers = [];
     if (this.domEventGraph) {
-      for (const cid of u.callers) {
+      const seenTrig = new Set();
+      const visitedCallers = new Set([u.id]);
+      const queue = [...u.callers].map(cid => ({ cid, depth: 1 }));
+      while (queue.length && inheritedDomTriggers.length < 10) {
+        const { cid, depth } = queue.shift();
+        if (visitedCallers.has(cid)) continue;
+        visitedCallers.add(cid);
         const cu = this.units.get(cid);
         if (!cu) continue;
         for (const trig of this.domEventGraph.triggersForSymbol(cu.name)) {
+          const tkey = `${trig.event || ''}|${trig.selector || trig.element_id || ''}|${cu.name}`;
+          if (seenTrig.has(tkey)) continue;
+          seenTrig.add(tkey);
           inheritedDomTriggers.push({
             via_caller: cu.name,
             via_caller_restored: unambiguousSym(cu.name) ? (this.symbolTable.get(cu.name)?.restoredName || null) : null,
             ...trig,
           });
+          if (inheritedDomTriggers.length >= 10) break;
+        }
+        if (depth < 2) {
+          for (const gcid of cu.callers) {
+            if (!visitedCallers.has(gcid)) queue.push({ cid: gcid, depth: depth + 1 });
+          }
         }
       }
     }
@@ -757,12 +1288,14 @@ export class BundleContextEngine {
     const seenCids = new Set();
     const targets = [...u.calleeIds].map(tid => this.units.get(tid)).filter(Boolean);
     for (const target of targets.slice(0, maxCallees)) {
+      const callExpr = u.calleeExprById?.get(target.id) || target.name;
       seenCids.add(target.name);
+      seenCids.add(callExpr);
       const sym = unambiguousSym(target.name) ? this.symbolTable.get(target.name) : null;
       const imp = this.imports.get(target.name);
       calleeContext.push({
         unit_id: target.id,
-        emitted: target.name,
+        emitted: callExpr,
         ...(sym ? {restored_name: sym.restoredName, summary: sym.summary, confidence: sym.confidence} : {}),
         ...(imp ? {imported_from: imp.source, imported_name: imp.imported} : {}),
         compiled_signature: target.signature,
