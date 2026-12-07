@@ -254,8 +254,12 @@ class UnifiedManifestClient:
         api_key: str = "",
         effort: float = 0.0,
         tinker_timeout_s: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
         self.backend = backend.lower()
+        # Retries of an HTTP backend on 429/5xx and network errors, with backoff. A pass-through
+        # (whose own caller retries) sets 0 so overload reaches the caller at once.
+        self.max_retries = int(os.environ.get("SOURCEMEDIC_HTTP_RETRIES", "5") if max_retries is None else max_retries)
         self.model = model
         self.checkpoint = checkpoint
         raw_base = str(base_url or "").strip().rstrip("/")
@@ -330,7 +334,7 @@ class UnifiedManifestClient:
         if self.api_key and "x-goog-api-key" not in {k.lower() for k in headers}:
             headers["Authorization"] = f"Bearer {self.api_key}"
         body = json.dumps(payload).encode("utf-8")
-        max_retries = 5
+        max_retries = max(0, self.max_retries)
         for attempt in range(max_retries + 1):
             req = urllib.request.Request(
                 url,
