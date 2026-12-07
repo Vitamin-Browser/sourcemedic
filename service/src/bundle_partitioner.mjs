@@ -220,6 +220,69 @@ export function moduleWrappers(code) {
 }
 
 /**
+ * Export maps in a bundle file: what bundlers write down about a module's exports, so the locals
+ * of one map are one module and the exported names are what those locals were called.
+ *   esbuild   `__export(ns, {formatPrice: () => o, ...})`
+ *   webpack 5 `n.d(t, {formatPrice: () => o})` (`A: () => o` with mangled exports)
+ *   webpack 4 `n.d(t, "formatPrice", function () { return o; })`, consecutive calls on one target
+ *   ES output `export { o as formatPrice }`
+ * Returns `[{locals: [{local, exported}]}]`.
+ */
+export function exportMaps(code) {
+  let ast;
+  try { ast = babelParse(code, {sourceType: 'unambiguous', errorRecovery: true, plugins: ['jsx']}); } catch { return []; }
+  const out = [];
+  const getterOf = (v) => {
+    if (!v) return null;
+    if (v.type === 'ArrowFunctionExpression' && !v.params.length) {
+      if (v.body.type === 'Identifier') return v.body.name;
+      if (v.body.type === 'BlockStatement' && v.body.body.length === 1 && v.body.body[0].type === 'ReturnStatement' && v.body.body[0].argument?.type === 'Identifier') return v.body.body[0].argument.name;
+    }
+    if ((v.type === 'FunctionExpression' || v.type === 'ObjectMethod') && !v.params.length && v.body.body.length === 1 &&
+        v.body.body[0].type === 'ReturnStatement' && v.body.body[0].argument?.type === 'Identifier') return v.body.body[0].argument.name;
+    return null;
+  };
+  const keyName = (p) => (p.key?.type === 'Identifier' ? p.key.name : p.key?.type === 'StringLiteral' ? p.key.value : null);
+  const webpack4 = new Map(); // target name -> locals
+  traverse(ast, {
+    CallExpression(path) {
+      const {callee, arguments: args} = path.node;
+      const isD = callee.type === 'MemberExpression' && !callee.computed && callee.property.name === 'd';
+      if (args.length === 2 && args[1].type === 'ObjectExpression' && args[1].properties.length &&
+          (callee.type === 'Identifier' || isD)) {
+        const locals = [];
+        for (const p of args[1].properties) {
+          const local = getterOf(p.type === 'ObjectMethod' ? p : p.value);
+          const exported = keyName(p);
+          if (!local || !exported) return;
+          locals.push({local, exported});
+        }
+        out.push({locals, pos: path.node.start});
+        return;
+      }
+      if (isD && args.length === 3 && args[0].type === 'Identifier' && args[1].type === 'StringLiteral') {
+        const local = getterOf(args[2]);
+        if (!local) return;
+        const k = `${args[0].name}@${path.getFunctionParent()?.node.start ?? 0}`;
+        if (!webpack4.has(k)) webpack4.set(k, {locals: [], pos: path.node.start});
+        webpack4.get(k).locals.push({local, exported: args[1].value});
+      }
+    },
+    ExportNamedDeclaration(path) {
+      if (path.node.source || !path.node.specifiers.length) return;
+      const locals = path.node.specifiers.filter((sp) => sp.type === 'ExportSpecifier' && sp.local.type === 'Identifier')
+        .map((sp) => ({local: sp.local.name, exported: sp.exported.type === 'Identifier' ? sp.exported.name : sp.exported.value}));
+      if (locals.length) out.push({locals, pos: path.node.start, esm: true});
+    },
+  });
+  for (const rec of webpack4.values()) out.push(rec);
+  return out;
+}
+
+/** An exported name worth giving its local: not mangled (`A`, `Z`, `a`), not `default`. */
+const realExportName = (name) => typeof name === 'string' && name !== 'default' && /^[A-Za-z_$][\w$]*$/.test(name) && !/^[A-Za-z_$][\w$]?$/.test(name);
+
+/**
  * Best partition of a run of units in bundle order into contiguous segments (bundlers emit each
  * source file's code contiguously): dynamic programming over cut points. A segment scores its
  * internal edge weight less `density` times the average weighted degree per pair of its units
@@ -275,6 +338,7 @@ export async function partitionBundle(engine, {
     if (path && !g.path) g.path = path;
     g.members.push(uid);
   };
+  const exportNames = {}; // unit id -> the name its module exported it under
   const byFile = new Map();
   for (const u of unitList) { if (!byFile.has(u.file)) byFile.set(u.file, []); byFile.get(u.file).push(u); }
   for (const [file, units] of byFile) {
@@ -284,12 +348,28 @@ export async function partitionBundle(engine, {
       while (lo <= hi) { const mid = (lo + hi) >> 1; const w = wrappers[mid]; if (pos < w.start) hi = mid - 1; else if (pos >= w.end) lo = mid + 1; else return mid; }
       return -1;
     };
+    // Export maps: their locals are one module (a single ES export list is the whole chunk, not
+    // a module), and their exported names are what the locals were called.
+    const exportGroup = new Map();
+    exportMaps(engine.files?.[file] ?? '').forEach((m, i) => {
+      const mw = m.pos != null ? wrapperAt(m.pos) : -1;
+      for (const {local, exported} of m.locals) {
+        for (const uid of engine.byName?.get(local) || []) {
+          const u = engine.units.get(uid);
+          if (!u || u.file !== file) continue;
+          if (!m.esm && wrapperAt(u.start) !== mw) continue;
+          if (!m.esm && m.locals.length > 1) exportGroup.set(uid, `exp:${file}:${i}`);
+          if (realExportName(exported) && exported !== local) exportNames[uid] = exported;
+        }
+      }
+    });
     // Each unit's fixed group, if any.
     const fixed = units.map((u) => {
       const a = anchors?.[u.id];
       if (a?.file) return {key: `lib:${a.package ?? ''}/${a.file}`, path: a.package ? `node_modules/${a.package}/${a.file}` : a.file};
       const w = wrapperAt(u.start);
       if (w >= 0) return {key: `wrap:${file}:${w}`, path: wrappers[w].path ? String(wrappers[w].path).replace(/^(\.\.?\/)+/, '') : null};
+      if (exportGroup.has(u.id)) return {key: exportGroup.get(u.id), path: null};
       return null;
     });
     // Short free runs between two units of the same fixed group join it.
@@ -421,6 +501,7 @@ export async function partitionBundle(engine, {
     modules: [...modules.values()],
     unitToModule,
     modularity,
+    exportNames,
     architectActions: architectApplied,
   };
 }

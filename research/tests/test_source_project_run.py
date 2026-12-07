@@ -1,4 +1,4 @@
-import importlib.util,sys,unittest
+import importlib.util,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('run_linked',ROOT/'research/benchmarks/source_project/run_linked.py')

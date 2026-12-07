@@ -175,3 +175,16 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.deepEqual(gKeys, []);
   console.log('PASS analyzeRenamableProperties surfaces safe families and alias hints per unit');
 }
+
+// FunctionDeclaration whose body declares a local variable with the same name must still rename its own id.
+{
+  const { assessUnit } = await import('../src/structural_rename.mjs');
+  const orig = 'function o(t,n){const e=t.fuelBurnKg*t.climbFactor+.25*t.payloadKg,o=t.headwindKt*n;return Math.round(100*(e-o))/100}';
+  const cand = 'function computeFlightScore(flight,windFactor){const baseBurn=flight.fuelBurnKg*flight.climbFactor+.25*flight.payloadKg,windPenalty=flight.headwindKt*windFactor;return Math.round(100*(baseBurn-windPenalty))/100}';
+  const a = assessUnit(orig, cand);
+  assert.equal(a.tier, 'proven');
+  assert.equal(a.proof, 'exact');
+  assert.equal(a.own_renames.o, 'computeFlightScore');
+  assert.match(a.code, /\bwindPenalty\b/);
+  console.log('PASS FunctionDeclaration.id shadowed by inner local still renames own_renames');
+}

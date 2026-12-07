@@ -64,7 +64,23 @@ the collision solver and its request fields (`use_csp`, `manifest_only`,
   proves) and the previous build, as files or index services. Candidates are
   assessed like model answers, so library code and unchanged code skip the
   model. `service/scripts/build_library_index.mjs` indexes npm packages;
-  `--serve-index` hosts `/v1/index/lookup` and `/v1/index/publish`.
+  `--serve-index` hosts `/v1/index/lookup`, `/v1/index/publish` and
+  `/v1/index/files`, and a map request may name the hosted namespaces to read
+  and publish to (`index: {namespaces, publish}`).
+- A default library index of about 150 popular packages, bundled by esbuild
+  and terser (`build_library_index.mjs --default`), is read whenever present.
+- Fingerprints add a path-context embedding with LSH lookup (`embed`), and a
+  function unit is fingerprinted without its name and declaration form.
+- Similar matches are salvaged: their names are carried over as a verified
+  renames-only floor, and their code is shown in the unit's prompt. Functions
+  nested inside a unit are matched and named bottom-up.
+- A module settled entirely from one package file is shown as that file (its
+  TypeScript source when the package ships maps), with every shipped token
+  mapped into it; matches vote on the package version.
+- Export maps (esbuild, webpack 4/5, ES export lists) hold a module's exports
+  together and name them. On 15 esbuild bundles of the fixture apps they
+  raised the mean adjusted Rand index of module cutting from 0.36 to 0.55
+  without a library index.
 - Modules are cut by bundler wrappers, then library anchors, then contiguous
   segmentation in bundle order (replacing Louvain clustering). Against the
   authored files of six fixture apps, segmentation alone raised the adjusted

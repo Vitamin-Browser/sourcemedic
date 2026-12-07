@@ -4,12 +4,15 @@
 //   node scripts/build_library_index.mjs -o libs.jsonl.gz --package node_modules/preact --package ./vendor/lib
 //   node scripts/build_library_index.mjs -o libs.jsonl.gz --install react@18.3.1 --install lodash-es@4.17.21
 //   node scripts/build_library_index.mjs -o libs.jsonl.gz --node-modules path/to/node_modules
+//   node scripts/build_library_index.mjs --default     # the packages in data/library_packages.json
 //
-// `--quick` builds 4 variants per entry point instead of 18.
+// Without `-o`, the index is the default one (`~/.cache/sourcemedic/library-index.jsonl.gz`, or
+// SOURCEMEDIC_LIBRARY_INDEX), which the service reads unless told otherwise. `--quick` builds 10
+// variants per entry point instead of 22.
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { buildIndex, installPackages, DEFAULT_VARIANTS } from '../src/library_index.mjs';
+import { buildIndex, installPackages, DEFAULT_VARIANTS, DEFAULT_INDEX_PATH, defaultPackages } from '../src/library_index.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -19,9 +22,16 @@ const { values } = parseArgs({
     'node-modules': { type: 'string', multiple: true, default: [] },
     quick: { type: 'boolean', default: false },
     fresh: { type: 'boolean', default: false },
+    default: { type: 'boolean', default: false },
   },
 });
-if (!values.out) { console.error('usage: build_library_index.mjs -o <index.jsonl[.gz]> [--package dir]... [--install name@ver]... [--node-modules dir]...'); process.exit(64); }
+values.out ||= DEFAULT_INDEX_PATH;
+fs.mkdirSync(path.dirname(path.resolve(values.out)), { recursive: true });
+if (values.default) values.install.push(...defaultPackages());
+if (!values.package.length && !values.install.length && !values['node-modules'].length) {
+  console.error('usage: build_library_index.mjs [-o <index.jsonl[.gz]>] [--default] [--package dir]... [--install name@ver]... [--node-modules dir]...');
+  process.exit(64);
+}
 const dirs = values.package.map((p) => path.resolve(p));
 for (const nm of values['node-modules']) {
   for (const name of fs.readdirSync(nm)) {

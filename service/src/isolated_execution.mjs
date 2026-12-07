@@ -30,7 +30,7 @@ export function runIsolated(operation, payload, { timeoutMs = 10000 } = {}) {
   if (Buffer.byteLength(input) > 16 * 1024 * 1024) throw new Error('isolation_input_too_large');
   const result = spawnSync('/usr/bin/bwrap', args, {
     input, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: Math.min(30000, Math.max(100, timeoutMs)),
-    maxBuffer: 2 * 1024 * 1024, killSignal: 'SIGKILL',
+    maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL',
   });
   if (result.error || result.status !== 0) {
     throw new Error(`isolated_execution_failed: ${result.error?.code || result.signal || result.status}: ${String(result.stderr || '').slice(-300)}`);

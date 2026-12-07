@@ -145,12 +145,23 @@ def build_cluster_messages(cluster_pack: dict[str, Any]) -> list[dict[str, Any]]
             meta["return_value_props"] = u["return_value_props"]
         if u.get("incoming_top_down_hints"):
             meta["top_down_hint"] = u["incoming_top_down_hints"]
+        if u.get("exported_as"):
+            meta["exported_as"] = u["exported_as"]
 
-        unit_blocks.append(
+        block = (
             f"### Unit `{u['unit_id']}` (emitted: `{u['emitted_name']}`)\n"
             f"Context: {_compact_json(meta, 2200)}\n"
             f"```js\n{u.get('code') or ''}\n```"
         )
+        # Known code that resembles the unit (a library function, an earlier recovery): the
+        # shipped code may differ, so it guides names and shape and is never copied blindly.
+        similar = u.get("similar_known") or {}
+        for i, hint in enumerate(([similar] if similar.get("code") else []) + list(similar.get("nested") or [])):
+            ref = hint.get("ref") or {}
+            where = f" from `{ref.get('package')}@{ref.get('version')}` `{ref.get('file')}`" if ref.get("package") else ""
+            what = "Similar known code" if i == 0 and similar.get("code") else "Known code matching a function inside this unit"
+            block += f"\n{what}{where} ({hint.get('level')} match):\n```js\n{hint['code']}\n```"
+        unit_blocks.append(block)
 
     sections.append("## Units To Restore Jointly\n" + "\n\n".join(unit_blocks))
 

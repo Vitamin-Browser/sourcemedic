@@ -4,7 +4,18 @@ import { isIsolatedWorker } from './isolated_execution.mjs';
 
 if (!isIsolatedWorker()) throw new Error('This worker must be launched by the isolated execution runner');
 const { operation, payload: p } = JSON.parse(fs.readFileSync(0, 'utf8'));
-const reply = (value) => fs.writeSync(1, JSON.stringify(value));
+const reply = (value) => {
+  const buf = Buffer.from(JSON.stringify(value), 'utf8');
+  let off = 0;
+  while (off < buf.length) {
+    try {
+      off += fs.writeSync(1, buf, off, buf.length - off);
+    } catch (err) {
+      if (err?.code === 'EAGAIN' || err?.code === 'EINTR') continue;
+      throw err;
+    }
+  }
+};
 try {
   let result;
   if (operation === 'runtime') {
@@ -33,7 +44,7 @@ try {
       const generate = generatorModule.default ?? generatorModule;
       const generated = generate(file, { jsescOption: { minimal: true }, sourceMaps: true,
         sourceFileName: p.sourceFileName || 'input.js' }, p.code);
-      result = { code: generated.code, map: { ...generated.map, sourcesContent: [p.code] } };
+      result = { code: generated.code, map: generated.map };
     }
   } else if (operation === 'module') {
     // An embedder's own check, run behind the same boundary: an exported function of a module that

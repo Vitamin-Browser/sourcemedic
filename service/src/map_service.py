@@ -49,7 +49,9 @@ ALLOWED_MAP_FIELDS = frozenset({
     "max_repairs",
     "allow_tested",
     "prior",
+    "index",
 })
+INDEX_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$")
 
 ISOLATION_PROBE = """
 import { runIsolated } from './isolated_execution.mjs';
@@ -193,6 +195,15 @@ def validate_map_request(body: dict[str, Any]) -> None:
             raise BadRequestError("prior_code_must_be_nonempty_string")
         if not isinstance(prior.get("source_map"), (dict, str)):
             raise BadRequestError("prior_source_map_must_be_source_map_v3")
+    if "index" in body:
+        index = body["index"]
+        if not isinstance(index, dict) or set(index) - {"namespaces", "publish"}:
+            raise BadRequestError("index must be an object with namespaces and publish")
+        spaces = index.get("namespaces", [])
+        if not isinstance(spaces, list) or len(spaces) > 16 or not all(isinstance(n, str) and INDEX_NAMESPACE_RE.match(n) for n in spaces):
+            raise BadRequestError("index_namespaces_must_be_up_to_16_names")
+        if "publish" in index and not (isinstance(index["publish"], str) and INDEX_NAMESPACE_RE.match(index["publish"])):
+            raise BadRequestError("index_publish_must_be_a_namespace")
     if "page" in body:
         page = body["page"]
         if not isinstance(page, dict):
@@ -226,6 +237,8 @@ class MapService:
         provenance: dict[str, Any] | None = None,
         isolation: dict[str, Any] | None = None,
         indexes: list[dict[str, Any]] | None = None,
+        index_dir: str = "",
+        index_read_only: set[str] | None = None,
     ) -> None:
         self.get_client = get_client
         self.mock_mode = bool(mock_mode)
@@ -234,6 +247,34 @@ class MapService:
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
         # Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.
         self.indexes = list(indexes or [])
+        # A hosted index (`--serve-index`): requests may name its namespaces to read and one to
+        # publish to (the gateway picks them per account: `public`, `shared`, a tenant's own).
+        self.index_dir = str(index_dir or "")
+        self.index_read_only = set(index_read_only or {"public"})
+
+    def indexes_for(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        """The configured resolvers, plus the hosted namespaces the request names."""
+        index = body.get("index") or {}
+        # Without a hosted index there are no namespaces to read: the request maps as usual.
+        if not index or not self.index_dir:
+            return self.indexes
+        root = Path(self.index_dir)
+
+        def file_of(ns: str) -> Path:
+            gz = root / f"{ns}.jsonl.gz"
+            return gz if gz.exists() else root / f"{ns}.jsonl"
+
+        out = list(self.indexes)
+        for ns in index.get("namespaces") or []:
+            if file_of(ns).exists() and ns != index.get("publish"):
+                out.append({"kind": "file", "path": str(file_of(ns)), "publish": False})
+        if index.get("publish"):
+            ns = index["publish"]
+            if ns in self.index_read_only:
+                raise BadRequestError(f"namespace_read_only:{ns}")
+            root.mkdir(parents=True, exist_ok=True)
+            out.append({"kind": "file", "path": str(file_of(ns)), "publish": True, "origin": "cache"})
+        return out
 
     def map_app(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
         """Map every script of one app together: `{assets: [...], page?, mode?, ...}`.
@@ -281,7 +322,7 @@ class MapService:
                     max_revisits=int(body.get("max_revisits", 2)),
                     max_repairs=int(body.get("max_repairs", 1)),
                     allow_tested=bool(body.get("allow_tested", True)),
-                    indexes=self.indexes,
+                    indexes=self.indexes_for(body),
                 )
                 restored = restorer.restore_app(
                     [{"code": requests[i]["code"], "filename": str(requests[i].get("filename") or "app.js"),
@@ -376,7 +417,7 @@ class MapService:
                         max_revisits=int(body.get("max_revisits", 2)),
                         max_repairs=int(body.get("max_repairs", 1)),
                         allow_tested=bool(body.get("allow_tested", True)),
-                        indexes=self.indexes,
+                        indexes=self.indexes_for(body),
                     )
                     res = restorer.restore_asset(
                         code,

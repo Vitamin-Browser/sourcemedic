@@ -1,5 +1,5 @@
 {
   "checkpoints": {
-    "athelas-26b": "tinker://4aa2de37-e866-59a8-b398-f3c774130aab:train:0/sampler_weights/sourcemedic-v2-diverse-rl-sampler"
+    "athelas-26b": "tinker://174ca8f7-bdd6-5c61-ae17-f0f6869ccbb7:train:0/sampler_weights/athelas-v2-1-rl-sampler"
   }
 }

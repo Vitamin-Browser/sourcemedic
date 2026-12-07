@@ -11,13 +11,13 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import server  # noqa: E402
-from map_service import MapService  # noqa: E402
+from map_service import BadRequestError, MapService  # noqa: E402
 
 
 class HttpHarness:
     def start(self, *argv, **env):
         with patch.dict("os.environ", env):
-            runtime = server.ModelServerRuntime(server.parse_args(["--mock-mode", "--port", "0", *argv]))
+            runtime = server.ModelServerRuntime(server.parse_args(["--mock-mode", "--no-default-index", "--port", "0", *argv]))
             handler = server.make_handler_class(runtime)
         runtime.isolation = {"available": False, "error": "test"}
         httpd = server.ReusableThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -116,6 +116,21 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
         self.assertEqual(json.loads(self.call(url + "/v1/index/lookup", {"fingerprints": [fp]})[2])["results"], [[]])
         health = json.loads(self.call(url + "/v1/health")[2])
         self.assertIs(health["capabilities"]["index_hosting"], True)
+        # Files of indexed packages, by key, from the namespaces asked for.
+        source = "export function double(value) {\n  return value * 2;\n}\n"
+        with open(Path(directory) / "public.jsonl", "w") as f:
+            f.write(json.dumps({"file": {"package": "dbl", "version": "1.0.0", "path": "src/index.js", "source": source}}) + "\n")
+        status, _, text = self.call(url + "/v1/index/files", {"keys": ["dbl@1.0.0/src/index.js", "dbl@9/none.js"]})
+        self.assertEqual((status, json.loads(text)["files"]), (200, {"dbl@1.0.0/src/index.js": source}))
+        self.assertEqual(self.call(url + "/v1/index/files", {"keys": "dbl@1.0.0/src/index.js"})[0], 400)
+        # A map request reads the namespaces it names and publishes to a writable one only.
+        service = MapService(get_client=lambda: None, index_dir=directory)
+        specs = service.indexes_for({"index": {"namespaces": ["public", "tenant-1", "absent"], "publish": "tenant-2"}})
+        self.assertEqual([(Path(x["path"]).name, x["publish"]) for x in specs],
+                         [("public.jsonl", False), ("tenant-1.jsonl", False), ("tenant-2.jsonl", True)])
+        with self.assertRaises(BadRequestError):
+            service.indexes_for({"index": {"namespaces": [], "publish": "public"}})
+        self.assertEqual(MapService(get_client=lambda: None).indexes_for({"index": {"namespaces": ["public"]}}), [])
 
     def test_isolation_failure_rejects_parity_before_inference(self):
         service = MapService(get_client=lambda: None, isolation={"available": False, "error": "bwrap missing"})
@@ -127,7 +142,7 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
     spec = json.loads((Path(__file__).resolve().parents[2] / "docs/openapi.json").read_text())
 
     def test_documented_paths_are_exactly_the_served_ones(self):
-        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/metrics", "/v1/index/lookup", "/v1/index/publish"})
+        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/metrics", "/v1/index/lookup", "/v1/index/publish", "/v1/index/files"})
 
     def test_documented_field_types_match_server_validation(self):
         _, url = self.start()

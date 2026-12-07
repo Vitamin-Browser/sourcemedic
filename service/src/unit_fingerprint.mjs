@@ -9,10 +9,16 @@
 //   canon  `alpha` of the canonical form (`canonicalizeJs`): survives most of what different
 //          minifiers and settings do to the same code;
 //   mh     a MinHash signature over n-grams of the canonical tree and its anchors (strings,
-//          property keys, built-ins), for code that was compiled differently; banded for lookup.
-// An index maps fingerprints to entries `{fp, code, origin, ref}`: `code` is a readable version of
-// the unit (a library's own code with its own names, a previous build's recovery, an earlier
-// recovery of the same unit); `ref` says where it comes from (`{package, version, file, line}`).
+//          property keys, built-ins), for code that was compiled differently; banded for lookup;
+//   em     an embedding of the canonical tree's path contexts (each leaf with the node types above
+//          it, each pair of neighbouring leaves with the path between them), feature-hashed into
+//          a unit vector: close for code whose statements were reordered, nested or split
+//          differently, where n-grams break. Retrieval only (random-hyperplane LSH), like `mh`.
+// An index maps fingerprints to entries `{fp, code, origin, ref, pos?}`: `code` is a readable version
+// of the unit (a library's own code with its own names, a previous build's recovery, an earlier
+// recovery of the same unit); `ref` says where it comes from (`{package, version, file, line}`);
+// `pos` places `code`'s tokens in that file (`[token, line, column, ...]`), and the index keeps the
+// files themselves, so a module matched to a library file can be shown as that file.
 // Indexes are plugged in as resolvers: a local JSONL file, a remote index service
 // (`POST /v1/index/lookup`), a previous build of the same asset. Matching asks every resolver for
 // candidates, then propagates bottom-up: a candidate whose library file is also the best match of
@@ -32,13 +38,23 @@ import { discoverUnits } from './bundle_explorer.mjs';
 
 const traverse = traverseMod.default || traverseMod;
 
-export const FINGERPRINT_VERSION = 1;
+export const FINGERPRINT_VERSION = 3;
 const MINHASH_SIZE = 48;
-const BAND_ROWS = 4;
+const BAND_ROWS = 3;
 const SHINGLE = 4;
-// Below this many tree tokens a unit is too generic to match on similarity alone.
-const MIN_FUZZY_SIZE = 24;
-const FUZZY_MIN = 0.5;
+// Below this many tree tokens a unit is too generic to match on similarity alone. Similar
+// candidates are cheap: verification rejects what does not hold, and a rejected candidate still
+// lends its names and guides the model.
+const MIN_FUZZY_SIZE = 12;
+// Embeddings reach smaller units (a one-line helper), with a stricter cosine below MIN_FUZZY_SIZE.
+const MIN_EMBED_SIZE = 8;
+const SMALL_EMBED_MIN = 0.88;
+const FUZZY_MIN = 0.4;
+const SIZE_RATIO = 0.4;
+const EMBED_DIM = 64;
+const EMBED_TABLES = 8;
+const EMBED_BITS = 8;
+const EMBED_MIN = 0.82;
 
 const PARSE = { sourceType: 'unambiguous', errorRecovery: false, allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true,
   plugins: ['jsx', 'classProperties', 'classPrivateProperties', 'classPrivateMethods', 'topLevelAwait'] };
@@ -65,6 +81,9 @@ const mix = (x) => {
   return (x ^ (x >>> 16)) >>> 0;
 };
 const SEEDS = Array.from({ length: MINHASH_SIZE }, (_, i) => mix(0x9e3779b9 + i * 0x7f4a7c15));
+// Random hyperplanes for the embedding LSH (deterministic, entries in [-1, 1]).
+const PLANES = Array.from({ length: EMBED_TABLES * EMBED_BITS }, (_, p) =>
+  Array.from({ length: EMBED_DIM }, (_, d) => (mix(0x51ed270b + p * 0x9e3779b1 + d * 0x85ebca77) / 0x7fffffff) - 1));
 
 /**
  * Parse a unit's code. A unit cut from a `var` declaration (`a = function () {}`) is not a
@@ -79,14 +98,37 @@ export function parseUnit(code) {
   return null;
 }
 
+// The function a unit consists of, if it is one: `function f(){}`, `(function(){})`, `var f =
+// function(){}`. It is fingerprinted as the function alone, declaration and expression alike and
+// without its own name, so a library's `function formatPrice` matches the same function inlined as
+// an expression in a site's code.
+function unitFunction(ast) {
+  const body = ast.program.body;
+  if (body.length !== 1) return null;
+  const st = body[0];
+  if (t.isFunctionDeclaration(st)) return st;
+  if (t.isExpressionStatement(st) && t.isFunctionExpression(st.expression)) return st.expression;
+  if (t.isVariableDeclaration(st) && st.declarations.length === 1 && t.isFunctionExpression(st.declarations[0].init)) return st.declarations[0].init;
+  return null;
+}
+
+function bindingOfIdentifier(path) {
+  const parent = path.parentPath;
+  if ((parent?.isFunctionDeclaration() || parent?.isClassDeclaration()) && path.key === 'id') {
+    return parent.scope.parent?.getBinding(path.node.name) ?? parent.scope.getBinding(path.node.name);
+  }
+  return path.scope.getBinding(path.node.name);
+}
+
 // Tokens of the tree in a fixed order: node types, operators, literals and kept names; bound names
 // as `$n`, other free names as `Fn`, built-ins and property keys verbatim.
 function treeTokens(ast) {
+  const root = unitFunction(ast);
   const bindingOf = new Map();
   traverse(ast, {
     Identifier(path) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
-      const b = path.scope.getBinding(path.node.name);
+      const b = bindingOfIdentifier(path);
       if (b) bindingOf.set(path.node, b);
     },
     JSXIdentifier(path) {
@@ -122,7 +164,7 @@ function treeTokens(ast) {
       case 'TemplateElement': out.push(`T:${node.value.cooked ?? node.value.raw}`); if ((node.value.raw || '').length >= 3) anchors.push(`T:${node.value.raw}`); return;
       default: break;
     }
-    let head = node.type;
+    let head = node === root ? 'Function' : node.type;
     if (node.operator) head += node.operator;
     if (node.kind) head += `:${node.kind}`;
     if (node.prefix) head += ':pre';
@@ -134,6 +176,7 @@ function treeTokens(ast) {
     if (node.delegate) head += ':delegate';
     out.push(head);
     for (const key of t.VISITOR_KEYS[node.type] || []) {
+      if (node === root && key === 'id') continue;
       const child = node[key];
       // Property keys and member properties are names, not bindings.
       const isKey = (key === 'key' && !node.computed) ||
@@ -143,7 +186,7 @@ function treeTokens(ast) {
       else out.push('_');
     }
   };
-  walk(ast.program);
+  walk(root || ast.program);
   return { tokens: out, anchors };
 }
 
@@ -157,8 +200,9 @@ export function fingerprint(code) {
   const alpha = hash(own.tokens.join('\u0001'));
   const canonText = canonicalizeJs(parsed.text);
   let canonTokens = own;
+  let canonAst = parsed.ast;
   if (canonText.ok && canonText.code !== parsed.text) {
-    try { canonTokens = treeTokens(parse(canonText.code, PARSE)); } catch { canonTokens = own; }
+    try { canonAst = parse(canonText.code, PARSE); canonTokens = treeTokens(canonAst); } catch { canonTokens = own; canonAst = parsed.ast; }
   }
   const canon = hash(canonTokens.tokens.join('\u0001'));
   const shingles = new Set();
@@ -167,8 +211,97 @@ export function fingerprint(code) {
   for (const a of canonTokens.anchors) { shingles.add(fnv(`A:${a}`)); shingles.add(fnv(`A2:${a}`)); }
   const mh = new Array(MINHASH_SIZE).fill(0xffffffff);
   for (const s of shingles) for (let i = 0; i < MINHASH_SIZE; i++) { const v = mix(s ^ SEEDS[i]); if (v < mh[i]) mh[i] = v; }
-  return { v: FINGERPRINT_VERSION, size: seq.length, exact, alpha, canon, mh: mh.map((x) => x.toString(16).padStart(8, '0')).join('') };
+  return { v: FINGERPRINT_VERSION, size: seq.length, exact, alpha, canon, mh: mh.map((x) => x.toString(16).padStart(8, '0')).join(''),
+    em: embed(canonAst) };
 }
+
+// Path contexts of a tree, feature-hashed into a quantized unit vector (hex, one byte a dimension).
+// Leaves are abstracted (bound name, free name, built-in or key verbatim, literal kind), so the
+// vector says how code is shaped and what it touches, not what it calls its variables.
+function embed(ast) {
+  const vec = new Float64Array(EMBED_DIM);
+  const add = (feature, weight = 1) => {
+    const h = fnv(feature);
+    vec[h % EMBED_DIM] += (h & 0x80000000 ? -1 : 1) * weight;
+  };
+  const leaves = []; // [label, ancestor types (nearest first)]
+  const stack = [];
+  const leafLabel = (node, parent, key) => {
+    switch (node.type) {
+      case 'Identifier': case 'JSXIdentifier': {
+        const isKey = parent && ((key === 'key' && !parent.computed) || (key === 'property' && !parent.computed));
+        if (isKey) return `P:${node.name}`;
+        return BUILTINS.has(node.name) ? `G:${node.name}` : 'ID';
+      }
+      case 'StringLiteral': return node.value.length >= 3 ? `S:${node.value.slice(0, 24)}` : 'S';
+      case 'NumericLiteral': return Number.isInteger(node.value) && Math.abs(node.value) < 16 ? `N:${node.value}` : 'N';
+      case 'BooleanLiteral': case 'NullLiteral': return node.type;
+      case 'RegExpLiteral': return 'R';
+      case 'TemplateElement': return 'T';
+      default: return null;
+    }
+  };
+  const walk = (node, parent, key) => {
+    if (!node || typeof node.type !== 'string') return;
+    const label = leafLabel(node, parent, key);
+    if (label) { leaves.push([label, stack.slice(-4).reverse()]); return; }
+    let head = node.type;
+    if (node.operator) head += node.operator;
+    stack.push(head);
+    for (const k of t.VISITOR_KEYS[node.type] || []) {
+      const child = node[k];
+      if (Array.isArray(child)) for (const c of child) walk(c, node, k);
+      else if (child) walk(child, node, k);
+    }
+    stack.pop();
+  };
+  walk(ast.program, null, null);
+  for (const [label, up] of leaves) {
+    add(`L:${label}|${up.slice(0, 2).join('|')}`);
+    add(`U:${up.slice(0, 3).join('|')}`, 0.5);
+  }
+  for (let i = 0; i + 1 < leaves.length; i++) {
+    const [a, ua] = leaves[i]; const [b, ub] = leaves[i + 1];
+    add(`C:${a}|${ua[0] || ''}>${ub[0] || ''}|${b}`, 0.7);
+  }
+  let norm = 0;
+  for (let i = 0; i < EMBED_DIM; i++) { vec[i] = Math.sign(vec[i]) * Math.sqrt(Math.abs(vec[i])); norm += vec[i] * vec[i]; }
+  norm = Math.sqrt(norm) || 1;
+  let hex = '';
+  for (let i = 0; i < EMBED_DIM; i++) hex += ((Math.round((vec[i] / norm) * 127) + 256) & 0xff).toString(16).padStart(2, '0');
+  return hex;
+}
+
+const embeddingOf = (fp) => {
+  if (!fp?.em) return null;
+  const out = new Float64Array(EMBED_DIM);
+  for (let i = 0; i < EMBED_DIM; i++) { const b = parseInt(fp.em.slice(2 * i, 2 * i + 2), 16); out[i] = (b > 127 ? b - 256 : b) / 127; }
+  return out;
+};
+/** Cosine similarity of two fingerprints' embeddings. */
+export function embeddingSimilarity(a, b) {
+  const x = embeddingOf(a); const y = embeddingOf(b);
+  if (!x || !y) return 0;
+  let dot = 0, nx = 0, ny = 0;
+  for (let i = 0; i < EMBED_DIM; i++) { dot += x[i] * y[i]; nx += x[i] * x[i]; ny += y[i] * y[i]; }
+  return dot / (Math.sqrt(nx * ny) || 1);
+}
+const embedKeysOf = (fp) => {
+  const x = embeddingOf(fp);
+  if (!x) return [];
+  const keys = [];
+  for (let tb = 0; tb < EMBED_TABLES; tb++) {
+    let bits = 0;
+    for (let b = 0; b < EMBED_BITS; b++) {
+      const plane = PLANES[tb * EMBED_BITS + b];
+      let d = 0;
+      for (let i = 0; i < EMBED_DIM; i++) d += plane[i] * x[i];
+      bits = (bits << 1) | (d >= 0 ? 1 : 0);
+    }
+    keys.push(`m${tb}:${bits}`);
+  }
+  return keys;
+};
 
 const minhashOf = (fp) => { const out = []; for (let i = 0; i < fp.mh.length; i += 8) out.push(parseInt(fp.mh.slice(i, i + 8), 16)); return out; };
 const bandsOf = (fp) => { const out = []; for (let i = 0; i < fp.mh.length; i += 8 * BAND_ROWS) out.push(`${i}:${fp.mh.slice(i, i + 8 * BAND_ROWS)}`); return out; };
@@ -189,9 +322,12 @@ function rank(fp, entries, limit) {
     if (e.fp.exact === fp.exact) { level = 'exact'; score = 1; }
     else if (e.fp.alpha === fp.alpha) { level = 'alpha'; score = 0.99; }
     else if (e.fp.canon === fp.canon) { level = 'canon'; score = 0.97; }
-    else if (fp.size >= MIN_FUZZY_SIZE && e.fp.size >= MIN_FUZZY_SIZE && Math.min(fp.size, e.fp.size) / Math.max(fp.size, e.fp.size) >= 0.5) {
-      const j = similarity(fp, e.fp);
+    else if (Math.min(fp.size, e.fp.size) >= MIN_EMBED_SIZE && Math.min(fp.size, e.fp.size) / Math.max(fp.size, e.fp.size) >= SIZE_RATIO) {
+      const small = Math.min(fp.size, e.fp.size) < MIN_FUZZY_SIZE;
+      const j = small ? 0 : similarity(fp, e.fp);
       if (j >= FUZZY_MIN) { level = 'fuzzy'; score = 0.9 * j; }
+      const c = embeddingSimilarity(fp, e.fp);
+      if (c >= (small ? SMALL_EMBED_MIN : EMBED_MIN) && 0.8 * c > score) { level = 'embed'; score = 0.8 * c; }
     }
     if (level) out.push({ entry: e, level, score });
   }
@@ -215,11 +351,20 @@ function rank(fp, entries, limit) {
  * (one entry per line, optionally gzipped), so indexes concatenate and append.
  */
 export class FingerprintIndex {
-  constructor(entries = []) {
+  constructor(entries = [], files = []) {
     this.entries = [];
     this.byHash = new Map();
     this.byBand = new Map();
+    this.files = new Map(); // `package@version/file` -> source text
     for (const e of entries) this.add(e);
+    for (const f of files) this.addFile(f);
+  }
+
+  /** A library file's source, kept so a module matched to it can be shown as it was written. */
+  addFile(f) {
+    if (!f?.package || !f.path || typeof f.source !== 'string') return false;
+    this.files.set(fileKey(f.package, f.version, f.path), f.source);
+    return true;
   }
 
   get size() { return this.entries.length; }
@@ -231,6 +376,7 @@ export class FingerprintIndex {
     const put = (map, key) => { const list = map.get(key); if (list) list.push(i); else map.set(key, [i]); };
     for (const k of new Set([`e:${entry.fp.exact}`, `a:${entry.fp.alpha}`, `c:${entry.fp.canon}`])) put(this.byHash, k);
     if (entry.fp.size >= MIN_FUZZY_SIZE) for (const b of bandsOf(entry.fp)) put(this.byBand, b);
+    if (entry.fp.size >= MIN_EMBED_SIZE) for (const b of embedKeysOf(entry.fp)) put(this.byBand, b);
     return true;
   }
 
@@ -239,20 +385,24 @@ export class FingerprintIndex {
     if (!fp?.mh) return [];
     const ids = new Set();
     for (const k of [`e:${fp.exact}`, `a:${fp.alpha}`, `c:${fp.canon}`]) for (const i of this.byHash.get(k) || []) ids.add(i);
-    if (fp.size >= MIN_FUZZY_SIZE) {
+    if (fp.size >= MIN_EMBED_SIZE) {
       let n = 0;
-      for (const b of bandsOf(fp)) for (const i of this.byBand.get(b) || []) { if (n++ > 2000) break; ids.add(i); }
+      for (const b of [...(fp.size >= MIN_FUZZY_SIZE ? bandsOf(fp) : []), ...embedKeysOf(fp)]) for (const i of this.byBand.get(b) || []) { if (n++ > 4000) break; ids.add(i); }
     }
     return rank(fp, [...ids].map((i) => this.entries[i]), limit);
   }
 
-  toJSONL() { return this.entries.map((e) => JSON.stringify(e)).join('\n') + (this.entries.length ? '\n' : ''); }
+  toJSONL() {
+    const lines = this.entries.map((e) => JSON.stringify(e));
+    for (const [key, source] of this.files) { const k = parseFileKey(key); lines.push(JSON.stringify({ file: { ...k, source } })); }
+    return lines.join('\n') + (lines.length ? '\n' : '');
+  }
 
   static fromJSONL(text) {
     const idx = new FingerprintIndex();
     for (const line of String(text).split('\n')) {
       if (!line.trim()) continue;
-      try { idx.add(JSON.parse(line)); } catch { /* skip a damaged line */ }
+      try { const rec = JSON.parse(line); if (rec.file) idx.addFile(rec.file); else idx.add(rec); } catch { /* skip a damaged line */ }
     }
     return idx;
   }
@@ -270,10 +420,18 @@ export class FingerprintIndex {
 }
 
 /** An index entry for `code` (the unit as shipped) and `readable` (what to propose for it). */
-export function makeEntry(code, readable, { origin = 'library', ref = null, fp = null } = {}) {
+export function makeEntry(code, readable, { origin = 'library', ref = null, fp = null, pos = null } = {}) {
   const f = fp || fingerprint(code);
   if (!f) return null;
-  return { fp: f, code: readable, origin, ...(ref ? { ref } : {}) };
+  return { fp: f, code: readable, origin, ...(ref ? { ref } : {}), ...(pos?.length ? { pos } : {}) };
+}
+
+/** The key of a library file: `package@version/path`. */
+export function fileKey(pkg, version, file) { return `${pkg}@${version ?? ''}/${file}`; }
+function parseFileKey(key) {
+  const at = key.indexOf('@', key.startsWith('@') ? 1 : 0);
+  const slash = key.indexOf('/', at);
+  return { package: key.slice(0, at), version: key.slice(at + 1, slash), path: key.slice(slash + 1) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -297,6 +455,7 @@ export function fileResolver(file, { publish = false, origin = null } = {}) {
     name: `file:${file}`,
     kind: 'index',
     async lookup(fps) { const idx = localIndex(file); return fps.map((fp) => (fp ? idx.lookup(fp) : [])); },
+    async files(keys) { const idx = localIndex(file); return Object.fromEntries(keys.filter((k) => idx.files.has(k)).map((k) => [k, idx.files.get(k)])); },
     ...(publish ? {
       async publish(entries) {
         const fresh = entries.filter(Boolean).map((e) => (origin ? { ...e, origin } : e));
@@ -316,13 +475,16 @@ export function fileResolver(file, { publish = false, origin = null } = {}) {
 /** A resolver over an in-memory index. */
 export function memoryResolver(index, name = 'memory') {
   return { name, kind: 'index', async lookup(fps) { return fps.map((fp) => (fp ? index.lookup(fp) : [])); },
+    async files(keys) { return Object.fromEntries(keys.filter((k) => index.files.has(k)).map((k) => [k, index.files.get(k)])); },
     async publish(entries) { let n = 0; for (const e of entries) if (index.add(e)) n++; return n; } };
 }
 
 /**
  * A remote index service: `POST {url}/v1/index/lookup {fingerprints, namespaces?}` ->
- * `{results: [[{code, origin, ref, level, score}]]}`; `POST {url}/v1/index/publish {entries,
- * namespace?}`. Only fingerprints are sent for a lookup, never code.
+ * `{results: [[{code, origin, ref, level, score, pos}]]}`; `POST {url}/v1/index/files {keys,
+ * namespaces?}` -> `{files: {key: source}}` (library files, by `package@version/path`);
+ * `POST {url}/v1/index/publish {entries, namespace?}`. Only fingerprints and file keys are sent,
+ * never code.
  */
 export function remoteResolver(url, { apiKey = null, namespaces = null, namespace = null, publish = false, timeoutMs = 20000, fetch: send = globalThis.fetch } = {}) {
   const base = String(url).replace(/\/$/, '');
@@ -337,7 +499,12 @@ export function remoteResolver(url, { apiKey = null, namespaces = null, namespac
     kind: 'index',
     async lookup(fps) {
       const out = await post('/v1/index/lookup', { fingerprints: fps, ...(namespaces ? { namespaces } : {}) });
-      return fps.map((_, i) => (out.results?.[i] || []).map((c) => ({ entry: { code: c.code, origin: c.origin, ref: c.ref, fp: null }, level: c.level, score: c.score, alsoAt: c.also_at || [] })));
+      return fps.map((_, i) => (out.results?.[i] || []).map((c) => ({ entry: { code: c.code, origin: c.origin, ref: c.ref, pos: c.pos, fp: null }, level: c.level, score: c.score, alsoAt: c.also_at || [] })));
+    },
+    async files(keys) {
+      if (!keys.length) return {};
+      const out = await post('/v1/index/files', { keys, ...(namespaces ? { namespaces } : {}) });
+      return out.files && typeof out.files === 'object' ? out.files : {};
     },
     ...(publish ? { async publish(entries) { const out = await post('/v1/index/publish', { entries, ...(namespace ? { namespace } : {}) }); return out.added ?? 0; } } : {}),
   };
@@ -366,9 +533,17 @@ export function wireCandidates(cands, { limit = 4 } = {}) {
     if (seen.has(c.entry.code)) continue;
     seen.add(c.entry.code);
     out.push({ code: c.entry.code, origin: c.entry.origin, ref: c.entry.ref ?? null, level: c.level, score: Number(c.score.toFixed(4)),
-      also_at: (c.alsoAt || []).slice(0, 4) });
+      also_at: (c.alsoAt || []).slice(0, 4), ...(c.entry.pos ? { pos: c.entry.pos } : {}) });
     if (out.length >= limit) break;
   }
+  return out;
+}
+
+/** Library files from hosted index files (namespaces): the server side of `remoteResolver.files`. */
+export async function serveFiles(files, keys) {
+  const out = {};
+  const want = (keys || []).map(String).slice(0, 256);
+  for (const file of files) Object.assign(out, await fileResolver(file).files(want.filter((k) => !(k in out))));
   return out;
 }
 
@@ -576,16 +751,26 @@ export async function matchUnits(units, resolvers, { window = 3, limit = 3 } = {
       if (seen.has(c.entry.code)) continue;
       seen.add(c.entry.code);
       picked.push({ code: c.entry.code, origin: c.entry.origin || 'library', ref: c.entry.ref ?? null, level: c.level,
-        score: Number((support[i].get(c) ?? c.score).toFixed(4)), resolver: c.resolver });
+        score: Number((support[i].get(c) ?? c.score).toFixed(4)), resolver: c.resolver, ...(c.entry.pos ? { pos: c.entry.pos } : {}),
+        neighbors_agree: (support[i].get(c) ?? c.score) > c.score });
       if (picked.length >= limit) break;
     }
     matches[u.id] = picked;
     levels[picked[0].level] = (levels[picked[0].level] || 0) + 1;
     const top = picked[0];
-    if (top.ref && top.level !== 'fuzzy' && top.origin === 'library') anchors[u.id] = top.ref;
+    // Library anchors cut modules: hash matches, and similar matches the neighbourhood agrees with.
+    if (top.ref && top.origin === 'library' && (['exact', 'alpha', 'canon'].includes(top.level) || (top.neighbors_agree && top.score >= 0.6))) anchors[u.id] = top.ref;
   });
   stats.matched = Object.keys(matches).length;
   stats.levels = levels;
+  // The version of each package the unit matches agree on most (anchors' votes).
+  const versions = {};
+  for (const ref of Object.values(anchors)) {
+    if (!ref.package) continue;
+    const v = (versions[ref.package] ||= {});
+    v[ref.version ?? ''] = (v[ref.version ?? ''] || 0) + 1;
+  }
+  stats.packages = Object.fromEntries(Object.entries(versions).map(([p, v]) => [p, Object.entries(v).sort((a, b) => b[1] - a[1])[0][0]]));
   return { matches, anchors, stats, fingerprints: Object.fromEntries(units.map((u, i) => [u.id, fps[i]])) };
 }
 
@@ -687,7 +872,12 @@ export function transferBindingNames(v1Code, v1Bindings = {}, v2Code = '', { min
   // Methods lex only inside a class body or object literal.
   const tokensOf = (sc) => {
     const [pre, n] = t.isObjectMethod(sc.node) ? ['({', 2] : t.isClassMethod(sc.node) || t.isClassPrivateMethod(sc.node) ? ['(class{', 3] : ['', 0];
-    if (!n) return lexJs(sc.code) || [];
+    if (!n) {
+      // An anonymous function expression is no statement: lex it parenthesized.
+      const direct = lexJs(sc.code);
+      if (direct) return direct;
+      return (lexJs(`(${sc.code})`) || []).slice(1, -1).map((tok) => ({ ...tok, start: tok.start - 1, end: tok.end - 1 }));
+    }
     return (lexJs(`${pre}${sc.code}})`) || []).slice(n, -2).map((tok) => ({ ...tok, start: tok.start - pre.length, end: tok.end - pre.length }));
   };
   // Then every other binding of a paired scope, by where its occurrences align token by token.
@@ -728,4 +918,104 @@ export function transferBindingNames(v1Code, v1Bindings = {}, v2Code = '', { min
       pinned_count: Object.keys(pinned).length,
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bottom-up: functions inside a unit, and names adopted from known code.
+
+const unitOffset = (parsed, code) => (parsed.text === code ? 0 : parsed.text.startsWith('var ') ? 4 : 1);
+const methodText = (node, code) => (t.isObjectMethod(node) ? `({${code}})` : t.isClassMethod(node) || t.isClassPrivateMethod(node) ? `(class{${code}})` : code);
+
+/**
+ * Functions nested in a unit, outermost first, worth matching on their own (a site's wrapper
+ * around unchanged library helpers): `[{start, end, code, lookup}]`, offsets into `code`;
+ * `lookup` is the text to fingerprint (methods wrapped so they parse).
+ */
+export function nestedFunctions(code, { minLength = 40 } = {}) {
+  const parsed = parseUnit(code);
+  if (!parsed) return [];
+  const off = unitOffset(parsed, code);
+  const out = [];
+  traverse(parsed.ast, {
+    Function(path) {
+      const n = path.node;
+      const start = n.start - off; const end = n.end - off;
+      if (start <= 0 && end >= code.length - 1) return; // the unit itself
+      if (end - start < minLength) return;
+      const text = code.slice(start, end);
+      out.push({ start, end, code: text, lookup: methodText(n, text) });
+    },
+  });
+  return out;
+}
+
+// Identifier edits renaming the bindings `renames` (Map binding -> name) in `ast` (offset `off`
+// from the text the offsets refer to). Shorthand properties keep their key.
+function renameEdits(ast, renames, off) {
+  const edits = [];
+  traverse(ast, {
+    Identifier(path) {
+      if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
+      const b = bindingOfIdentifier(path);
+      const to = b && renames.get(b);
+      if (!to || path.node.start == null) return;
+      const parent = path.parent;
+      const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === path.node) ||
+        (t.isObjectProperty(path.parentPath.parent) && path.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === path.node);
+      edits.push({ start: path.node.start - off, end: path.node.end - off, text: shorthand ? `${path.node.name}: ${to}` : to });
+    },
+  });
+  return edits;
+}
+
+const applyTextEdits = (code, edits) => {
+  let out = code;
+  for (const e of [...edits].sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  return out;
+};
+
+/**
+ * Names from known code, adopted onto `target`: scopes of `candidate` are paired with scopes of
+ * `target` (or of its slice `[start, end)`, a nested function), and each paired binding takes the
+ * candidate's name. Only renames, checked to keep the target alpha-equivalent; the caller still
+ * verifies. Returns `{code, renamed, bindings}` or `null`.
+ */
+export function adoptNames(target, candidate, { start = 0, end = target.length } = {}) {
+  const whole = start === 0 && end >= target.length;
+  const piece = target.slice(start, end);
+  const pc = parseUnit(piece);
+  const cc = parseUnit(candidate);
+  if (!pc || !cc) return null;
+  const v1 = {};
+  const cs = scopesOf(cc.ast);
+  for (const scope of cs.list) for (const name of Object.keys(scope.bindings)) v1[`${cs.ids.get(scope)}:${name}`] = name;
+  const pinned = transferBindingNames(cc.text, v1, pc.text).pinned_bindings || {};
+  const ps = scopesOf(pc.ast);
+  const renames = new Map();
+  const taken = new Map(); // scope -> names given there
+  let bindings = 0;
+  for (const scope of ps.list) {
+    // A nested function's own name and free names belong to the enclosing unit.
+    if (!whole && scope.path.isProgram()) continue;
+    bindings += Object.keys(scope.bindings).length;
+  }
+  for (const [key, to] of Object.entries(pinned)) {
+    const [sid, name] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+    const scope = ps.list[Number(sid.slice(1))];
+    if (!scope || (!whole && scope.path.isProgram()) || name === to || !/^[A-Za-z_$][\w$]*$/.test(to)) continue;
+    const b = scope.bindings[name];
+    if (!b) continue;
+    const names = taken.get(scope) || new Set(Object.keys(scope.bindings));
+    if (names.has(to) && to !== name) continue;
+    names.add(to);
+    taken.set(scope, names);
+    renames.set(b, to);
+  }
+  if (!renames.size) return null;
+  const off = unitOffset(pc, piece);
+  const renamedPiece = applyTextEdits(piece, renameEdits(pc.ast, renames, off));
+  const code = target.slice(0, start) + renamedPiece + target.slice(end);
+  const before = fingerprint(target); const after = fingerprint(code);
+  if (!before || !after || before.alpha !== after.alpha) return null;
+  return { code, renamed: renames.size, bindings };
 }

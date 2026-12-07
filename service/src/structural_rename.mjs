@@ -59,6 +59,15 @@ export function isUsableName(name) {
   return typeof name === 'string' && IDENTIFIER.test(name) && !RESERVED.has(name);
 }
 
+/** Binding of `Identifier`/`JSXIdentifier` `path`; declaration ids bind in their enclosing scope. */
+function bindingOfIdentifier(path) {
+  const parent = path.parentPath;
+  if ((parent?.isFunctionDeclaration() || parent?.isClassDeclaration()) && path.key === 'id') {
+    return parent.scope.parent?.getBinding(path.node.name) ?? parent.scope.getBinding(path.node.name);
+  }
+  return path.scope.getBinding(path.node.name);
+}
+
 /** Identifier paths that bind or reference a program-level or free name, in traversal order. */
 function globalIdentifiers(ast) {
   const out = [];
@@ -66,7 +75,7 @@ function globalIdentifiers(ast) {
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isReferencedIdentifier() || path.isBindingIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
-      const binding = path.scope.getBinding(path.node.name);
+      const binding = bindingOfIdentifier(path);
       if (binding && !binding.scope.path.isProgram()) return;
       out.push({ path, name: path.node.name, kind: binding ? 'program' : 'free' });
     },
@@ -153,7 +162,7 @@ function salvageNames(origCode, candCode) {
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isReferencedIdentifier() || path.isBindingIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
-      const binding = path.scope.getBinding(path.node.name);
+      const binding = bindingOfIdentifier(path);
       const kind = !binding ? 'free' : binding.scope.path.isProgram() ? 'program' : 'local';
       at.set(path.node.start, { key: binding || `free:${path.node.name}`, name: path.node.name, kind, binding });
     },

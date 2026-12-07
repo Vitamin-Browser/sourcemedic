@@ -8,8 +8,8 @@ import readline from 'node:readline';
 import { normalizeJs } from './js_normalizer.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
-import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, makeEntry, fingerprint, FINGERPRINT_VERSION } from './unit_fingerprint.mjs';
-import { buildShippedMap, buildReadableMap, checkNativeMap } from './source_map_tools.mjs';
+import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, serveFiles, makeEntry, fingerprint, FINGERPRINT_VERSION, nestedFunctions, adoptNames, fileKey } from './unit_fingerprint.mjs';
+import { buildShippedMap, buildReadableMap, checkNativeMap, libraryModuleMap, buildDisplaySliceMap, lexJs } from './source_map_tools.mjs';
 import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
@@ -118,6 +118,56 @@ async function dispatch(method, params = {}) {
           neighbors: [...u.callees, ...u.callers].flatMap((n) => engine.byName.get(n) || (engine.units.has(n) ? [n] : [])),
         })), resolvers);
       }
+      // Bottom-up inside units without a hash-level match: functions nested in them are looked up
+      // on their own, and names are adopted from known code, from a similar candidate for the
+      // whole unit (salvage when it does not verify) or from matches of its nested functions.
+      // `known_names[unit] = {code, renamed, bindings, refs}`: a rename-only rewrite, checked
+      // alpha-equivalent here and verified by the caller. `known_hints[unit]`: similar known code
+      // shown to the model.
+      const knownNames = {};
+      const knownHints = {};
+      if (resolvers.length) {
+        const hashLevel = (c) => ['exact', 'alpha', 'canon'].includes(c?.level);
+        const open = [...engine.units.values()].filter((u) => !hashLevel(known.matches[u.id]?.[0]));
+        const nested = [];
+        for (const u of open) for (const n of nestedFunctions(u.code)) nested.push({ uid: u.id, ...n, id: `${u.id}#${n.start}`, code: n.lookup });
+        const inner = nested.length ? await matchUnits(nested.map(({ id, code }) => ({ id, code })), resolvers, { window: 0, limit: 1 }) : { matches: {} };
+        for (const u of open) {
+          let code = u.code; let renamed = 0; let bindings = 0; const refs = [];
+          const top = known.matches[u.id]?.[0];
+          if (top) {
+            const whole = adoptNames(code, top.code);
+            if (whole) { code = whole.code; renamed += whole.renamed; bindings = whole.bindings; if (top.ref) refs.push(top.ref); }
+            knownHints[u.id] = { code: top.code.slice(0, 2400), level: top.level, score: top.score, ...(top.ref ? { ref: top.ref } : {}) };
+          }
+          // Nested matches, innermost last so offsets of earlier (outer) ones stay valid: apply
+          // from the end of the unit backwards, skipping functions inside one already named.
+          const hits = nested.filter((n) => n.uid === u.id && inner.matches[n.id]?.[0] && (hashLevel(inner.matches[n.id][0]) || inner.matches[n.id][0].score >= 0.6))
+            .sort((a, b) => b.start - a.start);
+          let floor = Infinity;
+          for (const n of hits) {
+            if (n.end > floor) continue;
+            const c = inner.matches[n.id][0];
+            const r = adoptNames(code, c.code, { start: n.start, end: n.end });
+            if (!r) continue;
+            code = r.code; renamed += r.renamed; bindings = Math.max(bindings, r.bindings); floor = n.start;
+            if (c.ref) refs.push(c.ref);
+            (knownHints[u.id] ||= { nested: [] }).nested = [...(knownHints[u.id].nested || []), { code: c.code.slice(0, 1200), level: c.level, ...(c.ref ? { ref: c.ref } : {}) }].slice(0, 3);
+          }
+          if (renamed) knownNames[u.id] = { code, renamed, bindings, refs: refs.slice(0, 4) };
+        }
+      }
+      // Library files the anchors point at, in the version most of them agree on.
+      const libraryFiles = {};
+      const wantFiles = new Set();
+      for (const ref of Object.values(known.anchors || {})) {
+        if (ref?.package && ref.file && (known.stats?.packages?.[ref.package] ?? ref.version) === ref.version) wantFiles.add(fileKey(ref.package, ref.version, ref.file));
+      }
+      for (const r of resolvers.map(createResolver)) {
+        const missing = [...wantFiles].filter((k) => !(k in libraryFiles));
+        if (!missing.length || typeof r.files !== 'function') continue;
+        try { Object.assign(libraryFiles, await r.files(missing)); } catch { /* a resolver without files */ }
+      }
       const prop = new GlobalBeliefPropagator(engine, {
         functionsOnly: true,
         resolution: Number(params.resolution ?? 1.0),
@@ -168,7 +218,16 @@ async function dispatch(method, params = {}) {
       // Each unit's original text is cut here (UTF-16 offsets), so verification and splicing agree.
       const unitSpans = {};
       for (const u of engine.units.values()) {
-        unitSpans[u.id] = { id: u.id, name: u.name, start: u.start, end: u.end, isFunction: u.isFunction, code: liftedCode.slice(u.start, u.end) };
+        unitSpans[u.id] = {
+          id: u.id,
+          name: u.name,
+          start: u.start,
+          end: u.end,
+          isFunction: u.isFunction,
+          scope: u.scopeKey || null,
+          callee_ids: [...(u.calleeIds || [])],
+          code: liftedCode.slice(u.start, u.end),
+        };
       }
       // Where each unit came from in the shipped bytes (lifting moves offsets): training data
       // matches units to ground truth there.
@@ -193,6 +252,12 @@ async function dispatch(method, params = {}) {
         }
         clusterProps.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
         pack.renamable_properties = clusterProps.slice(0, 24);
+        // Known code that resembles a unit, and the names its module exported it under.
+        for (const u of pack.units || []) {
+          if (knownHints[u.unit_id]) u.similar_known = knownHints[u.unit_id];
+          const exported = prop.partition.exportNames?.[u.unit_id];
+          if (exported) u.exported_as = exported;
+        }
       }
 
       return {
@@ -210,11 +275,17 @@ async function dispatch(method, params = {}) {
         symbol_table: engine.symbolTable.toJSON(),
         type_registry: prop.typeRegistry.toJSON(),
         dom_event_graph: engine.domEventGraph.toJSON(),
-        // Candidates for units from known code, best first: `{unitId: [{code, origin, ref, level, score}]}`.
+        // Candidates for units from known code, best first: `{unitId: [{code, origin, ref, level, score, pos}]}`.
         known_candidates: known.matches,
-        known_stats: known.stats ? { ...known.stats, prior_units: priorUnits } : null,
+        known_names: knownNames,
+        library_files: libraryFiles,
+        export_names: prop.partition.exportNames || {},
+        known_stats: known.stats ? { ...known.stats, prior_units: priorUnits, nested_named: Object.keys(knownNames).length } : null,
       };
     }
+    case 'index-files':
+      // A hosted index: library files by `package@version/path`.
+      return { ok: true, files: await serveFiles((params.files || []).map(String), params.keys || []) };
     case 'index-lookup':
       // A hosted index: candidates for fingerprints from the given index files (namespaces).
       return { ok: true, results: await serveLookup((params.files || []).map(String), params.fingerprints || []) };
@@ -404,40 +475,100 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   } else {
     const slice = (start, end) => displayCode.slice(at(start), at(end));
     const owned = new Set();
+    // Library modules whose every unit was settled from one file of the package are that file, as
+    // the package wrote it (often its TypeScript source), mapped token by token through the index
+    // entries' positions.
+    const libraryModules = new Map((params.library_modules || []).map((l) => [l.module_id, l]));
+    const liftedForMap = String(params.lifted_code || '');
     for (const m of rawModules) {
+      const lib = libraryModules.get(m.id);
+      if (lib && typeof lib.source === 'string' && liftedForMap) {
+        const spans = params.unit_spans || {};
+        const units = (lib.units || []).map((u) => ({ ...u, start: spans[u.uid]?.start, end: spans[u.uid]?.end })).filter((u) => Number.isInteger(u.start));
+        const { map, mapped } = libraryModuleMap(lib.source, liftedForMap, units, { path: m.path });
+        if (mapped && lexJs(lib.source)) {
+          for (const uid of m.unitIds || []) owned.add(uid);
+          outModules.push({ id: m.id, path: m.path, code: lib.source, map, library: true });
+          continue;
+        }
+      }
       const parts = [];
-      if (m.summary) parts.push(`/** ${m.summary} */`);
+      const slices = [];
+      let genPos = 0;
+      const pushPart = (text, rawStart = 0, rawEnd = 0) => {
+        if (parts.length) genPos += 2;
+        if (rawEnd > rawStart) slices.push({ genStart: genPos, text, rawStart, rawEnd });
+        parts.push(text);
+        genPos += text.length;
+      };
+      if (m.summary) pushPart(`/** ${m.summary} */`);
       const modUnitIds = m.unitIds || [];
       for (const [, trec] of Object.entries(typeMap)) {
         if (trec?.name && (trec.unitIds || []).some(id => modUnitIds.includes(id))) {
-          parts.push(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
+          pushPart(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
         }
       }
       for (const uid of modUnitIds) {
         const w = where[uid];
         if (!w) continue;
         owned.add(uid);
-        const piece = slice(w.start, w.end);
-        if (piece.trim()) parts.push(pretty(piece));
+        const rawStart = at(w.start);
+        const rawEnd = at(w.end);
+        const piece = displayCode.slice(rawStart, rawEnd);
+        if (piece.trim()) pushPart(pretty(piece), rawStart, rawEnd);
       }
-      if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n') });
+      if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n'), _parts: parts, _slices: slices, _genPos: genPos });
     }
     // Everything outside the units (wrappers, entry statements) goes with the last module.
-    let entry = '';
+    const entrySpans = [];
     let cursor2 = 0;
     for (const id of prepared.chosen) {
       const w = where[id];
       if (!owned.has(id)) continue;
-      entry += slice(cursor2, w.start).trim() ? slice(cursor2, w.start) + '\n' : '';
+      const rs = at(cursor2);
+      const re = at(w.start);
+      const seg = displayCode.slice(rs, re);
+      if (seg.trim()) entrySpans.push({ rs, re, seg });
       cursor2 = w.end;
     }
-    const tail = displayCode.slice(at(cursor2));
-    if (tail.trim()) entry += tail;
-    if (entry.trim() && outModules.length) outModules[outModules.length - 1].code += '\n\n' + entry.trim();
+    const tailRs = at(cursor2);
+    const tail = displayCode.slice(tailRs);
+    if (tail.trim()) entrySpans.push({ rs: tailRs, re: displayCode.length, seg: tail });
+    if (entrySpans.length) {
+      // The rest goes with the last module of the app's own code (library files stay as written).
+      const own = [...outModules].reverse().find((m) => !m.library);
+      if (own) {
+        let firstEntry = true;
+        for (const es of entrySpans) {
+          const text = es.seg.trim();
+          const lead = es.seg.indexOf(text);
+          own.code += (firstEntry ? '\n\n' : '\n') + text;
+          firstEntry = false;
+          own._slices.push({ genStart: own.code.length - text.length, text, rawStart: es.rs + lead, rawEnd: es.rs + lead + text.length });
+        }
+      } else {
+        let eCode = '';
+        const eSlices = [];
+        for (const es of entrySpans) {
+          const text = es.seg.trim();
+          const lead = es.seg.indexOf(text);
+          if (eCode) eCode += '\n';
+          eSlices.push({ genStart: eCode.length, text, rawStart: es.rs + lead, rawEnd: es.rs + lead + text.length });
+          eCode += text;
+        }
+        outModules.push({ id: 'mod_entry', path: fallbackPath, code: eCode, _slices: eSlices });
+      }
+    }
     // If slicing units out of compound statements or wrappers left any unparseable module,
     // keep the clean, parseable single-file view so DevTools and map alignment cover 100% of code.
-    if (outModules.some(m => !safeParseAst(m.code))) {
+    if (outModules.some(m => !m.library && !safeParseAst(m.code))) {
       outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+    } else if (outModules.length > 1) {
+      for (const m of outModules) {
+        if (!m.library && m._slices?.length) {
+          m.map = buildDisplaySliceMap({ path: m.path, modCode: m.code, slices: m._slices, displayCode });
+        }
+      }
     }
   }
   if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
@@ -445,16 +576,16 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   const built = buildShippedMap({
     shipped,
     file: filename.split('/').pop() || 'shipped.js',
-    modules: outModules.map(m => ({ path: m.path, code: m.code })),
+    modules: outModules.map(m => ({ path: m.path, code: m.code, ...(m.map ? { map: m.map } : {}) })),
   });
   const readable = outModules.map(m => ({
     virtualPath: m.path,
-    map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true }),
+    map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true, map: m.map || null }),
   }));
   return {
     ok: Boolean(built.map),
     code: finalCode,
-    modules: outModules,
+    modules: outModules.map(({ map, _parts, _slices, _genPos, ...m }) => m),
     source_map: built.map,
     source_map_report: built.report,
     readable,

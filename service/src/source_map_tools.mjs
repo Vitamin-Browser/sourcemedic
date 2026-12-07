@@ -29,8 +29,9 @@ const MAX_MYERS_COST = 4_000_000;
 export function lexJs(code) {
   const text = String(code ?? '');
   let ast = null;
-  // Without JSX first (`a < b > c` stays operators); lifted code may contain JSX.
-  for (const plugins of [[], ['jsx']]) {
+  // Without JSX first (`a < b > c` stays operators); lifted code may contain JSX; library
+  // sources may be TypeScript.
+  for (const plugins of [[], ['jsx'], ['typescript'], ['jsx', 'typescript']]) {
     for (const sourceType of ['unambiguous', 'script', 'module']) {
       try {
         ast = parse(text, {
@@ -487,4 +488,92 @@ export function checkNativeMap(shipped, map, { minCoverage = 0.5 } = {}) {
     sources: trace.sources.length, sources_with_content: contentLines.filter((c) => c != null).length,
     error: ok ? undefined : (segments === 0 ? 'empty_source_map' : outOfBounds ? 'segments_out_of_bounds' : 'low_coverage'),
   };
+}
+
+/**
+ * A map from a library file (generated: its own source) to the lifted asset (the single source),
+ * for a module shown as the file it was matched to. `units`: `[{start, end, code, pos}]`, each a
+ * span of `lifted` matched to index entry `code`, whose tokens `pos` places in the file
+ * (`[token, line, column, ...]`). Pairs: unit token -> entry token (aligned; the two are
+ * alpha-equivalent) -> file position.
+ */
+export function libraryModuleMap(source, lifted, units, { path = 'library.js', liftedPath = 'lifted.js' } = {}) {
+  const gen = new GenMapping({ file: path });
+  setSourceContent(gen, liftedPath, lifted);
+  const starts = [0];
+  for (let i = 0; i < lifted.length; i++) if (lifted.charCodeAt(i) === 10) starts.push(i + 1);
+  const at = (offset) => { let lo = 0, hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= offset) lo = m; else hi = m - 1; } return { line: lo + 1, column: offset - starts[lo] }; };
+  const seen = new Set();
+  let mapped = 0;
+  for (const u of units) {
+    const unitTokens = lexJs(lifted.slice(u.start, u.end));
+    const entryTokens = lexJs(u.code);
+    if (!unitTokens || !entryTokens || !Array.isArray(u.pos)) continue;
+    const place = new Map();
+    for (let i = 0; i + 2 < u.pos.length; i += 3) place.set(u.pos[i], { line: u.pos[i + 1], column: u.pos[i + 2] });
+    for (const [ui, ei] of alignTokens(unitTokens, entryTokens)) {
+      const p = place.get(ei);
+      if (!p) continue;
+      const k = `${p.line}:${p.column}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const tok = unitTokens[ui];
+      addMapping(gen, { generated: p, source: liftedPath, original: at(u.start + tok.start) });
+      mapped++;
+    }
+  }
+  const map = toEncodedMap(gen);
+  map.sourcesContent = [lifted];
+  return { map, mapped };
+}
+
+/**
+ * Exact map from one split output module (`modCode`) back to `displayCode`, given ordered slice
+ * placements `[{ genStart, text, rawStart, rawEnd }]` covering regions of `displayCode`.
+ * Lets `buildShippedMap` align reordered extracted units & entry glue accurately.
+ */
+export function buildDisplaySliceMap({ path = 'module.js', modCode, slices, displayCode, displayPath = 'display.js' }) {
+  const gen = new GenMapping({ file: path });
+  setSourceContent(gen, displayPath, displayCode);
+  const lineStartsOf = (text) => {
+    const starts = [0];
+    for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+    return starts;
+  };
+  const genStarts = lineStartsOf(modCode);
+  const dispStarts = lineStartsOf(displayCode);
+  const posAt = (starts, offset) => {
+    let lo = 0, hi = starts.length - 1;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= offset) lo = m; else hi = m - 1; }
+    return { line: lo + 1, column: offset - starts[lo] };
+  };
+  const seen = new Set();
+  for (const s of slices || []) {
+    if (!s || s.rawEnd <= s.rawStart || !s.text) continue;
+    const rawSlice = displayCode.slice(s.rawStart, s.rawEnd);
+    const gt = lexJs(s.text);
+    if (!gt?.length) continue;
+    if (s.text === rawSlice) {
+      for (const tok of gt) {
+        const gp = posAt(genStarts, s.genStart + tok.start);
+        const k = `${gp.line}:${gp.column}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        addMapping(gen, { generated: gp, source: displayPath, original: posAt(dispStarts, s.rawStart + tok.start) });
+      }
+      continue;
+    }
+    const rt = lexJs(rawSlice);
+    if (!rt?.length) continue;
+    for (const [gi, ri] of alignTokens(gt, rt)) {
+      const gp = posAt(genStarts, s.genStart + gt[gi].start);
+      const k = `${gp.line}:${gp.column}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      addMapping(gen, { generated: gp, source: displayPath, original: posAt(dispStarts, s.rawStart + rt[ri].start) });
+    }
+  }
+  const map = toEncodedMap(gen);
+  map.sourcesContent = [displayCode];
+  return map;
 }

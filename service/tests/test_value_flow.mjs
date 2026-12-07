@@ -180,6 +180,10 @@ console.log('PASS key families');
   assert.deepEqual(v(runtime(mods.replace('n(1)', 'n(3)'))).map(Boolean), [true, true]);  // module 1 required by no one
   // CommonJS modules: `module.exports`.
   assert.deepEqual(v(runtime('1:e=>{e.exports={h:function(x){return x.w}}},2:(e,t,n)=>{console.log(n(1).h({w:1}))}')), [null, null]);
+  // Webpack 5 concise ObjectMethod factories (`396(t,n,e){...}`) and top-level runtime `n(396)`.
+  const wp5 = '(()=>{var t={396(t,n,e){function u(x){return x.w}e.d(n,{a:()=>u})}},n={};function e(o){var r=n[o];if(void 0!==r)return r.exports;var u=n[o]={exports:{}};return t[o](u,u.exports,e),u.exports}e.d=(t,n)=>{for(var o in n)e.o(n,o)&&!e.o(t,o)&&Object.defineProperty(t,o,{enumerable:!0,get:n[o]})};e.o=(t,n)=>Object.prototype.hasOwnProperty.call(t,n);var m=e(396);console.log(m.a({w:1}))})();';
+  const wp5v = analyzeValueFlow(ast(wp5)).keyVerdicts();
+  assert.deepEqual([wp5v.get('a'), wp5v.get('w')], [null, null]);
 }
 console.log('PASS webpack modules are linked');
 

@@ -190,13 +190,15 @@ export class GlobalBeliefPropagator {
     }
 
     // List unresolved internal callees explicitly so callers can propose top-down `calleeHints`!
+    const unambiguous = (name) => (this.engine.byName.get(name) || []).length <= 1;
     const calleesToName = [];
     for (const c of (base.callees || [])) {
-      const st = this.engine.symbolTable.get(c.emitted);
+      const st = unambiguous(c.emitted) ? this.engine.symbolTable.get(c.emitted) : null;
       if (st?.pinned || (st?.verified && st.layer >= 2)) continue;
-      if (!this.engine.byName.has(c.emitted)) continue;
-      const priorHint = this.engine.symbolTable.getTopDownConsensus(c.emitted);
+      if (!c.unit_id && !this.engine.byName.has(c.emitted)) continue;
+      const priorHint = unambiguous(c.emitted) ? this.engine.symbolTable.getTopDownConsensus(c.emitted) : null;
       calleesToName.push({
+        ...(c.unit_id ? {unit_id: c.unit_id} : {}),
         emitted: c.emitted,
         compiled_signature: c.compiled_signature || null,
         snippet: c.snippet || null,
@@ -205,7 +207,7 @@ export class GlobalBeliefPropagator {
       });
     }
 
-    const incomingTopDown = u ? this.engine.symbolTable.getTopDownConsensus(u.name) : null;
+    const incomingTopDown = (u && unambiguous(u.name)) ? this.engine.symbolTable.getTopDownConsensus(u.name) : null;
 
     return {
       ...base,
@@ -303,13 +305,15 @@ export class GlobalBeliefPropagator {
     }
 
     // List unresolved internal callees explicitly so callers can propose top-down `calleeHints`!
+    const unambiguous = (name) => (this.engine.byName.get(name) || []).length <= 1;
     const calleesToName = [];
     for (const c of (base.callees || [])) {
-      const st = this.engine.symbolTable.get(c.emitted);
+      const st = unambiguous(c.emitted) ? this.engine.symbolTable.get(c.emitted) : null;
       if (st?.pinned || (st?.verified && st.layer >= 2)) continue;
-      if (!this.engine.byName.has(c.emitted)) continue;
-      const priorHint = this.engine.symbolTable.getTopDownConsensus(c.emitted);
+      if (!c.unit_id && !this.engine.byName.has(c.emitted)) continue;
+      const priorHint = unambiguous(c.emitted) ? this.engine.symbolTable.getTopDownConsensus(c.emitted) : null;
       calleesToName.push({
+        ...(c.unit_id ? {unit_id: c.unit_id} : {}),
         emitted: c.emitted,
         compiled_signature: c.compiled_signature || null,
         snippet: c.snippet || null,
@@ -318,7 +322,7 @@ export class GlobalBeliefPropagator {
       });
     }
 
-    const incomingTopDown = u ? this.engine.symbolTable.getTopDownConsensus(u.name) : null;
+    const incomingTopDown = (u && unambiguous(u.name)) ? this.engine.symbolTable.getTopDownConsensus(u.name) : null;
 
     return {
       ...base,
@@ -379,7 +383,11 @@ export class GlobalBeliefPropagator {
           const curU = this.engine.units.get(curId);
           if (!curU) continue;
           const neighbors = new Set();
-          for (const cn of curU.callees) for (const tid of (this.engine.byName.get(cn) || [])) neighbors.add(tid);
+          if (curU.calleeIds?.size) {
+            for (const tid of curU.calleeIds) neighbors.add(tid);
+          } else {
+            for (const cn of curU.callees) for (const tid of (this.engine.byName.get(cn) || [])) neighbors.add(tid);
+          }
           for (const cid of curU.callers) neighbors.add(cid);
           for (const lid of this.typeRegistry.lateralNeighbors(curId)) neighbors.add(lid);
 
@@ -439,14 +447,16 @@ export class GlobalBeliefPropagator {
       }
       for (const [k, v] of Object.entries(ctx.connected_names || {})) {
         const tids = this.engine.byName.get(k) || [];
-        if (!tids.some(id => memberSet.has(id))) {
+        if (tids.length <= 1 && !tids.some(id => memberSet.has(id))) {
           externalConnected[k] = v;
         }
       }
       for (const c of (ctx.callees_to_name || [])) {
         const tids = this.engine.byName.get(c.emitted) || [];
-        if (!tids.some(id => memberSet.has(id)) && !externalCalleesToName.has(c.emitted)) {
-          externalCalleesToName.set(c.emitted, c);
+        const inCluster = c.unit_id ? memberSet.has(c.unit_id) : tids.some(id => memberSet.has(id));
+        const key = c.unit_id || c.emitted;
+        if (!inCluster && !externalCalleesToName.has(key)) {
+          externalCalleesToName.set(key, c);
         }
       }
       for (const tr of (ctx.dom_event_triggers || [])) {

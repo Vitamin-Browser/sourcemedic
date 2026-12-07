@@ -22,6 +22,7 @@ import math
 import os
 import re
 from typing import Any
+import urllib.error
 import urllib.request
 
 from cluster_prompt import parse_cluster_json as parse_manifest_json
@@ -255,8 +256,20 @@ class UnifiedManifestClient:
         self.backend = backend.lower()
         self.model = model
         self.checkpoint = checkpoint
-        self.base_url = base_url.rstrip("/")
-        self.api_key = api_key
+        raw_base = str(base_url or "").strip().rstrip("/")
+        if self.backend == "gemini" and (not raw_base or raw_base == "http://127.0.0.1:8080"):
+            raw_base = "https://generativelanguage.googleapis.com"
+        elif self.backend == "openai" and (not raw_base or raw_base == "http://127.0.0.1:8080"):
+            raw_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com").rstrip("/")
+        self.base_url = raw_base or "http://127.0.0.1:8080"
+        resolved_key = str(api_key or "").strip()
+        if not resolved_key and self.backend == "gemini":
+            resolved_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+        elif not resolved_key and self.backend == "openai":
+            resolved_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        self.api_key = resolved_key
+        if self.backend == "gemini" and not self.api_key:
+            raise ValueError("Gemini backend requires --api-key or GEMINI_API_KEY / GOOGLE_API_KEY")
         self.effort = effort
         raw_t = os.environ.get("TINKER_RPC_TIMEOUT_S", "60")
         default_timeout = float(raw_t) if str(raw_t).strip() else 60.0
@@ -303,9 +316,16 @@ class UnifiedManifestClient:
             except Exception:
                 pass
 
-    def _http_post_json(self, url: str, payload: dict[str, Any], timeout_s: int = 120) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
+    def _http_post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        timeout_s: int = 180,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+
+        headers = {"Content-Type": "application/json", **(extra_headers or {})}
+        if self.api_key and "x-goog-api-key" not in {k.lower() for k in headers}:
             headers["Authorization"] = f"Bearer {self.api_key}"
         req = urllib.request.Request(
             url,
@@ -313,8 +333,32 @@ class UnifiedManifestClient:
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:500]
+            except Exception:
+                pass
+            raise RuntimeError(f"HTTP {exc.code} from {url}: {detail or exc.reason}") from exc
+
+    def _chat_completions_url(self) -> str:
+        if self.base_url.endswith(("/v1", "/openai")):
+            return f"{self.base_url}/chat/completions"
+        return f"{self.base_url}/v1/chat/completions"
+
+    def _gemini_thinking_level(self) -> str | None:
+        if self.effort <= 0:
+            return None
+        if self.effort <= 0.25:
+            return "LOW"
+        if self.effort <= 0.5:
+            return "MEDIUM"
+        if self.effort <= 0.85:
+            return "HIGH"
+        return "XHIGH"
 
     def _attach_image_to_messages(
         self,
@@ -413,6 +457,7 @@ class UnifiedManifestClient:
         eff_messages = self._attach_image_to_messages(messages, image_path)
         if self.backend == "tinker":
             pmi = self._renderer.build_generation_prompt(eff_messages, effort=self.effort)
+            prompt_tokens = len(pmi.to_ints())
             sres = self._sampler.sample(
                 prompt=pmi,
                 num_samples=num_samples,
@@ -423,7 +468,7 @@ class UnifiedManifestClient:
                 ),
             ).result(timeout=self.tinker_timeout_s)
             out = []
-            for seq in sres.sequences:
+            for idx, seq in enumerate(sres.sequences):
                 toks = list(seq.tokens)
                 lps = list(seq.logprobs) if seq.logprobs is not None else [-0.3] * len(toks)
                 pieces = [self._tokenizer.decode([tid]) for tid in toks]
@@ -438,6 +483,7 @@ class UnifiedManifestClient:
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
                 name_lps = extract_symbol_logprobs(pieces, list(seq.logprobs)) if seq.logprobs is not None else {}
                 out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
+                            "prompt_tokens": prompt_tokens if idx == 0 else 0,
                             "tokens": len(toks), "raw": txt})
             return out
 
@@ -457,9 +503,23 @@ class UnifiedManifestClient:
                     "type": "json_schema",
                     "json_schema": {"name": "rename_manifest", "strict": True, "schema": json_schema},
                 }
-            data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
+            endpoint = self._chat_completions_url()
+            try:
+                data = self._http_post_json(endpoint, payload)
+            except RuntimeError as exc:
+                if "HTTP 400" not in str(exc):
+                    raise
+                # Some OpenAI-compatible gateways/reasoning models reject `logprobs` or `strict` schema.
+                fallback_payload = {k: v for k, v in payload.items() if k not in ("logprobs", "top_logprobs")}
+                if json_schema:
+                    fallback_payload["response_format"] = {"type": "json_object"}
+                data = self._http_post_json(endpoint, fallback_payload)
+            usage = data.get("usage") or {}
+            prompt_tokens = int(usage.get("prompt_tokens") or 0)
+            completion_tokens_total = int(usage.get("completion_tokens") or 0)
             out = []
-            for ch in data.get("choices") or []:
+            choices = data.get("choices") or []
+            for idx, ch in enumerate(choices):
                 txt = ((ch.get("message") or {}).get("content")) or ""
                 lp_items = ((ch.get("logprobs") or {}).get("content")) or []
                 pieces = [str(it.get("token", "")) for it in lp_items]
@@ -468,9 +528,82 @@ class UnifiedManifestClient:
                 confs = extract_symbol_confidences_from_pieces(pieces, lps)
                 name_lps = extract_symbol_logprobs(pieces, [it.get("logprob") for it in lp_items])
                 alts = extract_symbol_alternatives(lp_items) if top_logprobs else {}
+                comp_toks = (completion_tokens_total if len(choices) == 1 and completion_tokens_total > 0 else 0) or len(pieces) or max(1, len(txt) // 4)
                 out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
                             "symbol_alternatives": alts,
-                            "tokens": len(pieces) or len(txt) // 4, "raw": txt})
+                            "prompt_tokens": prompt_tokens if idx == 0 else 0,
+                            "tokens": comp_toks, "raw": txt})
+            return out
+
+        if self.backend == "gemini":
+            sys_parts: list[dict[str, str]] = []
+            contents: list[dict[str, Any]] = []
+            for m in eff_messages:
+                role = m.get("role", "user")
+                c = m.get("content", "")
+                if role == "system":
+                    if isinstance(c, str) and c.strip():
+                        sys_parts.append({"text": c})
+                    continue
+                parts: list[dict[str, Any]] = []
+                if isinstance(c, str):
+                    parts.append({"text": c})
+                elif isinstance(c, list):
+                    for block in c:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") == "text":
+                            parts.append({"text": str(block.get("text") or "")})
+                        elif block.get("type") == "image_url":
+                            url_str = str(((block.get("image_url") or {}).get("url")) or "")
+                            if url_str.startswith("data:") and ";base64," in url_str:
+                                header, b64_data = url_str.split(";base64,", 1)
+                                mime = header[5:] or "image/png"
+                                parts.append({"inlineData": {"mimeType": mime, "data": b64_data}})
+                if parts:
+                    contents.append({"role": "model" if role == "assistant" else "user", "parts": parts})
+
+            gen_cfg: dict[str, Any] = {
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+                "responseMimeType": "application/json",
+            }
+            if json_schema:
+                gen_cfg["responseJsonSchema"] = json_schema
+            t_level = self._gemini_thinking_level()
+            if t_level:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": t_level}
+
+            endpoint = f"{self.base_url}/v1beta/models/{self.model}:generateContent"
+            headers = {"x-goog-api-key": self.api_key}
+            out = []
+            for _ in range(max(1, num_samples)):
+                payload: dict[str, Any] = {"contents": contents, "generationConfig": dict(gen_cfg)}
+                if sys_parts:
+                    payload["systemInstruction"] = {"parts": sys_parts}
+                try:
+                    data = self._http_post_json(endpoint, payload, timeout_s=240, extra_headers=headers)
+                except RuntimeError as exc:
+                    if "HTTP 400" not in str(exc) or "responseJsonSchema" not in payload["generationConfig"]:
+                        raise
+                    payload["generationConfig"].pop("responseJsonSchema", None)
+                    payload["generationConfig"].pop("thinkingConfig", None)
+                    data = self._http_post_json(endpoint, payload, timeout_s=240, extra_headers=headers)
+                cands = data.get("candidates") or []
+                txt = ""
+                if cands:
+                    cand_parts = ((cands[0].get("content") or {}).get("parts")) or []
+                    txt = "".join(str(p.get("text") or "") for p in cand_parts if isinstance(p, dict) and not p.get("thought"))
+                usage = data.get("usageMetadata") or {}
+                prompt_toks = int(usage.get("promptTokenCount") or 0)
+                comp_toks = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
+                if comp_toks <= 0:
+                    comp_toks = max(1, len(txt) // 4) if txt else 0
+                obj, ok = parse_manifest_json(txt)
+                out.append({
+                    "manifest": obj, "json_ok": ok, "confidences": {}, "name_logprobs": {},
+                    "prompt_tokens": prompt_toks, "tokens": comp_toks, "raw": txt,
+                })
             return out
 
         if self.backend == "llamacpp":
@@ -491,6 +624,7 @@ class UnifiedManifestClient:
             out = []
             for _ in range(max(1, num_samples)):
                 data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
+                usage = data.get("usage") or {}
                 ch = (data.get("choices") or [{}])[0]
                 msg_obj = ch.get("message") or {}
                 lp_items = ((ch.get("logprobs") or {}).get("content")) or []
@@ -503,7 +637,8 @@ class UnifiedManifestClient:
                 alts = extract_symbol_alternatives(lp_items) if top_logprobs else {}
                 out.append({"manifest": obj, "json_ok": ok, "confidences": confs, "name_logprobs": name_lps,
                             "symbol_alternatives": alts,
-                            "tokens": len(pieces) or len(txt) // 4, "raw": txt})
+                            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                            "tokens": int(usage.get("completion_tokens") or len(pieces) or len(txt) // 4), "raw": txt})
             return out
 
         if self.backend == "ollama":
@@ -520,7 +655,9 @@ class UnifiedManifestClient:
                 data = self._http_post_json(f"{self.base_url}/api/chat", payload)
                 txt = ((data.get("message") or {}).get("content")) or ""
                 obj, ok = parse_manifest_json(txt)
-                out.append({"manifest": obj, "json_ok": ok, "confidences": {}, "tokens": int(data.get("eval_count", len(txt) // 4)), "raw": txt})
+                out.append({"manifest": obj, "json_ok": ok, "confidences": {},
+                            "prompt_tokens": int(data.get("prompt_eval_count") or 0),
+                            "tokens": int(data.get("eval_count", len(txt) // 4)), "raw": txt})
             return out
 
         raise ValueError(f"Unsupported backend: {self.backend}")

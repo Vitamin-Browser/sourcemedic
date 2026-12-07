@@ -1,0 +1,24 @@
+{
+  "about": "Packages the default library index covers: what sites most often ship to browsers. npm install specs; aliases (name@npm:pkg@range) index an older major next to the current one.",
+  "packages": [
+    "react", "react-dom", "react17@npm:react@17", "react-dom17@npm:react-dom@17", "scheduler", "react-is", "prop-types", "object-assign",
+    "preact", "@preact/signals", "@preact/signals-core", "vue", "vue2@npm:vue@2", "vue-router", "pinia", "svelte", "solid-js", "lit",
+    "lit-html", "lit-element", "@lit/reactive-element", "inferno", "mithril", "alpinejs", "petite-vue", "htmx.org", "@hotwired/stimulus",
+    "@hotwired/turbo", "hyperapp", "jquery", "backbone", "underscore",
+    "lodash", "lodash-es", "ramda", "immer", "immutable", "mobx", "mobx-react-lite", "redux", "@reduxjs/toolkit", "react-redux", "reselect",
+    "zustand", "jotai", "valtio", "xstate", "rxjs", "react-router", "react-router-dom", "history", "@tanstack/query-core",
+    "@tanstack/react-query", "swr", "react-hook-form", "formik", "hoist-non-react-statics", "use-sync-external-store",
+    "@emotion/react", "@emotion/styled", "@emotion/cache", "styled-components", "goober", "clsx", "classnames", "tailwind-merge",
+    "axios", "ky", "whatwg-fetch", "qs", "query-string", "date-fns", "dayjs", "moment", "luxon", "uuid", "nanoid", "deepmerge",
+    "fast-deep-equal", "lodash.debounce", "lodash.throttle", "debounce", "throttle-debounce", "eventemitter3", "mitt", "tslib",
+    "regenerator-runtime", "js-cookie", "localforage", "idb", "zod", "yup", "superstruct", "dompurify", "marked", "markdown-it",
+    "highlight.js", "prismjs", "@popperjs/core", "@floating-ui/dom", "@floating-ui/core", "tippy.js", "focus-trap", "tabbable",
+    "bootstrap", "swiper", "chart.js", "d3", "gsap", "animejs", "motion", "framer-motion", "lottie-web", "leaflet", "three",
+    "socket.io-client", "engine.io-client", "@sentry/browser", "web-vitals", "workbox-window", "intersection-observer",
+    "body-scroll-lock", "smoothscroll-polyfill", "core-js-pure", "@headlessui/react", "@radix-ui/react-dialog", "@radix-ui/react-popover",
+    "@floating-ui/react-dom", "react-transition-group", "react-helmet", "react-intersection-observer", "i18next", "react-i18next",
+    "vue-i18n", "@vueuse/core", "photoswipe", "glightbox", "lazysizes", "vanilla-lazyload", "flatpickr", "choices.js", "sortablejs",
+    "quill", "codemirror", "@codemirror/view", "@codemirror/state", "fuse.js", "papaparse", "jszip", "file-saver", "html2canvas",
+    "pako", "crypto-js", "bignumber.js", "decimal.js", "numeral", "accounting", "validator", "libphonenumber-js", "cleave.js", "imask"
+  ]
+}

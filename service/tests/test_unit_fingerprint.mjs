@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { transformSync } from 'esbuild';
 import {
-  fingerprint, similarity, FingerprintIndex, makeEntry, matchUnits, transferBindingNames, cutUnits, priorResolver,
-  fileResolver, serveLookup, remoteResolver, wireCandidates,
+  fingerprint, similarity, embeddingSimilarity, FingerprintIndex, makeEntry, matchUnits, transferBindingNames, cutUnits, priorResolver,
+  fileResolver, serveLookup, serveFiles, remoteResolver, wireCandidates, nestedFunctions, adoptNames, fileKey,
 } from '../src/unit_fingerprint.mjs';
+import { libraryModuleMap, lexJs, alignTokens } from '../src/source_map_tools.mjs';
 import { indexPackage, liftForUnits, entryPoints } from '../src/library_index.mjs';
 import { assessUnit } from '../src/structural_rename.mjs';
 import { BundleContextEngine, discoverUnits } from '../src/bundle_explorer.mjs';
-import { partitionBundle, moduleWrappers, segmentRun, evaluatePartitionMetrics } from '../src/bundle_partitioner.mjs';
+import { partitionBundle, moduleWrappers, segmentRun, evaluatePartitionMetrics, exportMaps } from '../src/bundle_partitioner.mjs';
 import { parse } from '@babel/parser';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
@@ -49,7 +50,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   assert.equal(hit[0]?.level, 'canon');
   assert.equal(hit[0].entry.ref.package, 'clampy');
   const near = idx.lookup(fingerprint('function p(e){const t={};for(const n of e.replace(/^\\?/,"").split("&")){if(!n)continue;const[r,o]=n.split("=");t[decodeURIComponent(r)]=decodeURIComponent(o||"")}return t.extra=1,t}'));
-  assert.equal(near[0]?.level, 'fuzzy');
+  assert.ok(['fuzzy', 'embed'].includes(near[0]?.level), near[0]?.level);
   assert.equal(near[0].entry.ref.file, 'parse.js');
   for (const name of ['i.jsonl', 'i.jsonl.gz']) {
     idx.save(path.join(tmp, name));
@@ -135,6 +136,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   assert.deepEqual(entryPoints(pkg).map((f) => path.basename(f)), ['index.js']);
   const { entries, stats } = await indexPackage(pkg, { variants: [{ format: 'iife', target: 'es2015', minifySyntax: true }, { format: 'esm', target: 'esnext', minifySyntax: false }] });
   assert.equal(stats.builds, 2);
+  assert.ok(entries.every((e) => Array.isArray(e.pos) && e.pos.length >= 3), 'every entry places its tokens');
   const byFile = new Set(entries.map((e) => `${e.ref.package}@${e.ref.version}/${e.ref.file}`));
   assert.ok(byFile.has('tiny-fmt@1.2.3/src/bytes.js') && byFile.has('tiny-fmt@1.2.3/src/index.js'));
   // A site's minified build of the package matches, and the candidate is proven.
@@ -175,6 +177,79 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-fp-'));
   const degree = new Map([['a', 5], ['b', 5], ['c', 5], ['d', 5]]);
   assert.deepEqual(segmentRun(['a', 'b', 'c', 'd'], adj, { twoM: 20, degree, density: 0.5 }), [['a', 'b'], ['c', 'd']]);
   console.log('PASS modules are cut by wrappers, library anchors and contiguous segments');
+}
+
+// Embeddings: code shaped the same way is close even when n-grams differ (statements reordered,
+// expressions split), and different code is not.
+{
+  const a = fingerprint('function f(e){const t=e.items.length;const n=e.items.map(r=>r.price);if(!t)return 0;return n.reduce((r,o)=>r+o,0)/t}');
+  const b = fingerprint('function g(x){const prices=x.items.map(p=>p.price);const count=x.items.length;if(count===0){return 0}const total=prices.reduce((s,v)=>s+v,0);return total/count}');
+  const c = fingerprint('function h(el){el.classList.toggle("open");document.body.style.overflow=el.classList.contains("open")?"hidden":"";return el}');
+  assert.ok(embeddingSimilarity(a, b) > embeddingSimilarity(a, c) + 0.2, `${embeddingSimilarity(a, b)} vs ${embeddingSimilarity(a, c)}`);
+  assert.ok(embeddingSimilarity(a, b) >= 0.82);
+  // Small units are matched on similarity too.
+  const idx = new FingerprintIndex();
+  const small = 'function clampIndex(index, length){if(index<0)return 0;return index>=length?length-1:index}';
+  idx.add(makeEntry(small, small, { ref: { package: 'p', version: '1', file: 'i.js' } }));
+  const near = idx.lookup(fingerprint('function c(e,t){if(e<0)return 0;if(e>=t)return t-1;return e}'));
+  assert.ok(near.length && ['canon', 'fuzzy', 'embed'].includes(near[0].level), JSON.stringify(near.map((n) => n.level)));
+  console.log('PASS embeddings bring close code that n-grams miss; small units match on similarity');
+}
+
+// Bottom-up: a site's own wrapper around known helpers gets the helpers' names; a candidate that
+// does not verify still lends its names.
+{
+  const helper = 'function formatPrice(amount, currency){const rounded=Math.round(amount*100)/100;return currency+rounded.toFixed(2)}';
+  const unit = 'function z(q){const e=function(t,n){const r=Math.round(t*100)/100;return n+r.toFixed(2)};return q.map(o=>e(o.p,"$")).join(", ")}';
+  const nested = nestedFunctions(unit);
+  assert.equal(nested.length, 1, 'the unit itself and tiny arrows are not looked up');
+  const inner = nested.find((n) => n.code.startsWith('function(t,n)'));
+  assert.equal(fingerprint(inner.lookup).canon, fingerprint(helper).canon);
+  const named = adoptNames(unit, helper, { start: inner.start, end: inner.end });
+  assert.match(named.code, /function \(amount, ?currency\)|function\(amount,currency\)/);
+  assert.match(named.code, /rounded/);
+  assert.equal(fingerprint(named.code).alpha, fingerprint(unit).alpha, 'only renames');
+  // Whole-unit salvage from a similar (not equivalent) candidate.
+  const changed = 'function a(b,c){const d=Math.round(b*100)/100;return c+d.toFixed(3)}';
+  const salvaged = adoptNames(changed, helper);
+  assert.match(salvaged.code, /function formatPrice\(amount, ?currency\)/);
+  assert.match(salvaged.code, /toFixed\(3\)/);
+  console.log('PASS names are adopted bottom-up from nested matches and from similar candidates');
+}
+
+// Export maps: esbuild, webpack 5 and 4, and ES export lists name their locals.
+{
+  const esb = 'var ns={};__export(ns,{formatPrice:()=>o,parseQuery:()=>p});function o(){}function p(){}';
+  assert.deepEqual(exportMaps(esb)[0].locals, [{ local: 'o', exported: 'formatPrice' }, { local: 'p', exported: 'parseQuery' }]);
+  const wp5 = '(()=>{var r={12:(e,t,n)=>{n.d(t,{A:()=>o,cartTotal:()=>c});function o(){}function c(){}}}})();';
+  assert.deepEqual(exportMaps(wp5)[0].locals.map((l) => l.exported), ['A', 'cartTotal']);
+  const wp4 = 'function m(e,t,n){n.d(t,"debounce",function(){return d});n.d(t,"throttle",function(){return h});function d(){}function h(){}}';
+  assert.deepEqual(exportMaps(wp4)[0].locals, [{ local: 'd', exported: 'debounce' }, { local: 'h', exported: 'throttle' }]);
+  assert.deepEqual(exportMaps('function o(){}export{o as formatPrice};')[0].locals, [{ local: 'o', exported: 'formatPrice' }]);
+  const engine = new BundleContextEngine('function x(){return 1}function o(a){return a+x()}function p(a){return a*2}__export(ns,{formatPrice:()=>o,parseQuery:()=>p});');
+  const part = await partitionBundle(engine);
+  const ids = Object.fromEntries([...engine.units.values()].map((u) => [u.name, u.id]));
+  assert.equal(part.exportNames[ids.o], 'formatPrice');
+  assert.equal(part.unitToModule.get(ids.o), part.unitToModule.get(ids.p), 'one export map, one module');
+  console.log('PASS export maps group their locals into one module and name them');
+}
+
+// A library module is shown as the file it was matched to: the map places each shipped token at
+// its position in the package's source.
+{
+  const source = 'export function clamp(value, min, max) {\n  if (value < min) return min;\n  return value > max ? max : value;\n}\n';
+  const entry = 'function clamp(value,min,max){if(value<min)return min;return value>max?max:value}';
+  const et = lexJs(entry); const st = lexJs(source);
+  const pos = alignTokens(et, st).flatMap(([i, j]) => [i, st[j].line, st[j].column]);
+  const lifted = 'var q=1;function c(e,t,n){if(e<t)return t;return e>n?n:e}c(q,0,2);';
+  const start = lifted.indexOf('function c'); const end = lifted.indexOf('c(q');
+  const { map, mapped } = libraryModuleMap(source, lifted, [{ start, end, code: entry, pos }], { path: 'node_modules/p/clamp.js' });
+  assert.ok(mapped >= 20, String(mapped));
+  assert.deepEqual(map.sourcesContent, [lifted]);
+  const idx = new FingerprintIndex([], [{ package: 'p', version: '1', path: 'clamp.js', source }]);
+  idx.save(path.join(tmp, 'files.jsonl.gz'));
+  assert.equal((await serveFiles([path.join(tmp, 'files.jsonl.gz')], [fileKey('p', '1', 'clamp.js')]))[fileKey('p', '1', 'clamp.js')], source);
+  console.log('PASS library files are kept in the index and mapped token by token');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

@@ -1598,10 +1598,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       const collect = (reg) => {
         if (reg.isObjectExpression()) {
           for (const p of reg.get('properties')) {
-            if (!p.isObjectProperty() || p.node.computed && !t.isStringLiteral(p.node.key) && !t.isNumericLiteral(p.node.key)) continue;
+            if ((!p.isObjectProperty() && !p.isObjectMethod()) || (p.node.computed && !t.isStringLiteral(p.node.key) && !t.isNumericLiteral(p.node.key))) continue;
             const k = p.node.key;
             const id = t.isNumericLiteral(k) ? String(k.value) : t.isStringLiteral(k) ? k.value : k.name;
-            if (p.get('value').isFunction()) factoriesById.set(id, p.get('value'));
+            const fn = p.isObjectMethod() ? p : p.get('value');
+            if (fn.isFunction()) factoriesById.set(id, fn);
           }
         } else reg.get('elements').forEach((el, i) => { if (el.node && el.isFunction()) factoriesById.set(String(i), el); });
       };
@@ -1807,15 +1808,15 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   // Module factories of webpack/browserify-style bundles: a map (object with numeric or path keys,
   // or an array passed to the bundle's bootstrap) of at least three functions of at most three
   // parameters.
-  const isFactory = (p) => (p.isFunctionExpression() || p.isArrowFunctionExpression()) && p.node.params.length <= 3;
+  const isFactory = (p) => (p.isFunctionExpression() || p.isArrowFunctionExpression() || p.isObjectMethod()) && p.node.params.length <= 3;
   const factories = [];
   for (const prog of programs) traverse(prog.ast, {
     ObjectExpression(path) {
       const props = path.get('properties');
       if (props.length < 3) return;
-      const keyed = props.every((p) => p.isObjectProperty() && (t.isNumericLiteral(p.node.key)
-        || (t.isStringLiteral(p.node.key) && /[./]/.test(p.node.key.value))) && isFactory(p.get('value')));
-      if (keyed) for (const p of props) factories.push(p.get('value'));
+      const keyed = props.every((p) => (p.isObjectProperty() || p.isObjectMethod()) && (t.isNumericLiteral(p.node.key)
+        || (t.isStringLiteral(p.node.key) && /[./]/.test(p.node.key.value))) && isFactory(p.isObjectMethod() ? p : p.get('value')));
+      if (keyed) for (const p of props) factories.push(p.isObjectMethod() ? p : p.get('value'));
     },
     ArrayExpression(path) {
       const els = path.get('elements');

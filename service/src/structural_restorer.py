@@ -138,7 +138,7 @@ class StructuralRestorer:
         self.max_repairs = max(0, int(max_repairs))
         self.allow_tested = bool(allow_tested)
         self.temperature = float(temperature)
-        self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama")
+        self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama", "gemini")
 
     def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None) -> dict[str, Any]:
         schema = (
@@ -165,10 +165,15 @@ class StructuralRestorer:
                 num_samples=1,
             )
         except TimeoutError:
-            return {"parsed": {}, "raw": "", "tokens": 0}
+            return {"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}
         sample = samples[0] if samples else {}
         parsed = sample.get("parsed") if isinstance(sample.get("parsed"), dict) else {}
-        return {"parsed": parsed, "raw": str(sample.get("raw") or json.dumps(parsed)), "tokens": int(sample.get("tokens") or 0)}
+        return {
+            "parsed": parsed,
+            "raw": str(sample.get("raw") or json.dumps(parsed)),
+            "prompt_tokens": int(sample.get("prompt_tokens") or 0),
+            "tokens": int(sample.get("tokens") or 0),
+        }
 
     def _assess(self, unit: dict[str, Any], original: str, candidate: Any) -> dict[str, Any]:
         cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
@@ -339,6 +344,17 @@ class StructuralRestorer:
         visits: dict[str, int] = {}
         stats = Counter()
 
+        # Names a module exported its functions under (`__export`, `n.d`, `export {o as name}`):
+        # a proposal for the unit's own name, outranked by any verified rewrite that names it.
+        for uid, exported in (prep.get("export_names") or {}).items():
+            sp = unit_spans.get(uid) or {}
+            if sp.get("name") and sp["name"] != exported:
+                key = f"{uid}|{sp['name']}"
+                symbol_renames[key] = {"key": key, "unit": uid, "from": sp["name"], "to": exported, "rank": 1}
+                known_connected.setdefault(sp["name"], {"restored_name": exported, "summary": None, "verified": False})
+                stats["export_names"] += 1
+
+
         def wake(target_cid: str, source_cid: str, priority: float, note: dict[str, Any]) -> None:
             if target_cid == source_cid or visits.get(target_cid, 0) >= self.max_revisits:
                 return
@@ -404,7 +420,9 @@ class StructuralRestorer:
         # until the model does better.
         settled: set[str] = set()
         known = prep.get("known_candidates") or {}
-        if known:
+        known_names = prep.get("known_names") or {}
+        library_cands: dict[str, dict[str, Any]] = {}  # unit -> the library candidate that settled it
+        if known or known_names:
             cid_of = {uid: c["id"] for c in clusters for uid in c.get("unitIds") or []}
 
             def settle(uid: str) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
@@ -412,7 +430,7 @@ class StructuralRestorer:
                 if not span.get("code"):
                     return uid, None, None
                 fallback = None
-                for cand in known[uid][:3]:
+                for cand in (known.get(uid) or [])[:3]:
                     a = self._assess({"unit_id": uid}, span["code"], cand.get("code"))
                     a["known_origin"] = cand.get("origin") or "library"
                     if cand.get("ref"):
@@ -421,10 +439,22 @@ class StructuralRestorer:
                         return uid, a, cand
                     if fallback is None and tier_of(a) == "names_only" and (a.get("local_renames") or a.get("own_renames")):
                         fallback = a
+                # Names adopted from similar known code and from matches of nested functions: a
+                # rename-only rewrite, kept as a floor of names (the code differs from what is
+                # known, so the model still rewrites the unit, with the known code in its prompt).
+                adopted = known_names.get(uid)
+                if adopted and adopted.get("code"):
+                    a = self._assess({"unit_id": uid}, span["code"], adopted["code"])
+                    a["known_origin"] = (fallback or {}).get("known_origin") or "library"
+                    if tier_of(a) != "original" and (a.get("local_renames") or a.get("own_renames")):
+                        names = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+                        floor = len((fallback or {}).get("local_renames") or {}) + len((fallback or {}).get("own_renames") or {})
+                        if names > floor:
+                            return uid, {**a, "tier": "names_only", "proof": None}, None
                 return uid, fallback, None
 
             with ThreadPoolExecutor(max_workers=8) as pool:
-                outcomes = list(pool.map(settle, [uid for uid in known if uid in unit_spans]))
+                outcomes = list(pool.map(settle, [uid for uid in {*known, *known_names} if uid in unit_spans]))
             for uid, a, cand in outcomes:
                 if a is None:
                     continue
@@ -436,8 +466,12 @@ class StructuralRestorer:
                     stats[f"{origin}_units_reused"] += 1
                     if cand.get("ref"):
                         library_refs[uid] = cand["ref"]
+                        if cand.get("pos"):
+                            library_cands[uid] = cand
                 else:
                     record(cid_of.get(uid, origin), uid, a)
+                    if uid in known_names:
+                        stats[f"{origin}_units_named"] += 1
             if prior:
                 stats["prior_units_changed"] = max(0, len(unit_spans) - stats.get("prior_units_reused", 0))
             for c in clusters:
@@ -455,6 +489,7 @@ class StructuralRestorer:
             sample = self._sample(messages, unit_ids, pack, screenshot_path)
             local_calls = 1
             local_repairs = 0
+            local_prompt_tokens = sample.get("prompt_tokens", 0)
             local_tokens = sample["tokens"]
             parsed = sample["parsed"]
 
@@ -478,6 +513,7 @@ class StructuralRestorer:
                 retry = self._sample(history, weak, pack, screenshot_path)
                 local_calls += 1
                 local_repairs += 1
+                local_prompt_tokens += retry.get("prompt_tokens", 0)
                 local_tokens += retry["tokens"]
                 history = history + [{"role": "assistant", "content": retry["raw"]}]
                 retry_cands = candidates(retry["parsed"])
@@ -496,7 +532,8 @@ class StructuralRestorer:
             return {
                 "cid": cid, "pack": pack, "units": units, "unit_ids": unit_ids, "parsed": parsed,
                 "assessed": assessed, "first_tiers": first_tiers,
-                "calls": local_calls, "repairs": local_repairs, "tokens": local_tokens,
+                "calls": local_calls, "repairs": local_repairs,
+                "prompt_tokens": local_prompt_tokens, "tokens": local_tokens,
             }
 
         wave_width = 3
@@ -533,6 +570,7 @@ class StructuralRestorer:
                 first_tiers = res["first_tiers"]
                 stats["model_calls"] += res["calls"]
                 stats["repair_calls"] += res["repairs"]
+                stats["prompt_tokens"] += res.get("prompt_tokens", 0)
                 stats["tokens"] += res["tokens"]
 
                 mod_rec = mod_by_id.get((pack.get("module") or {}).get("id"))
@@ -598,8 +636,26 @@ class StructuralRestorer:
                 "symbol_renames": list(symbol_renames.values()),
                 "property_renames": list(property_renames.values()),
                 "type_registry": type_registry,
+                "library_modules": self._library_modules(modules, library_cands, prep.get("library_files") or {}),
             },
         }
+
+    @staticmethod
+    def _library_modules(modules: list[dict[str, Any]], cands: dict[str, dict[str, Any]], files: dict[str, str]) -> list[dict[str, Any]]:
+        """Modules every unit of which was settled from one file of a package that the index holds:
+        assembly shows each as that file."""
+        out = []
+        for m in modules:
+            uids = m.get("unitIds") or []
+            if not m.get("library") or not uids or any(uid not in cands for uid in uids):
+                continue
+            keys = {f"{c['ref'].get('package')}@{c['ref'].get('version') or ''}/{c['ref'].get('file')}" for c in (cands[u] for u in uids)}
+            if len(keys) != 1 or next(iter(keys)) not in files:
+                continue
+            key = next(iter(keys))
+            out.append({"module_id": m["id"], "key": key, "source": files[key],
+                        "units": [{"uid": u, "code": cands[u]["code"], "pos": cands[u]["pos"]} for u in uids]})
+        return out
 
     def _publish(self, ctx: dict[str, Any], renames: dict[str, str]) -> int:
         """Give the units the model's rewrites proved or tested to every index that takes them (a
@@ -670,12 +726,13 @@ class StructuralRestorer:
             "source_map_report": assembled.get("source_map_report") or {},
             "verification": verification,
             "stats": {
-                **{k: stats.get(k, 0) for k in ("model_calls", "repair_calls", "tokens", "types_named", "callee_hints_emitted", "units_improved_by_repair")},
+                **{k: stats.get(k, 0) for k in ("model_calls", "repair_calls", "prompt_tokens", "tokens", "types_named", "callee_hints_emitted", "units_improved_by_repair")},
                 **({k: stats.get(k, 0) for k in ("prior_units_matched", "prior_units_reused", "prior_units_changed")} if prior else {}),
                 **{k: v for k, v in stats.items() if k.endswith(("_units_matched", "_units_reused")) and not k.startswith("prior_")},
                 "known_match": prep.get("known_stats") or None,
                 **({"units_published": stats.get("units_published", 0)} if any(isinstance(i, dict) and i.get("publish") for i in self.indexes) else {}),
                 "library_modules": sorted({m.get("path") for m in assembled.get("modules") or [] if str(m.get("path", "")).startswith("node_modules/")})[:50],
+                "library_files_shown": sum(1 for m in assembled.get("modules") or [] if m.get("library")),
                 "clusters": len(clusters),
                 "renames_applied": whole.get("renames_applied", 0),
                 "renames_skipped": len(whole.get("renames_skipped") or {}),

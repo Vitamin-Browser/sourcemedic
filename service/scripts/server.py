@@ -47,14 +47,33 @@ def _env(name: str, legacy: str | None = None, default: str = "") -> str:
     return str(value if value is not None else default).strip()
 
 
+def default_library_index() -> Path:
+    """The default library index (`build_library_index.mjs --default` writes it)."""
+    explicit = os.environ.get("SOURCEMEDIC_LIBRARY_INDEX")
+    if explicit:
+        return Path(explicit)
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache / "sourcemedic" / "library-index.jsonl.gz"
+
+
 def index_specs(args: Any) -> list[dict[str, Any]]:
     """Resolvers of known units from `--library-index` (read) and `--recovery-cache` (read and
-    publish), each a JSONL index path or the URL of an index service."""
+    publish), each a JSONL index path or the URL of an index service. The default library index
+    is read whenever it exists, unless `--no-default-index`."""
     key = str(getattr(args, "index_api_key", "") or _env("INDEX_API_KEY") or "") or None
     out: list[dict[str, Any]] = []
-    for spec, publish in [*((s, False) for s in getattr(args, "library_index", None) or []),
+    libraries = [str(s) for s in getattr(args, "library_index", None) or []]
+    default = default_library_index()
+    if not getattr(args, "no_default_index", False) and default.exists() and "default" not in libraries \
+            and str(default.resolve()) not in {str(Path(s).resolve()) for s in libraries if not re.match(r"^https?://", s)}:
+        libraries.insert(0, "default")
+    for spec, publish in [*((s, False) for s in libraries),
                           *((s, True) for s in getattr(args, "recovery_cache", None) or [])]:
         spec = str(spec).strip()
+        if spec == "default":
+            spec = str(default)
+            if not default.exists():
+                continue
         if not spec:
             continue
         if re.match(r"^https?://", spec):
@@ -145,6 +164,7 @@ class ModelServerRuntime:
         self.index_read_only = set(getattr(args, "index_read_only", None) or ["public"])
         self.map_service = MapService(
             get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens, indexes=self.indexes,
+            index_dir=self.index_dir, index_read_only=self.index_read_only,
             provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model})
 
         if not self.mock_mode:
@@ -315,6 +335,16 @@ class ModelServerRuntime:
             gz = root / f"{ns}.jsonl.gz"
             return gz if gz.exists() else root / f"{ns}.jsonl"
 
+        if route == "/v1/index/files":
+            keys = body.get("keys")
+            if not isinstance(keys, list) or len(keys) > 256 or not all(isinstance(k, str) and len(k) < 512 for k in keys):
+                raise BadRequestError("keys must be an array of at most 256 file keys")
+            namespaces = body.get("namespaces", ["public"])
+            if not isinstance(namespaces, list) or not namespaces or len(namespaces) > 16:
+                raise BadRequestError("namespaces must be a nonempty array of at most 16")
+            files = [str(f) for f in (file_of(ns) for ns in namespaces) if f.exists()]
+            out = get_rpc_pool().call("index-files", {"files": files, "keys": keys})
+            return {"ok": True, "files": out.get("files") or {}}
         if route == "/v1/index/lookup":
             fps = body.get("fingerprints")
             if not isinstance(fps, list) or len(fps) > MAX_INDEX_ITEMS:
@@ -491,7 +521,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if not authed:
                 self._send_json(401, {"ok": False, "error": auth_err}, "other", close_conn=True)
                 return
-            if path in ("/v1/index/lookup", "/v1/index/publish") and runtime.index_dir:
+            if path in ("/v1/index/lookup", "/v1/index/publish", "/v1/index/files") and runtime.index_dir:
                 self._handle_index(path)
                 return
             if path != "/v1/map":
@@ -572,7 +602,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--port", type=int, default=47822, help="Bind port (default: 47822)")
     ap.add_argument(
         "--backend",
-        choices=["tinker", "openai_compat", "openai", "vllm", "sglang", "llamacpp", "ollama"],
+        choices=["tinker", "openai_compat", "openai", "gemini", "vllm", "sglang", "llamacpp", "ollama"],
         default="tinker",
         help="Inference backend (default: tinker)",
     )
@@ -596,6 +626,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--mock-mode", action="store_true", help="Zero-network deterministic mock mode for CI/testing")
     ap.add_argument("--library-index", action="append", default=[],
                     help="Index of known units (library-of-libraries JSONL path, or an index service URL); repeatable")
+    ap.add_argument("--no-default-index", action="store_true",
+                    help="Do not read the default library index (~/.cache/sourcemedic/library-index.jsonl.gz)")
     ap.add_argument("--recovery-cache", action="append", default=[],
                     help="Index that also receives every unit recovery proves or tests (JSONL path or service URL); repeatable")
     ap.add_argument("--index-api-key", default="", help="Bearer key for index service URLs (or SOURCEMEDIC_INDEX_API_KEY)")

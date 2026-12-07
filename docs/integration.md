@@ -54,18 +54,23 @@ app, matching scripts by path with content hashes in file names ignored
 ## Library indexes and recovery caches
 
 Library code needs no model: index the packages sites ship and give the index
-to the service.
+to the service. `build_library_index.mjs --default` builds the default index
+of about 150 popular packages (`service/data/library_packages.json`) at
+`~/.cache/sourcemedic/library-index.jsonl.gz` (or `SOURCEMEDIC_LIBRARY_INDEX`);
+the service reads it whenever it exists, unless `--no-default-index`.
 
 ```sh
+node service/scripts/build_library_index.mjs --default
 node service/scripts/build_library_index.mjs -o libs.jsonl.gz --install preact@10 --install lit@3
 node service/scripts/build_library_index.mjs -o libs.jsonl.gz --node-modules ./node_modules
 python3 service/serve.py --library-index libs.jsonl.gz --recovery-cache cache.jsonl
 ```
 
 Each package is bundled the ways sites ship it (ES module, IIFE and CommonJS,
-ES2015 to ESNext, with and without syntax minification); units of a shipped
-asset that match are proven against the package's own code and land in
-`node_modules/<package>/<file>`. A recovery cache also receives every unit a
+ES2015 to ESNext, with and without syntax minification, and terser's
+compressor); units of a shipped asset that match are proven against the
+package's own code and land in `node_modules/<package>/<file>`, and a module
+made entirely of one file's units is shown as that file. A recovery cache also receives every unit a
 recovery proves or tests, so the next asset that contains it skips the model.
 
 Either can be an index service instead of a file:
@@ -74,8 +79,15 @@ Either can be an index service instead of a file:
 `POST /v1/index/lookup {fingerprints, namespaces}` reads the namespaces stored
 as `<dir>/<namespace>.jsonl[.gz]` (default `public`), and
 `POST /v1/index/publish {namespace, entries}` appends to a writable namespace
-(`public` and `--index-read-only` ones refuse). Lookups carry fingerprints, not
-code.
+(`public` and `--index-read-only` ones refuse) and `POST /v1/index/files {keys,
+namespaces}` returns indexed package files by `package@version/path`. Lookups
+carry fingerprints, not code. A map request to a server hosting an index may
+name the namespaces to read and one to publish to,
+`index: {namespaces: ["public", "shared", "tenant-a"], publish: "tenant-a"}`:
+a gateway picks them per account (a curated `public` library index, a
+`shared` namespace grown from public assets, a tenant's own cache). Every
+match is verified on use, so a bad entry costs a failed check, not a wrong
+map.
 
 ## Client API
 

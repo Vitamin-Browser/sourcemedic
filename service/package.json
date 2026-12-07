@@ -18,6 +18,7 @@
     "fast-check": "4.11.0",
     "js-beautify": "2.0.3",
     "magic-string": "1.4.5",
+    "terser": "5.51.4",
     "webcrack": "2.16.0"
   },
   "scripts": {

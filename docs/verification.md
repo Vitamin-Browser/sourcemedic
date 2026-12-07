@@ -178,20 +178,41 @@ units available to the request (`service/src/unit_fingerprint.mjs`):
 - the previous build (`prior: { code, source_map }`), each unit paired with
   the code its map points at.
 
-A fingerprint has four levels: `exact` (tokens with identifiers erased),
+A fingerprint has five levels: `exact` (tokens with identifiers erased),
 `alpha` (the syntax tree with bindings numbered and built-ins, property keys
 and literals kept), `canon` (alpha after canonicalization, so minifier
-rewrites such as `if (a) b()` → `a && b()` match) and a MinHash signature for
-similar units. Small units are often ambiguous, so matching propagates: a
+rewrites such as `if (a) b()` → `a && b()` match), a MinHash signature of
+n-grams (`fuzzy`) and a 64-dimensional embedding of the tree's path contexts
+(`embed`, looked up by random-hyperplane LSH), which brings together code the
+n-grams miss: statements reordered, expressions split, a one-line helper. A
+unit that is one function is fingerprinted as the function alone, so a
+library's `function formatPrice` matches the same function inlined as an
+expression. Small units are often ambiguous, so matching propagates: a
 candidate gains weight for each neighbour (callers, callees, units nearby in
 the bundle) matched from the same file or package.
+
+Similar code is never adopted as code, but it is not wasted either. Its names
+are carried onto the unit by scope and token alignment, as a rewrite checked
+to be renames only, and kept as a floor of names for the model to beat; the
+similar code itself is shown in the unit's prompt. Functions nested inside a
+unit (a site's wrapper around unchanged library helpers) are looked up on
+their own and named the same way.
+
+A module whose every unit was settled from one file of a package is shown as
+that file, as the package wrote it (often its TypeScript source, through the
+package's own source maps): the index keeps the files and where in them each
+unit's tokens come from, so the map places every shipped token in the file.
+`stats.library_files_shown` counts these modules. A module's export map
+(esbuild's `__export`, webpack's `__webpack_require__.d`, `export {a as b}`)
+holds its exports in one module and names them where the exported name is
+not minified (`stats.export_names`).
 
 A candidate is a proposal, never a result. It is assessed exactly like a
 model answer: `proven` and `tested` settle the unit without the model,
 `names_only` is kept as a floor for the model to beat, and anything else costs
 a check and nothing more. `stats.{library,cache,prior}_units_matched` and
 `_units_reused` report the outcome, `stats.library_modules` the package files
-found. An index can be a local JSONL file or an index service: lookups send
+found, `stats.nested_named` the nested functions named. An index can be a local JSONL file or an index service: lookups send
 fingerprints only, which identify code without containing it.
 
 ## Modules

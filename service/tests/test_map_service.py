@@ -99,7 +99,7 @@ def serve(httpd, test):
 
 class MapTests(unittest.TestCase):
     def start(self, args):
-        runtime = server.ModelServerRuntime(server.parse_args(args))
+        runtime = server.ModelServerRuntime(server.parse_args(["--no-default-index", *args]))
         self.addCleanup(runtime.close)
         runtime.isolation = server.check_runtime_isolation()
         return runtime, serve(server.ReusableThreadingHTTPServer(("127.0.0.1", 0), server.make_handler_class(runtime)), self)
@@ -201,6 +201,9 @@ class MapTests(unittest.TestCase):
         self.assertIn("function formatBytes(bytes", sources)
         self.assertIn("function padLeft(text, width", sources)
         self.assertEqual(body["verification"]["source_map"], "passed")
+        # The library module is shown as the package's file, as it was written.
+        self.assertEqual(body["stats"]["library_files_shown"], 1, body["stats"])
+        self.assertIn("export function formatBytes(bytes, digits = 1)", sources)
 
     def test_a_recovery_cache_serves_the_next_asset_with_the_same_units(self):
         tmp = Path(tempfile.mkdtemp())
@@ -242,7 +245,11 @@ class MapTests(unittest.TestCase):
         self.assertEqual(status, 200, three)
         source = three["source_map"]["sourcesContent"][0]
         self.assertIn("function area(rect)", source)
-        self.assertIn("z + 2", source)
+        # The changed unit goes to the model, its previous names kept as a floor (verified: only
+        # renames) and its previous code shown in the prompt.
+        self.assertIn("amount + 2", source)
+        self.assertGreaterEqual(three["stats"]["model_calls"], 1)
+        self.assertIn("Similar known code", StructuralClusterUpstream.prompts[-1])
         self.assertEqual(three["stats"]["prior_units_reused"], 1)
         self.assertGreaterEqual(three["stats"]["prior_units_changed"], 1)
         status, bad = self.post(url, {"code": second, "prior": {"code": first}})
@@ -344,6 +351,59 @@ class MapTests(unittest.TestCase):
         self.assertIn("Already-Restored Property Keys", user_text)
         self.assertIn('"h":"rowHeight"', user_text)
         self.assertNotIn("unused", user_text)
+
+    def test_gemini_backend_and_token_accounting(self):
+        captured = []
+
+        class GeminiUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                captured.append({"path": self.path, "key": self.headers.get("x-goog-api-key"), "body": req})
+                prompt_text = json.dumps(req.get("contents") or [])
+                unit_ids = list((((req.get("generationConfig") or {}).get("responseJsonSchema") or {})
+                                 .get("properties") or {}).get("units", {}).get("properties", {}).keys())
+                if not unit_ids:
+                    unit_ids = re.findall(r"### Unit `([^`]+)`", prompt_text)
+                units_out = {}
+                for uid in unit_ids:
+                    emitted = uid.split("::", 1)[-1].split("@", 1)[0]
+                    units_out[uid] = {
+                        "restored_name": "addOne" if emitted == "a" else emitted,
+                        "summary": f"Restored {emitted}",
+                        "code": "function addOne(amount) {\n  return amount + 1;\n}" if emitted == "a" else f"function {emitted}() {{ return 0; }}",
+                    }
+                reply = {
+                    "module_path": "src/app.js",
+                    "module_summary": "Arithmetic module",
+                    "units": units_out,
+                    "type_names": {},
+                    "callee_hints": {},
+                }
+                raw = json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}],
+                    "usageMetadata": {"promptTokenCount": 321, "candidatesTokenCount": 42, "thoughtsTokenCount": 8},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), GeminiUpstream), self)
+        _, url = self.start(["--backend", "gemini", "--base-url", upstream, "--api-key", "gem-test-key",
+                             "--model", "gemini-4-hydrogen", "--effort", "0.25"])
+        status, body = self.post(url, {"code": SHIPPED, "filename": "app.min.js"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["origin"], "recovered")
+        self.assertIn("function addOne(amount)", body["source_map"]["sourcesContent"][0])
+        self.assertEqual(body["stats"]["prompt_tokens"], 321)
+        self.assertEqual(body["stats"]["tokens"], 50)
+        self.assertEqual(captured[0]["path"], "/v1beta/models/gemini-4-hydrogen:generateContent")
+        self.assertEqual(captured[0]["key"], "gem-test-key")
+        self.assertEqual(captured[0]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
 
 
 if __name__ == "__main__":
