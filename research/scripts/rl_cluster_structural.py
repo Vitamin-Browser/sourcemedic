@@ -40,14 +40,38 @@ sys.path.insert(0, str(REPO_ROOT / "research" / "benchmarks" / "source_project")
 from cluster_prompt import build_repair_message, parse_cluster_json  # noqa: E402
 from frontier_curriculum import FrontierCurriculum  # noqa: E402
 from node_rpc_pool import get_rpc_pool  # noqa: E402
+from semantic_naming_metrics import soft_ident_f1  # noqa: E402
 from structural_restorer import TIER_RANK, tier_of  # noqa: E402
 
 DEFAULT_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 
 PLACEHOLDER_NAMES = frozenset({
-    "fn", "func", "helper", "handler", "process", "doWork", "run", "exec", "util", "utils",
-    "temp", "tmp", "val", "value", "data", "item", "obj", "arg", "res", "result", "foo", "bar",
+    "fn", "func", "helper", "handler", "process", "dowork", "run", "exec", "util", "utils",
+    "temp", "tmp", "val", "value", "data", "item", "obj", "arg", "res", "result", "foo", "bar", "_",
 })
+LOCAL_GENERIC_NAMES = frozenset({"item", "val", "value", "data", "temp", "tmp", "obj", "arg", "foo", "bar", "_"})
+EXT_CALLEES_RE = re.compile(r"## Unresolved External Callees[^\n]*\n(\[[^\n]+\])")
+
+
+def extract_prompt_callees_from_row(row: dict[str, Any]) -> set[str]:
+    msgs = row.get("messages") or []
+    user_text = ""
+    for m in msgs:
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                user_text = c
+            elif isinstance(c, list):
+                user_text = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+            break
+    m = EXT_CALLEES_RE.search(user_text)
+    if not m:
+        return set()
+    try:
+        arr = json.loads(m.group(1))
+        return {str(c["emitted"]) for c in arr if isinstance(c, dict) and c.get("emitted")}
+    except Exception:
+        return set()
 
 TIER_SCORE: dict[str, float] = {
     "original": 0.00,
@@ -194,6 +218,7 @@ def assess_cluster_response(
             continue
         pcode = str(pspec.get("code") or "").strip()
         pname = str(pspec.get("restored_name") or "").strip()
+        ren_keys = sorted(extract_renamable_keys_from_row(row))
         v = rpc.call(
             "structural-verify-unit",
             {
@@ -201,6 +226,7 @@ def assess_cluster_response(
                 "orig_code": orig_code,
                 "cand_code": pcode,
                 "allow_tested": bool(allow_tested),
+                "renamable_keys": ren_keys,
             },
         )
         eff_tier = tier_of(v)
@@ -245,6 +271,7 @@ def score_cluster_rollout(
     assessments = assess_cluster_response(parsed, row, rpc=rpc, allow_tested=allow_tested)
     orig_units = extract_original_units_from_row(row)
     renamable_keys = extract_renamable_keys_from_row(row)
+    prompt_callees = extract_prompt_callees_from_row(row)
     gold_props_by_unit = get_gold_prop_proposals(row, target_units, orig_units, rpc or get_rpc_pool(size=2))
     total = len(target_units)
 
@@ -252,8 +279,11 @@ def score_cluster_rollout(
     proven_or_tested = 0
     non_original = 0
     name_f1s: list[float] = []
+    soft_name_f1s: list[float] = []
     prop_f1s: list[float] = []
+    soft_prop_f1s: list[float] = []
     bad_prop_hits = 0
+    local_generic_hits = 0
     clean_rename_hits = 0
     placeholder_hits = 0
     copy_hits = 0
@@ -273,20 +303,30 @@ def score_cluster_rollout(
         orig_code = a.get("orig_code") or ""
 
         is_lazy_copy = bool(orig_code and pcode and _norm_ws(pcode) == _norm_ws(orig_code) and tname and tname != emitted)
-        n_renames = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+        local_renames = a.get("local_renames") or {}
+        n_renames = len(local_renames) + len(a.get("own_renames") or {})
         n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
 
-        # Property-key renaming reward & escaped-key mutation penalty
+        # Local generic-stub penalty (e.g., naming multiple locals `item`/`val`/`_`)
+        if local_renames:
+            n_gen = sum(1 for v in local_renames.values() if str(v).lower() in LOCAL_GENERIC_NAMES)
+            if n_gen / max(1, len(local_renames)) >= 0.45:
+                local_generic_hits += 1
+
+        # Property-key renaming reward & escaped-key / split-brain mutation penalty
         gold_props = gold_props_by_unit.get(uid) or {}
         pred_props = a.get("prop_proposals") or {}
         if gold_props:
             u_prop_scores = []
+            u_soft_prop_scores = []
             for gk, gname in gold_props.items():
                 p_prop = pred_props.get(gk, "")
                 u_prop_scores.append(_ident_f1(str(p_prop), str(gname)) if p_prop else 0.0)
+                u_soft_prop_scores.append(soft_ident_f1(str(p_prop), str(gname)) if p_prop else 0.0)
             prop_f1s.append(sum(u_prop_scores) / len(gold_props))
-        # Penalize unauthorized property mutations OR renaming keys outside the prompt's safe renamable set
-        has_prop_issue = any((iss or {}).get("kind") == "property" for iss in (a.get("issues") or []))
+            soft_prop_f1s.append(sum(u_soft_prop_scores) / len(gold_props))
+        # Penalize unauthorized property mutations, prop_split_brain, OR renaming keys outside safe renamable set
+        has_prop_issue = any((iss or {}).get("kind") in ("property", "prop_split_brain") for iss in (a.get("issues") or []))
         unsafe_proposed = bool(renamable_keys and any(k not in renamable_keys and k not in gold_props for k in pred_props))
         if has_prop_issue or unsafe_proposed:
             bad_prop_hits += 1
@@ -306,6 +346,7 @@ def score_cluster_rollout(
             non_original += 1
             if pname:
                 name_f1s.append(_ident_f1(pname, tname))
+                soft_name_f1s.append(soft_ident_f1(pname, tname))
                 if pname.lower() in PLACEHOLDER_NAMES or (len(pname) <= 2 and len(tname) >= 4):
                     placeholder_hits += 1
             if (n_renames > 0 or pred_props) and n_rejected == 0:
@@ -321,17 +362,28 @@ def score_cluster_rollout(
     proven_tested_frac = proven_or_tested / total
     pass_frac = non_original / total
     mean_name_f1 = sum(name_f1s) / total if name_f1s else 0.0
+    mean_soft_name_f1 = sum(soft_name_f1s) / total if soft_name_f1s else 0.0
     has_gold_props = bool(prop_f1s)
     mean_prop_f1 = sum(prop_f1s) / len(prop_f1s) if prop_f1s else 0.0
+    mean_soft_prop_f1 = sum(soft_prop_f1s) / len(soft_prop_f1s) if soft_prop_f1s else 0.0
     bad_prop_rate = bad_prop_hits / total
+    local_generic_rate = local_generic_hits / total
     clean_rename_rate = clean_rename_hits / total
     placeholder_rate = placeholder_hits / total
     copy_rate = copy_hits / total
     rejected_rate = rejected_hits / total
 
-    # Top-down `callee_hints` reward (also credit inline `callee_proposals` on non-function bindings)
+    # Top-down `callee_hints` reward + anti-hallucination/loop penalty for unprompted excess keys
     target_hints: dict[str, Any] = target.get("callee_hints") or {}
     pred_hints: dict[str, Any] = parsed.get("callee_hints") if isinstance(parsed.get("callee_hints"), dict) else {}
+    excess_callee_penalty = 0.0
+    if pred_hints:
+        if prompt_callees:
+            unprompted = [k for k in pred_hints if k not in prompt_callees and k not in target_hints]
+            if len(unprompted) >= 3:
+                excess_callee_penalty = min(0.30, 0.05 * len(unprompted))
+        elif len(pred_hints) > max(12, len(target_hints) + 8):
+            excess_callee_penalty = 0.25
     inline_callee_props: dict[str, str] = {}
     for a in assessments.values():
         for k, v in (a.get("callee_proposals") or {}).items():
@@ -345,7 +397,7 @@ def score_cluster_rollout(
             if not pname and sym in inline_callee_props:
                 pname = inline_callee_props[sym]
             tname = th.get("name") if isinstance(th, dict) else str(th)
-            scores.append(_ident_f1(str(pname), str(tname)))
+            scores.append(0.5 * _ident_f1(str(pname), str(tname)) + 0.5 * soft_ident_f1(str(pname), str(tname)))
         callee_f1 = sum(scores) / len(target_hints)
 
     # Latent domain struct `type_names` reward
@@ -358,23 +410,27 @@ def score_cluster_rollout(
             pt = pred_types.get(tid)
             pname = pt.get("name") if isinstance(pt, dict) else (pt if isinstance(pt, str) else "")
             tname = tt.get("name") if isinstance(tt, dict) else str(tt)
-            scores.append(_ident_f1(str(pname), str(tname)))
+            scores.append(0.5 * _ident_f1(str(pname), str(tname)) + 0.5 * soft_ident_f1(str(pname), str(tname)))
         type_f1 = sum(scores) / len(target_types)
 
     path_score = _ident_f1(str(parsed.get("module_path") or ""), str(target.get("module_path") or ""))
+    blended_name_f1 = 0.5 * mean_name_f1 + 0.5 * mean_soft_name_f1
+    blended_prop_f1 = 0.5 * mean_prop_f1 + 0.5 * mean_soft_prop_f1
 
     reward = (
-        1.05 * mean_tier
-        + 0.45 * mean_name_f1
-        + (0.35 * mean_prop_f1 if has_gold_props else 0.0)
+        1.10 * mean_tier
+        + 0.45 * blended_name_f1
+        + (0.35 * blended_prop_f1 if has_gold_props else 0.0)
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
         + 0.30 * type_f1
         + 0.10 * path_score
         - 0.35 * placeholder_rate
+        - 0.15 * local_generic_rate
         - 0.45 * copy_rate
-        - 0.20 * rejected_rate
-        - 0.25 * bad_prop_rate
+        - 0.35 * rejected_rate
+        - 0.30 * bad_prop_rate
+        - excess_callee_penalty
     )
     if pass_frac == 0.0:
         reward = min(reward, -0.5)
@@ -386,13 +442,16 @@ def score_cluster_rollout(
         "proven_tested_frac": round(proven_tested_frac, 4),
         "pass_frac": round(pass_frac, 4),
         "name_f1": round(mean_name_f1, 4),
+        "soft_name_f1": round(mean_soft_name_f1, 4),
         "has_gold_props": has_gold_props,
         "prop_f1": round(mean_prop_f1, 4),
+        "soft_prop_f1": round(mean_soft_prop_f1, 4),
         "bad_prop_rate": round(bad_prop_rate, 4),
         "callee_f1": round(callee_f1, 4),
         "type_f1": round(type_f1, 4),
         "path_score": round(path_score, 4),
         "placeholder_rate": round(placeholder_rate, 4),
+        "local_generic_rate": round(local_generic_rate, 4),
         "copy_rate": round(copy_rate, 4),
         "rejected_rate": round(rejected_rate, 4),
         "tiers": tier_counts,

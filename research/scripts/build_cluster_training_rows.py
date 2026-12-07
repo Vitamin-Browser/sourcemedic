@@ -535,12 +535,26 @@ def build_cluster_training_rows(
         # Supervise real `type_names` from authored TS interfaces
         type_names_target = match_latent_types_to_authored(pack.get("latent_types") or [], authored_types or [])
 
-        # Supervise real top-down `callee_hints` for external callees
+        # Supervise real top-down `callee_hints` for external callees (scoped via `callee_ids` first,
+        # falling back to `truth_by_emitted` ONLY when that emitted spelling is unambiguous in the bundle!)
+        emitted_counts = Counter((unit_spans.get(uid) or {}).get("name") or "" for uid in truth_by_uid)
+        cluster_callee_by_name: dict[str, dict[str, Any]] = {}
+        for uid in valid_unit_ids:
+            for cid_target in (unit_spans.get(uid) or {}).get("callee_ids") or []:
+                tm = truth_by_uid.get(cid_target)
+                cname = (unit_spans.get(cid_target) or {}).get("name")
+                if tm and cname:
+                    cluster_callee_by_name[cname] = tm
+
         callee_hints_target: dict[str, dict[str, str]] = {}
         for ext in pack.get("external_callees_to_name") or []:
             em = ext.get("emitted")
-            tm = truth_by_emitted.get(em or "")
-            if em and tm and tm["suggested_name"] != em:
+            if not em:
+                continue
+            tm = cluster_callee_by_name.get(em)
+            if tm is None and emitted_counts.get(em, 0) == 1:
+                tm = truth_by_emitted.get(em)
+            if tm and tm["suggested_name"] != em:
                 callee_hints_target[em] = {
                     "name": tm["suggested_name"],
                     "role": f"helper in {tm['authored_path']}",

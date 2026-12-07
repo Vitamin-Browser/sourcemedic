@@ -39,7 +39,9 @@ def main() -> None:
     ap.add_argument("--effort", type=float, default=0.0)
     ap.add_argument("--fixup-effort", type=float, default=0.0)
     ap.add_argument("--allow-tested", action="store_true", help="Enable Bubblewrap unit_differential `tested` tier")
-    ap.add_argument("--max-tokens", type=int, default=3072)
+    ap.add_argument("--max-tokens", type=int, default=4096)
+    ap.add_argument("--semantic-judge", action="store_true", help="Score predicted vs gold names with independent Qwen3.6-35B-A3B judge")
+    ap.add_argument("--judge-model", default="Qwen/Qwen3.6-35B-A3B")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
 
@@ -79,10 +81,13 @@ def main() -> None:
         json_ok = 0
         rewards: list[float] = []
         name_f1s: list[float] = []
+        soft_name_f1s: list[float] = []
         prop_f1s: list[float] = []
+        soft_prop_f1s: list[float] = []
         bad_prop_rates: list[float] = []
         callee_f1s: list[float] = []
         type_f1s: list[float] = []
+        judge_pairs: list[dict[str, str]] = []
         p1_pt: list[float] = []
         p2_attempted = 0
         p2_resolved: list[float] = []
@@ -97,10 +102,12 @@ def main() -> None:
             futs = []
             for idx in range(b0, min(len(sample_rows), b0 + 8)):
                 pmi = renderer.build_generation_prompt(p1_msgs_list[idx], effort=args.effort)
+                tgt_chars = len(str(sample_rows[idx].get("assistant_target") or ""))
+                dyn_max = min(8192, max(args.max_tokens, int(tgt_chars * 0.65) + 1200))
                 futs.append((idx, sampler.sample(
                     prompt=pmi,
                     num_samples=1,
-                    sampling_params=types.SamplingParams(max_tokens=args.max_tokens, temperature=0.0, stop=stop_seqs),
+                    sampling_params=types.SamplingParams(max_tokens=dyn_max, temperature=0.0, stop=stop_seqs),
                 )))
             for idx, fut in futs:
                 sres = fut.result(timeout=240.0)
@@ -117,10 +124,19 @@ def main() -> None:
             rewards.append(sc1["reward"])
             p1_pt.append(sc1["proven_tested_frac"])
             name_f1s.append(sc1.get("name_f1", 0.0))
+            soft_name_f1s.append(sc1.get("soft_name_f1", sc1.get("name_f1", 0.0)))
             if sc1.get("has_gold_props"):
                 prop_f1s.append(sc1.get("prop_f1", 0.0))
+                soft_prop_f1s.append(sc1.get("soft_prop_f1", sc1.get("prop_f1", 0.0)))
             bad_prop_rates.append(sc1.get("bad_prop_rate", 0.0))
             tgt = json.loads(row["assistant_target"])
+            if args.semantic_judge and sc1.get("assessments"):
+                for uid, tspec in (tgt.get("units") or {}).items():
+                    a = sc1["assessments"].get(uid) or {}
+                    pn = str(a.get("pred_name") or "").strip()
+                    tn = str((tspec or {}).get("restored_name") or "").strip()
+                    if pn and tn:
+                        judge_pairs.append({"pred": pn, "truth": tn, "context": str(a.get("orig_code") or "")[:140]})
             if tgt.get("callee_hints"):
                 callee_f1s.append(sc1.get("callee_f1", 0.0))
             if tgt.get("type_names"):
@@ -177,8 +193,10 @@ def main() -> None:
             "p1_proven_tested_unit_rate": round(p1_pt_unit, 4),
             "after_p2_proven_tested_unit_rate": round(p2_pt_unit, 4),
             "mean_name_f1": round(sum(name_f1s) / n, 4),
+            "mean_soft_name_f1": round(sum(soft_name_f1s) / n, 4),
             "prop_clusters": len(prop_f1s),
             "mean_prop_f1": round(sum(prop_f1s) / len(prop_f1s), 4) if prop_f1s else None,
+            "mean_soft_prop_f1": round(sum(soft_prop_f1s) / len(soft_prop_f1s), 4) if soft_prop_f1s else None,
             "mean_bad_prop_rate": round(sum(bad_prop_rates) / n, 4),
             "mean_callee_f1": round(sum(callee_f1s) / max(1, len(callee_f1s)), 4),
             "mean_type_f1": round(sum(type_f1s) / max(1, len(type_f1s)), 4),
@@ -188,6 +206,13 @@ def main() -> None:
             "p2_mean_tier_gain": round(sum(p2_tier_gains) / max(1, len(p2_tier_gains)), 4) if p2_tier_gains else None,
             "elapsed_s": round(time.time() - t0, 1),
         }
+        if args.semantic_judge and judge_pairs:
+            from semantic_naming_metrics import TinkerSemanticJudge
+            judge = TinkerSemanticJudge(model=args.judge_model)
+            jscores = judge.score_pairs(judge_pairs)
+            row_res["judge_model"] = args.judge_model
+            row_res["judge_semantic_score"] = round(sum(jscores) / max(1, len(jscores)), 4)
+            row_res["judge_good_or_exact_rate"] = round(sum(1 for x in jscores if x >= 0.66) / max(1, len(jscores)), 4)
         results.append(row_res)
         print(json.dumps(row_res, indent=2), flush=True)
 
