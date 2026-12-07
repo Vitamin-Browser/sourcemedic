@@ -145,7 +145,7 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         if compact_props:
             sections.append(
                 "## Safe Renamable Property Keys (internal to this bundle; rename consistently in code or map family IDs in `property_names`, keep all other keys exact)\n"
-                + _compact_json(compact_props, 2200)
+                + _compact_json(compact_props, 3600)
             )
 
     connected = cluster_pack.get("connected_names") or {}

@@ -1040,11 +1040,19 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
   }
   const sampleForFamily = (fSites, key) => {
     // Prefer an object-literal initializer with concrete string/number values (`{ h: "2026-11-18" }`)
-    // over a copy-through literal (`{ h: b.h }`) or bare property read (`k.h`).
-    const copyPat = new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*[A-Za-z_$][\\w$]*\\.${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
-    const litValPat = new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*(?:"[^"]*"|'[^']*'|-?\\d|\\[)`);
+    // over a copy-through literal (`{ h: b.h }`) or bare property read (`k.h`), AND attach the most
+    // informative member-read usage snippet (e.g. `<dt>Clay body</dt><dd>${e.i}</dd>` or
+    // `e.t.find(e=>e.date===n.get("meeting"))`) so Wave-1 clusters see downstream UI/query labels.
+    const escKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const copyPat = new RegExp(`\\b${escKey}\\s*:\\s*[A-Za-z_$][\\w$]*\\.${escKey}\\b`);
+    const litValPat = new RegExp(`\\b${escKey}\\s*:\\s*(?:"[^"]*"|'[^']*'|-?(?:\\d|\\.\\d)|\\[|\\{|true\\b|false\\b)`);
+    const uiCluePat = /<dt>|<th\b|<label\b|<h[1-6]\b|aria-label|placeholder|class=|["'`][A-Za-z][A-Za-z0-9 _.:/-]{2,}["'`]/;
+    const methodCluePat = /\.(?:find|filter|map|includes|get|set|sort|join|toFixed|slice|replace|match|test|toLowerCase|split)\b/;
+    const opCluePat = /===|!==|[=!<>]=|\+=|-=|[*/]/;
     let bestText = '';
     let bestScore = -1;
+    let bestUsageText = '';
+    let bestUsageScore = -1;
     for (const s of fSites) {
       const m = siteMetaByStart.get(s.start);
       let text;
@@ -1056,12 +1064,23 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
         sc = 2;
         if (litValPat.test(text)) sc = 5;
         else if (copyPat.test(text)) sc = 1;
+        if (sc > bestScore) { bestScore = sc; bestText = text; }
       } else {
-        const st = Math.max(0, s.start - 16);
-        const en = Math.min(code.length, s.start + 24);
+        const st = Math.max(0, s.start - 56);
+        const en = Math.min(code.length, s.start + 44);
         text = code.slice(st, en).replace(/\s+/g, ' ').trim();
+        let uSc = 0;
+        if (uiCluePat.test(text)) uSc += 5;
+        if (methodCluePat.test(text)) uSc += 2;
+        if (opCluePat.test(text)) uSc += 1;
+        if (uSc > bestUsageScore) { bestUsageScore = uSc; bestUsageText = text; }
+        if (sc > bestScore) { bestScore = sc; bestText = text; }
       }
-      if (sc > bestScore) { bestScore = sc; bestText = text; }
+    }
+    if (bestScore < 2 && bestUsageText) {
+      bestText = bestUsageText;
+    } else if (bestScore >= 2 && bestUsageScore >= 5 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
+      bestText = `${bestText}  // used: ${bestUsageText}`;
     }
     return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
   };

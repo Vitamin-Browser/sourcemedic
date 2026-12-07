@@ -836,12 +836,37 @@ def _decode_completion(renderer: Any, tokens: list[int]) -> str:
     return str(content or "")
 
 
+def _rl_call_with_retry(fn: Any, *, timeout: float = 1200.0, attempts: int = 3, label: str = "tinker_rl") -> Any:
+    last_err: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn().result(timeout=timeout)
+        except Exception as exc:
+            last_err = exc
+            is_retryable = isinstance(exc, (TimeoutError, ConnectionError, OSError)) or any(
+                tok in type(exc).__name__.lower() or tok in str(exc).lower()
+                for tok in ("timeout", "timed out", "502", "503", "504", "429", "connection", "unavailable")
+            )
+            if not is_retryable or attempt >= attempts:
+                raise
+            wait_s = min(60.0, 5.0 * attempt)
+            print(
+                json.dumps({"event": "retry", "label": label, "attempt": attempt, "wait_s": wait_s, "error": f"{type(exc).__name__}: {exc}"}),
+                flush=True,
+            )
+            time.sleep(wait_s)
+    raise RuntimeError(f"{label} failed after {attempts} attempts: {last_err}")
+
+
 def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> None:
     import tinker
     from tinker import types
     from tinker_cookbook import image_processing_utils, model_info
     from tinker_cookbook.renderers import get_renderer
     from tinker_cookbook.tokenizer_utils import get_tokenizer
+
+    if ":free" not in str(args.model) and not getattr(args, "allow_paid", False):
+        raise RuntimeError(f"Refusing non-free model {args.model!r} without --allow-paid")
 
     load_api_key()
     t0 = time.time()
@@ -856,9 +881,17 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
     sc = tinker.ServiceClient()
     if args.init_state:
-        tc = sc.create_training_client_from_state_with_optimizer(args.init_state).result(timeout=180.0)
+        tc = _rl_call_with_retry(
+            lambda: sc.create_training_client_from_state_with_optimizer(args.init_state),
+            timeout=600.0,
+            label="rl_resume_state",
+        )
     else:
-        tc = sc.create_lora_training_client(base_model=args.model, rank=args.rank).result(timeout=180.0)
+        tc = _rl_call_with_retry(
+            lambda: sc.create_lora_training_client(base_model=args.model, rank=args.rank),
+            timeout=600.0,
+            label="rl_create_lora",
+        )
 
     for idx, r in enumerate(rows):
         r.setdefault("id", f"{r.get('repo','r')}:{r.get('cluster_id','c')}:{idx}")
@@ -868,7 +901,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
     history: list[dict[str, Any]] = []
     for step in range(1, args.steps + 1):
         # Use ephemeral anonymous sampler (`name=None`) so intermediate steps consume 0 GB persistent quota!
-        sampler = tc.save_weights_and_get_sampling_client().result(timeout=180.0)
+        sampler = _rl_call_with_retry(
+            lambda: tc.save_weights_and_get_sampling_client(),
+            timeout=600.0,
+            label=f"step{step}_sampler",
+        )
         batch = curriculum.sample_batch(args.batch_size)
 
         datums: list[Any] = []
@@ -902,7 +939,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
         p2_jobs: list[tuple[dict[str, Any], dict[str, Any], Any, Any]] = []
         for row, base_msgs, pmi, fut in p1_jobs:
-            sres = fut.result(timeout=240.0)
+            try:
+                sres = fut.result(timeout=600.0)
+            except Exception as exc:
+                print(json.dumps({"event": "sample_skip", "step": step, "row_id": row.get("id"), "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+                continue
             seqs = list(sres.sequences)
             raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
             scored = [
@@ -959,7 +1000,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                         p2_jobs.append((row, s1, rpmi, rfut))
 
         for row, s1, rpmi, rfut in p2_jobs:
-            rsres = rfut.result(timeout=240.0)
+            try:
+                rsres = rfut.result(timeout=600.0)
+            except Exception as exc:
+                print(json.dumps({"event": "p2_sample_skip", "step": step, "row_id": row.get("id"), "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+                continue
             rseqs = list(rsres.sequences)
             rraws = [_decode_completion(renderer, list(s.tokens)) for s in rseqs]
             rsc = [
@@ -982,12 +1027,29 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                         datums.append(d)
 
         if datums:
-            tc.forward_backward(datums, loss_fn=args.loss_fn).result(timeout=360.0)
-            tc.optim_step(types.AdamParams(learning_rate=args.lr)).result(timeout=360.0)
+            _rl_call_with_retry(
+                lambda d=datums: tc.forward_backward(d, loss_fn=args.loss_fn),
+                timeout=1200.0,
+                label=f"step{step}_fb",
+            )
+            _rl_call_with_retry(
+                lambda: tc.optim_step(types.AdamParams(learning_rate=args.lr)),
+                timeout=1200.0,
+                label=f"step{step}_optim",
+            )
 
         if args.save_every > 0 and step < args.steps and step % args.save_every == 0:
-            mid_sampler = tc.save_weights_for_sampler(name=f"{args.prefix}-step{step}-sampler").result(timeout=360.0).path
-            print(json.dumps({"checkpoint_step": step, "sampler_path": mid_sampler}), flush=True)
+            mid_sampler = _rl_call_with_retry(
+                lambda s=step: tc.save_weights_for_sampler(name=f"{args.prefix}-step{s}-sampler"),
+                timeout=900.0,
+                label=f"step{step}_save_sampler",
+            ).path
+            mid_state = _rl_call_with_retry(
+                lambda s=step: tc.save_state(name=f"{args.prefix}-step{s}-state"),
+                timeout=900.0,
+                label=f"step{step}_save_state",
+            ).path
+            print(json.dumps({"checkpoint_step": step, "sampler_path": mid_sampler, "state_path": mid_state}), flush=True)
 
         rec = {
             "step": step,
@@ -1003,8 +1065,16 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
         history.append(rec)
         print(json.dumps(rec), flush=True)
 
-    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=360.0).path
-    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=360.0).path
+    sampler_path = _rl_call_with_retry(
+        lambda: tc.save_weights_for_sampler(name=f"{args.prefix}-sampler"),
+        timeout=900.0,
+        label="rl_final_sampler",
+    ).path
+    state_path = _rl_call_with_retry(
+        lambda: tc.save_state(name=f"{args.prefix}-state"),
+        timeout=900.0,
+        label="rl_final_state",
+    ).path
     summary = {
         "ok": True,
         "prefix": args.prefix,
@@ -1033,7 +1103,8 @@ def main() -> None:
     ap.add_argument("--fixup-group-size", type=int, default=2)
     ap.add_argument("--lr", type=float, default=2e-5)
     ap.add_argument("--loss-fn", default="importance_sampling", choices=["importance_sampling", "ppo", "cispo", "gspo"], help="Tinker RL loss function")
-    ap.add_argument("--save-every", type=int, default=0, help="Optional intermediate sampler checkpoint cadence (steps)")
+    ap.add_argument("--save-every", type=int, default=0, help="Optional intermediate sampler+state checkpoint cadence (steps)")
+    ap.add_argument("--allow-paid", action="store_true", help="Explicit opt-in required to use any non-:free Tinker model")
     ap.add_argument("--temperature", type=float, default=0.7)
     ap.add_argument("--effort", type=float, default=0.0)
     ap.add_argument("--hybrid-effort", action="store_true", help="Sample 50%% effort=0.5 CoT + 50%% effort=0.0 direct rollouts per batch")

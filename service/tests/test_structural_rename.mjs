@@ -347,3 +347,20 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(copyFam.sample.includes('PIER-A4'), `expected concrete peer sample in copy-through family: ${copyFam.sample}`);
   console.log('PASS analyzeRenamableProperties enriches copy-through families with concrete peer samples');
 }
+
+// Property families attach informative member-read usage snippets (`// used: ...`) and link leading-dot float peers (`.94`).
+{
+  const { analyzeRenamableProperties } = await import('../src/structural_rename.mjs');
+  const code = [
+    'const items = [{ t: "Satin", l: .94 }];',
+    'function copy(b) { return { t: b.t, l: b.l }; }',
+    'function render(e) { return "<dt>Surface</dt><dd>" + e.t + "</dd><span>" + e.l + "</span>"; }',
+    'console.log(render(copy(items[0])));',
+  ].join('\n');
+  const analyzed = analyzeRenamableProperties(code);
+  const floatPeer = analyzed.families.find((f) => f.key === 'l' && f.peer_family);
+  assert.ok(floatPeer, `expected leading-dot float .94 to link peer_family: ${JSON.stringify(analyzed.families)}`);
+  const surfaceFam = analyzed.families.find((f) => f.key === 't' && f.sample.includes('used:') && f.sample.includes('Surface'));
+  assert.ok(surfaceFam, `expected UI-label usage snippet on property family t: ${JSON.stringify(analyzed.families)}`);
+  console.log('PASS analyzeRenamableProperties attaches UI usage snippets and links leading-dot float peers');
+}

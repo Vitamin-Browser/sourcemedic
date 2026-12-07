@@ -202,6 +202,28 @@ def _build_datum(
     return datum
 
 
+def _call_with_retry(fn: Any, *, timeout: float = 1200.0, attempts: int = 3, label: str = "tinker") -> Any:
+    last_err: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn().result(timeout=timeout)
+        except Exception as exc:
+            last_err = exc
+            is_retryable = isinstance(exc, (TimeoutError, ConnectionError, OSError)) or any(
+                tok in type(exc).__name__.lower() or tok in str(exc).lower()
+                for tok in ("timeout", "timed out", "502", "503", "504", "429", "connection", "unavailable")
+            )
+            if not is_retryable or attempt >= attempts:
+                raise
+            wait_s = min(60.0, 5.0 * attempt)
+            print(
+                json.dumps({"event": "retry", "label": label, "attempt": attempt, "wait_s": wait_s, "error": f"{type(exc).__name__}: {exc}"}),
+                flush=True,
+            )
+            time.sleep(wait_s)
+    raise RuntimeError(f"{label} failed after {attempts} attempts: {last_err}")
+
+
 def _eval_dev_loss(
     tc: Any,
     dev_rows: list[dict[str, Any]],
@@ -226,7 +248,7 @@ def _eval_dev_loss(
     total_w = 0.0
     for i in range(0, len(datums), 8):
         chunk = datums[i : i + 8]
-        fwd = tc.forward(chunk, loss_fn="cross_entropy").result(timeout=420.0)
+        fwd = _call_with_retry(lambda c=chunk: tc.forward(c, loss_fn="cross_entropy"), timeout=900.0, attempts=3, label="dev_forward")
         m = fwd.metrics or {}
         total_loss += float(m.get("loss:sum", 0.0))
         chunk_w = float(m.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in chunk)
@@ -241,6 +263,9 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
     from tinker_cookbook.renderers import TrainOnWhat, get_renderer
     from tinker_cookbook.tokenizer_utils import get_tokenizer
 
+    if ":free" not in str(args.model) and not getattr(args, "allow_paid", False):
+        raise RuntimeError(f"Refusing non-free model {args.model!r} without --allow-paid")
+
     load_api_key()
     t0 = time.time()
     tokenizer = get_tokenizer(args.model)
@@ -253,25 +278,36 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
     train_on_what = TrainOnWhat.LAST_ASSISTANT_MESSAGE
 
     sc = tinker.ServiceClient()
+    rc = sc.create_rest_client()
     if args.init_state:
-        tc = sc.create_training_client_from_state_with_optimizer(args.init_state).result(timeout=180.0)
+        tc = _call_with_retry(
+            lambda: sc.create_training_client_from_state_with_optimizer(args.init_state),
+            timeout=600.0,
+            label="resume_state",
+        )
     else:
-        tc = sc.create_lora_training_client(base_model=args.model, rank=args.rank).result(timeout=180.0)
+        tc = _call_with_retry(
+            lambda: sc.create_lora_training_client(base_model=args.model, rank=args.rank),
+            timeout=600.0,
+            label="create_lora",
+        )
 
     rng = random.Random(args.seed)
     order = list(train_rows)
     total_steps = math.ceil((len(order) * args.epochs) / args.batch_size)
     step = 0
+    resume_step = max(0, int(getattr(args, "resume_step", 0) or 0))
     history: list[dict[str, Any]] = []
 
     dev_start = _eval_dev_loss(
         tc, dev_rows, renderer, effort=args.effort, max_seq_tokens=args.max_seq_tokens, train_on_what=train_on_what
     )
-    print(json.dumps({"event": "dev_eval", "step": 0, "dev_nll": dev_start}), flush=True)
+    print(json.dumps({"event": "dev_eval", "step": resume_step, "dev_nll": dev_start}), flush=True)
 
     dev_best = dev_start if dev_start is not None else float("inf")
     best_sampler_path: str | None = None
     best_state_path: str | None = None
+    last_mid_state_path: str | None = None
     dev_ep = dev_start
 
     for epoch in range(args.epochs):
@@ -279,6 +315,8 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
         for i in range(0, len(order), args.batch_size):
             batch = order[i : i + args.batch_size]
             step += 1
+            if step <= resume_step:
+                continue
             datums = []
             for row in batch:
                 d = _build_datum(
@@ -299,8 +337,18 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
                 prog = (step - args.warmup) / max(1, total_steps - args.warmup)
                 lr = args.lr * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
-            fwd = tc.forward_backward(datums, loss_fn="cross_entropy").result(timeout=360.0)
-            tc.optim_step(types.AdamParams(learning_rate=lr)).result(timeout=360.0)
+            fwd = _call_with_retry(
+                lambda d=datums: tc.forward_backward(d, loss_fn="cross_entropy"),
+                timeout=1200.0,
+                attempts=3,
+                label=f"step{step}_fb",
+            )
+            _call_with_retry(
+                lambda cur_lr=lr: tc.optim_step(types.AdamParams(learning_rate=cur_lr)),
+                timeout=1200.0,
+                attempts=3,
+                label=f"step{step}_optim",
+            )
             m = fwd.metrics or {}
             w_sum = float(m.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in datums)
             loss_val = float(m.get("loss:sum", 0.0)) / max(1.0, w_sum)
@@ -322,18 +370,54 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
                 )
                 print(json.dumps({"event": "dev_eval", "epoch": epoch + 1, "step": step, "dev_nll": dev_mid}), flush=True)
 
+            if args.save_every > 0 and step % args.save_every == 0 and step < total_steps:
+                new_mid_state = _call_with_retry(
+                    lambda s=step: tc.save_state(name=f"{args.prefix}-step{s}-state"),
+                    timeout=900.0,
+                    attempts=3,
+                    label=f"step{step}_save_state",
+                ).path
+                print(json.dumps({"event": "mid_checkpoint", "step": step, "state_path": new_mid_state}), flush=True)
+                if last_mid_state_path and last_mid_state_path != new_mid_state:
+                    try:
+                        rc.delete_checkpoint_from_tinker_path(last_mid_state_path).result(timeout=60.0)
+                    except Exception:
+                        pass
+                last_mid_state_path = new_mid_state
+
         dev_ep = _eval_dev_loss(
             tc, dev_rows, renderer, effort=args.effort, max_seq_tokens=args.max_seq_tokens, train_on_what=train_on_what
         )
         print(json.dumps({"event": "dev_eval", "epoch": epoch + 1, "step": step, "dev_nll": dev_ep}), flush=True)
         if args.save_per_epoch and args.epochs > 1 and epoch + 1 < args.epochs and dev_ep is not None and dev_ep < dev_best:
             dev_best = dev_ep
-            best_sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-ep{epoch+1}-sampler").result(timeout=180.0).path
-            best_state_path = tc.save_state(name=f"{args.prefix}-ep{epoch+1}-state").result(timeout=180.0).path
+            best_sampler_path = _call_with_retry(
+                lambda ep=epoch + 1: tc.save_weights_for_sampler(name=f"{args.prefix}-ep{ep}-sampler"),
+                timeout=900.0,
+                label="ep_sampler",
+            ).path
+            best_state_path = _call_with_retry(
+                lambda ep=epoch + 1: tc.save_state(name=f"{args.prefix}-ep{ep}-state"),
+                timeout=900.0,
+                label="ep_state",
+            ).path
             print(json.dumps({"event": "epoch_checkpoint", "epoch": epoch + 1, "dev_nll": dev_ep, "sampler_path": best_sampler_path, "state_path": best_state_path}), flush=True)
 
-    sampler_path = tc.save_weights_for_sampler(name=f"{args.prefix}-sampler").result(timeout=360.0).path
-    state_path = tc.save_state(name=f"{args.prefix}-state").result(timeout=360.0).path
+    sampler_path = _call_with_retry(
+        lambda: tc.save_weights_for_sampler(name=f"{args.prefix}-sampler"),
+        timeout=900.0,
+        label="final_sampler",
+    ).path
+    state_path = _call_with_retry(
+        lambda: tc.save_state(name=f"{args.prefix}-state"),
+        timeout=900.0,
+        label="final_state",
+    ).path
+    if last_mid_state_path and last_mid_state_path != state_path:
+        try:
+            rc.delete_checkpoint_from_tinker_path(last_mid_state_path).result(timeout=60.0)
+        except Exception:
+            pass
     result = {
         "ok": True,
         "prefix": args.prefix,
@@ -370,6 +454,9 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--warmup", type=int, default=8)
     ap.add_argument("--eval-every", type=int, default=40, help="Run mid-epoch dev NLL check every N steps (0 = epoch end only)")
+    ap.add_argument("--save-every", type=int, default=0, help="Save rolling mid-run resumable state checkpoint every N steps (prunes previous mid-run state)")
+    ap.add_argument("--resume-step", type=int, default=0, help="Skip batches <= resume-step when resuming from --init-state")
+    ap.add_argument("--allow-paid", action="store_true", help="Explicit opt-in required to use any non-:free Tinker model")
     ap.add_argument("--save-per-epoch", action="store_true", help="Save intermediate epoch checkpoints if dev_nll improves")
     ap.add_argument("--effort", type=float, default=0.0, help="TmlV0 reasoning effort (0.0 = no reasoning)")
     ap.add_argument("--max-seq-tokens", type=int, default=12288)
