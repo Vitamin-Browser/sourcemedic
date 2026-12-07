@@ -487,15 +487,14 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
     for idx, r in enumerate(rows):
         r.setdefault("id", f"{r.get('repo','r')}:{r.get('cluster_id','c')}:{idx}")
-    curriculum = FrontierCurriculum(rows, base_weight=lambda r: 1.4 if r.get("screenshot_path") else 1.0)
+    curriculum = FrontierCurriculum(rows, base_weight=lambda r: 1.4 if r.get("screenshot_path") else 1.0, seed=args.seed)
     rpc = get_rpc_pool(size=max(2, args.rpc_workers))
-    rng = random.Random(args.seed)
 
     history: list[dict[str, Any]] = []
     for step in range(1, args.steps + 1):
         # Use ephemeral anonymous sampler (`name=None`) so intermediate steps consume 0 GB persistent quota!
         sampler = tc.save_weights_and_get_sampling_client().result(timeout=180.0)
-        batch = curriculum.sample_batch(args.batch_size, rng=rng)
+        batch = curriculum.sample_batch(args.batch_size)
 
         datums: list[Any] = []
         p1_rewards: list[float] = []
