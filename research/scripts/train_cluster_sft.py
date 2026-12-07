@@ -50,7 +50,8 @@ def load_and_filter_rows(
     extra_jsonl: Path | None = None,
     extra_target_share: float = 0.45,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    raw = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+    with path.open("r", encoding="utf-8") as fh:
+        raw = [json.loads(l) for l in fh if l.strip()]
     kept: list[dict[str, Any]] = []
     dropped_len = 0
     missing_shots = 0
@@ -76,7 +77,8 @@ def load_and_filter_rows(
     primary = _keep(raw, "primary")
     extra: list[dict[str, Any]] = []
     if extra_jsonl and extra_jsonl.is_file():
-        extra_raw = [json.loads(l) for l in extra_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+        with extra_jsonl.open("r", encoding="utf-8") as fh_ex:
+            extra_raw = [json.loads(l) for l in fh_ex if l.strip()]
         extra = _keep(extra_raw, "fixup")
 
     kept = primary + extra

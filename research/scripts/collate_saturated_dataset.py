@@ -41,12 +41,13 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     out: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                pass
+    with path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
     return out
 
 
@@ -84,6 +85,15 @@ def _clean_row(
         stats["drop_long_prompt"] += 1
         return None
     nr, tgt = _normalize_target_bare_props(row)
+    # Sanitize internal build-directory prefixes out of module_path (`reconstructed/__map_src__/m0/...`, `sourcemedic-v2-...`)
+    mp = str(tgt.get("module_path") or "").strip()
+    if mp:
+        mp = re.sub(r"^(?:reconstructed/__map_src__/m\d+/|__map_src__/m\d+/|sourcemedic-v2-[^/]+/|v2-web-apps-v2/)+", "", mp)
+        mp = re.sub(r"^(?:v2-web-apps-v2/)+", "", mp)
+        if mp != tgt.get("module_path"):
+            tgt["module_path"] = mp or "src/app.js"
+            nr["assistant_target"] = json.dumps(tgt, ensure_ascii=False)
+            nr["module_path"] = tgt["module_path"]
     if len(nr["assistant_target"]) > max_target_chars:
         stats["drop_long_target"] += 1
         return None
@@ -115,8 +125,8 @@ def _row_key(r: dict[str, Any]) -> tuple[str, str, str, str, float]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--v5-cluster-dirs", default=".local/sourcemedic-oss-v5-clusters,.local/sourcemedic-oss-v5b-clusters")
-    ap.add_argument("--cot-jsonls", default=".local/sourcemedic-v5-dataset/cot_inkling2_small.jsonl,.local/sourcemedic-v2-4-dataset/cot_distilled.jsonl")
+    ap.add_argument("--v5-cluster-dirs", default=".local/sourcemedic-oss-webapps-props-clusters,.local/sourcemedic-oss-v5-clusters,.local/sourcemedic-oss-v5b-clusters")
+    ap.add_argument("--cot-jsonls", default=".local/sourcemedic-v5-dataset/cot_inkling2_small_webapps.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small_wave5.jsonl,.local/sourcemedic-v2-4-dataset/cot_distilled.jsonl")
     ap.add_argument("--legacy-sft", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset/train.jsonl")
     ap.add_argument("--legacy-fixup", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset/fixup.jsonl")
     ap.add_argument("--dev-dir", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset")

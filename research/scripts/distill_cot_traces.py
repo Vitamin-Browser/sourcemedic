@@ -117,24 +117,27 @@ def main() -> None:
     for fn in ("dev_oss_rewrite.jsonl", "dev_oss_manifest.jsonl", "dev_props_rewrite.jsonl", "dev_props_manifest.jsonl"):
         p = args.dev_dir / fn
         if p.is_file():
-            for l in p.read_text(encoding="utf-8").splitlines():
-                if l.strip():
-                    forbidden.add(str(json.loads(l).get("repo") or ""))
+            with p.open("r", encoding="utf-8") as fh_d:
+                for l in fh_d:
+                    if l.strip():
+                        forbidden.add(str(json.loads(l).get("repo") or ""))
 
-    all_rows = [json.loads(l) for l in args.train_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+    with args.train_jsonl.open("r", encoding="utf-8") as fh_in:
+        all_rows = [json.loads(l) for l in fh_in if l.strip()]
     all_rows = [r for r in all_rows if str(r.get("repo") or "") not in forbidden]
 
     # Prioritize hard clusters: ALL property-bearing + ALL hard compilers (Closure/SWC/js_confuser/obf/webpack5) + diverse OSS
     done_keys: set[tuple[str, str, str, str]] = set()
     if args.resume and args.out.is_file():
-        for l in args.out.read_text(encoding="utf-8").splitlines():
-            if not l.strip():
-                continue
-            try:
-                d = json.loads(l)
-                done_keys.add((str(d.get("repo") or ""), str(d.get("asset") or ""), str(d.get("cluster_id") or ""), str(d.get("cluster_mode") or "")))
-            except Exception:
-                pass
+        with args.out.open("r", encoding="utf-8") as fh_o:
+            for l in fh_o:
+                if not l.strip():
+                    continue
+                try:
+                    d = json.loads(l)
+                    done_keys.add((str(d.get("repo") or ""), str(d.get("asset") or ""), str(d.get("cluster_id") or ""), str(d.get("cluster_mode") or "")))
+                except Exception:
+                    pass
 
     prop_rows = []
     hard_rows = []

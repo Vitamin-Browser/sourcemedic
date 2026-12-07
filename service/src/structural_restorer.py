@@ -835,6 +835,33 @@ class StructuralRestorer:
                 if rank >= known_prop_rank.get(orig, -1):
                     known_prop_names[orig] = new
                     known_prop_rank[orig] = rank
+                # Propagate inline rewrite property renames to linked copy-through peer families of the same mangled key
+                for fid, finfo in family_info.items():
+                    if finfo.get("key") != orig:
+                        continue
+                    u_occs = finfo.get("unit_occs") or {}
+                    if uid not in u_occs:
+                        continue
+                    peer_fid = finfo.get("peer_family")
+                    peers = [peer_fid] if peer_fid and peer_fid in family_info else [
+                        ofid for ofid, oinfo in family_info.items() if oinfo.get("peer_family") == fid
+                    ]
+                    for pfid in peers:
+                        pinfo = family_info.get(pfid)
+                        if not pinfo or pinfo.get("key") != orig or known_prop_rank.get(pfid, 0) >= 2:
+                            continue
+                        p_occs = pinfo.get("unit_occs") or {}
+                        if p_occs:
+                            for f_uid, occs in p_occs.items():
+                                property_renames.setdefault(f"fam|{pfid}|{f_uid}|{orig}", {
+                                    "from": orig, "to": new, "rank": max(1, rank - 1), "unit": f_uid, "family": pfid, "key_occs": occs,
+                                })
+                        else:
+                            property_renames.setdefault(f"fam|{pfid}|{orig}", {
+                                "from": orig, "to": new, "rank": max(1, rank - 1), "family": pfid,
+                            })
+                        known_prop_names.setdefault(pfid, new)
+                        known_prop_rank[pfid] = max(known_prop_rank.get(pfid, 0), max(1, rank - 1))
             # Names given to other units' functions are top-down evidence for them;
             # names given to non-function module-scope bindings (e.g. DOM refs, state vars)
             # are pooled into whole-file scoped renames (gated by `checkWholeFile`).

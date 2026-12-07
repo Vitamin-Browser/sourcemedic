@@ -1051,7 +1051,8 @@ def main() -> None:
     args = ap.parse_args()
     args.allow_tested = not args.static_only
 
-    rows = [json.loads(l) for l in args.dataset.read_text(encoding="utf-8").splitlines() if l.strip()]
+    with args.dataset.open("r", encoding="utf-8") as fh_ds:
+        rows = [json.loads(l) for l in fh_ds if l.strip()]
     if args.score_targets:
         rpc = get_rpc_pool(size=2)
         subset = rows[: args.limit]
