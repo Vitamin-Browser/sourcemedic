@@ -96,7 +96,7 @@ def code_4gram_overlap(thinking: str, target_json: str) -> float:
     return len(z_grams & t_grams) / len(z_grams)
 
 
-def build_answer_only_nll_datum(
+def build_answer_only_nll_input(
     base_msgs: list[dict[str, Any]],
     thinking: str | None,
     target_text: str,
@@ -105,10 +105,9 @@ def build_answer_only_nll_datum(
     effort: float,
     max_seq_tokens: int,
 ) -> tuple[Any | None, int]:
-    """Build a supervised Datum whose loss weights are `1.0` ONLY on `target_text` tokens (0 on prompt & thinking)."""
-    import torch
+    """Build `(ModelInput, n_answer_tokens)` so `SamplingClient.compute_logprobs(..., prompt_logprobs_last_n=n_answer_tokens)`
+    scores strictly the ground-truth `target_text` tokens (zero on prompt & thinking)."""
     from tinker_cookbook.renderers import TrainOnWhat
-    from tinker_cookbook.supervised.common import datum_from_model_input_weights
 
     if thinking:
         full_content: Any = [
@@ -128,17 +127,15 @@ def build_answer_only_nll_datum(
         train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
         effort=effort if thinking else 0.0,
     )
-    if mi_full.length < 4:
+    if mi_full.length < 4 or mi_full.length > max_seq_tokens:
         return None, 0
 
-    # Find exact boundary where `target_text` starts by comparing last text chunk against empty-text version.
     if thinking:
         mi_prefix, _ = renderer.build_supervised_example(
             base_msgs + [{"role": "assistant", "content": empty_content}],
             train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
             effort=effort,
         )
-        # Walk backwards/forwards across matching tokens in the final EncodedTextChunk to pinpoint divergence.
         full_tail = list(getattr(mi_full.chunks[-1], "tokens", []))
         pref_tail = list(getattr(mi_prefix.chunks[-1], "tokens", []))
         div = 0
@@ -147,28 +144,21 @@ def build_answer_only_nll_datum(
             div += 1
         prefix_non_tail_len = sum(c.length for c in mi_full.chunks[:-1])
         y_start = prefix_non_tail_len + div
-        masked_w = torch.zeros_like(w_full)
-        if y_start < len(masked_w):
-            masked_w[y_start:] = w_full[y_start:]
+        n_answer_toks = max(0, mi_full.length - y_start)
     else:
-        masked_w = w_full
+        n_answer_toks = int(round(float(w_full.sum().item())))
 
-    datum = datum_from_model_input_weights(
-        mi_full,
-        masked_w,
-        max_length=max_seq_tokens,
-        reduction="none",
-    )
-    n_answer_toks = int(round(float(sum(datum.loss_fn_inputs["weights"].data))))
     if n_answer_toks <= 0:
         return None, 0
-    return datum, n_answer_toks
+    return mi_full, n_answer_toks
 
 
-def compute_mean_nll(ref_tc: Any, datum: Any, n_tokens: int) -> float:
-    fwd = ref_tc.forward([datum], loss_fn="cross_entropy").result(timeout=180.0)
-    loss_sum = float((fwd.metrics or {}).get("loss:sum", 0.0))
-    return loss_sum / max(1, n_tokens)
+def compute_mean_nll(ref_sampler: Any, mi_full: Any, n_tokens: int) -> float:
+    lps = ref_sampler.compute_logprobs(mi_full, prompt_logprobs_last_n=n_tokens).result(timeout=180.0)
+    vals = [float(x) for x in (lps or []) if x is not None]
+    if not vals:
+        return 0.0
+    return -sum(vals) / len(vals)
 
 
 def compute_reasoning_reward(
@@ -244,12 +234,11 @@ def run_reasoning_rl(args: argparse.Namespace, rows: list[dict[str, Any]]) -> No
     else:
         tc = sc.create_lora_training_client(base_model=args.model, rank=args.rank).result(timeout=180.0)
 
-    # Frozen reference model for `log p_ref(y* | x, z) - log p_ref(y* | x)` (never receives optim_step!)
-    ref_state = args.ref_state or args.init_state
-    if ref_state:
-        ref_tc = sc.create_training_client_from_state(ref_state).result(timeout=180.0)
+    # Frozen reference SamplingClient for `log p_ref(y* | x, z) - log p_ref(y* | x)` (holds 0 training slots!)
+    if args.ref_sampler:
+        ref_sampler = sc.create_sampling_client(model_path=args.ref_sampler).result(timeout=180.0)
     else:
-        ref_tc = sc.create_lora_training_client(base_model=args.model, rank=8).result(timeout=180.0)
+        ref_sampler = tc.save_weights_and_get_sampling_client().result(timeout=180.0)
 
     rpc = get_rpc_pool(size=2)
     rng = random.Random(args.seed)
@@ -268,20 +257,21 @@ def run_reasoning_rl(args: argparse.Namespace, rows: list[dict[str, Any]]) -> No
         step_ver: list[float] = []
         step_z_len: list[int] = []
 
-        # Submit all sampling futures in parallel across the batch (6x faster, low local RAM!)
+        # Submit all sampling futures + baseline logprob futures in parallel across the batch!
         sample_jobs: list[tuple[dict[str, Any], list[dict[str, Any]], Any, str, Any]] = []
+        base_lp_futs: dict[str, tuple[Any, int]] = {}
         for idx, row in enumerate(batch):
             base_msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
             pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
             if pmi.length > args.max_prompt_tokens:
                 continue
             row_key = f"{row.get('repo')}:{row.get('cluster_id')}:{len(row['messages'])}"
-            if args.w_ll > 0.0 and row_key not in base_nll_cache:
-                base_d, n_toks = build_answer_only_nll_datum(
+            if args.w_ll > 0.0 and row_key not in base_nll_cache and row_key not in base_lp_futs:
+                base_mi, n_toks = build_answer_only_nll_input(
                     base_msgs, None, row["assistant_target"], renderer, effort=0.0, max_seq_tokens=args.max_seq_tokens
                 )
-                if base_d is not None:
-                    base_nll_cache[row_key] = compute_mean_nll(ref_tc, base_d, n_toks)
+                if base_mi is not None:
+                    base_lp_futs[row_key] = (ref_sampler.compute_logprobs(base_mi, prompt_logprobs_last_n=n_toks), n_toks)
             fut = sampler.sample(
                 prompt=pmi,
                 num_samples=args.group_size,
@@ -293,31 +283,42 @@ def run_reasoning_rl(args: argparse.Namespace, rows: list[dict[str, Any]]) -> No
             )
             sample_jobs.append((row, base_msgs, pmi, row_key, fut))
 
+        for rk, (lpfut, _nt) in base_lp_futs.items():
+            lps = lpfut.result(timeout=180.0)
+            vals = [float(x) for x in (lps or []) if x is not None]
+            if vals:
+                base_nll_cache[rk] = -sum(vals) / len(vals)
+
         for row, base_msgs, pmi, row_key, fut in sample_jobs:
             nll_base = base_nll_cache.get(row_key)
             sres = fut.result(timeout=240.0)
 
             seqs = list(sres.sequences)
-            scored: list[dict[str, Any]] = []
+            parsed_seqs = []
+            cond_lp_futs = []
             for seq in seqs:
                 toks = list(seq.tokens)
                 thinking, answer_text = split_thinking_and_text(renderer, toks)
                 z_toks = len(tokenizer.encode(thinking, add_special_tokens=False)) if thinking else 0
+                cfut = None
+                if args.w_ll > 0.0 and nll_base is not None and thinking:
+                    cond_mi, n_cond = build_answer_only_nll_input(
+                        base_msgs, thinking, row["assistant_target"], renderer, effort=args.effort, max_seq_tokens=args.max_seq_tokens
+                    )
+                    if cond_mi is not None:
+                        cfut = ref_sampler.compute_logprobs(cond_mi, prompt_logprobs_last_n=n_cond)
+                parsed_seqs.append((seq, thinking, answer_text, z_toks))
+                cond_lp_futs.append(cfut)
 
+            scored: list[dict[str, Any]] = []
+            for (seq, thinking, answer_text, z_toks), cfut in zip(parsed_seqs, cond_lp_futs):
                 ver_res = _score_row_answer(row, answer_text, rpc, allow_tested=not args.static_only)
                 ll_gain = 0.0
-                if args.w_ll > 0.0 and nll_base is not None and thinking:
-                    cond_d, n_cond = build_answer_only_nll_datum(
-                        base_msgs,
-                        thinking,
-                        row["assistant_target"],
-                        renderer,
-                        effort=args.effort,
-                        max_seq_tokens=args.max_seq_tokens,
-                    )
-                    if cond_d is not None:
-                        nll_cond = compute_mean_nll(ref_tc, cond_d, n_cond)
-                        ll_gain = nll_base - nll_cond
+                if cfut is not None and nll_base is not None:
+                    clps = cfut.result(timeout=180.0)
+                    cvals = [float(x) for x in (clps or []) if x is not None]
+                    if cvals:
+                        ll_gain = nll_base - (-sum(cvals) / len(cvals))
 
                 r_info = compute_reasoning_reward(
                     thinking=thinking,
@@ -427,10 +428,10 @@ def run_dry_check(args: argparse.Namespace, rows: list[dict[str, Any]]) -> None:
     copy_z = json.loads(sample_row["assistant_target"])["units"]
     copy_z_str = "\n".join(str(u.get("code") or "") for u in copy_z.values())
 
-    base_d, n_base = build_answer_only_nll_datum(
+    base_mi, n_base = build_answer_only_nll_input(
         base_msgs, None, sample_row["assistant_target"], renderer, effort=0.0, max_seq_tokens=args.max_seq_tokens
     )
-    cond_d, n_cond = build_answer_only_nll_datum(
+    cond_mi, n_cond = build_answer_only_nll_input(
         base_msgs, good_z, sample_row["assistant_target"], renderer, effort=args.effort, max_seq_tokens=args.max_seq_tokens
     )
     good_r = compute_reasoning_reward(
@@ -477,8 +478,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dataset", required=True, type=Path, help="Fixup JSONL (`fixup_train.jsonl`) or cluster `train.jsonl`")
     ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--init-state", default=None, help="Policy init Tinker state (Stage 1 / Stage 1b SFT state)")
-    ap.add_argument("--ref-state", default=None, help="Frozen reference Tinker state for `log p_ref(y* | x, z)` (defaults to --init-state)")
+    ap.add_argument("--init-state", default=None, help="Policy init Tinker state (Stage 1b / RL state)")
+    ap.add_argument("--ref-sampler", default=None, help="Frozen reference Tinker sampler URI for `compute_logprobs` (0 extra training slots)")
     ap.add_argument("--prefix", default="sourcemedic-v2-reasoning-fixup-rl")
     ap.add_argument("--distill-out", type=Path, default=None, help="Optional JSONL path to export verified wins for effort=0 distillation")
     ap.add_argument("--rank", type=int, default=32)
