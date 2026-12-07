@@ -474,6 +474,12 @@ function summarize(rows, profileList) {
       mean_completion_tokens: avg((r) => r.completion_tokens || 0),
       mean_total_tokens: avg((r) => r.total_tokens || 0),
       timeouts: sum((r) => (r.timed_out ? 1 : 0)),
+      repair_calls: sum((r) => r.repair_calls || 0),
+      rename_check_passed: sum((r) => ((r.verification || {}).rename_check === 'passed' ? 1 : 0)),
+      units_by_tier: list.reduce((acc, r) => {
+        for (const [k, v] of Object.entries((r.verification || {}).units || {})) acc[k] = (acc[k] || 0) + v;
+        return acc;
+      }, {}),
     };
   };
 
@@ -614,6 +620,7 @@ await writeFile(join(outDir, 'summary.json'), JSON.stringify({
   assets: items.length,
   harnesses,
   summary,
-  rows: allRows,
 }, null, 2) + '\n');
+// Per-case rows name corpus cases (some private): kept apart, so summary.json is safe to publish.
+await writeFile(join(outDir, 'rows.jsonl'), allRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
 console.log(JSON.stringify(summary, null, 2));
