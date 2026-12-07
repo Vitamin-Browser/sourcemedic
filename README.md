@@ -150,9 +150,9 @@ docker run --rm -p 127.0.0.1:47822:47822 sourcemedic --mock-mode
 
 Mock mode runs native map validation and Layer-1 deterministic lifting end-to-end with no model credentials required.
 
-**Option B — Full Agentic Recovery (with an inference server):**
+**Option B — Full Agentic Recovery (vLLM / Hugging Face, Tinker, Ollama, or API):**
 
-Connect SourceMedic to any vLLM, SGLang, OpenAI-compatible, Google Gemini (`--backend gemini`), `llama.cpp`, Ollama, or Tinker backend:
+SourceMedic auto-detects your backend (`--backend auto`) and served model (`GET /v1/models`) so setup takes two commands:
 
 ```sh
 cd service
@@ -160,13 +160,23 @@ npm ci
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 
-.venv/bin/python serve.py \
-  --backend vllm \
-  --base-url http://127.0.0.1:8000 \
-  --model YOUR_SERVED_MODEL
+# Local GPU via vLLM (defaults to http://127.0.0.1:8000 and auto-detects the served model):
+.venv/bin/python serve.py --base-url http://127.0.0.1:8000
+
+# Or zero-GPU hosted inference on Tinker (requires requirements-tinker.txt + TINKER_API_KEY):
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
+
+# Or Google Gemini / Ollama / llama.cpp / OpenAI-compatible:
+GEMINI_API_KEY=... .venv/bin/python serve.py --backend gemini --model gemini-2.5-flash
 ```
 
-> **Model status:** SourceMedic's fine-tuned **Athelas** checkpoint and its Hugging Face release are currently in progress. Until release, point `--backend` at your own vLLM / OpenAI-compatible / Gemini (`GEMINI_API_KEY`) / `llama.cpp` / Ollama server (or Tinker with `--allow-base-model`; see [deployment guide](docs/deployment.md)).
+With Docker Compose (`--profile vllm` for a local GPU sidecar defaulting to `Vitamin-Browser/athelas-26b`, or `--profile tinker` for hosted Tinker):
+
+```sh
+SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
+```
+
+> **Model status:** SourceMedic's fine-tuned **Athelas-26B** Hugging Face release (`Vitamin-Browser/athelas-26b`) is imminent. Everything above is pre-wired for it; until the weights upload completes, point `--base-url` / `--model` at any vLLM / OpenAI-compatible / Gemini (`GEMINI_API_KEY`) / `llama.cpp` / Ollama server, or run Tinker with `--checkpoint` / `--allow-base-model` (see [deployment guide](docs/deployment.md)).
 
 ### 2. Map a Live App, Build Directory, or Script
 

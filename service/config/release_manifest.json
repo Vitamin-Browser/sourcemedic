@@ -1,5 +1,17 @@
 {
   "checkpoints": {
     "athelas-26b": "tinker://0d6ba1fe-6759-5f16-88eb-b70b1e7d409b:train:0/sampler_weights/athelas-v2-2-rl-sampler"
+  },
+  "huggingface": {
+    "repo": "Vitamin-Browser/athelas-26b",
+    "revision": null,
+    "adapter_repo": "Vitamin-Browser/athelas-26b-lora",
+    "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
+    "status": "pending"
+  },
+  "defaults": {
+    "effort": 0.0,
+    "cluster_mode": "auto",
+    "max_tokens": 8192
   }
 }

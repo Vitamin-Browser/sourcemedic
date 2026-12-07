@@ -172,5 +172,88 @@ class IsolationSelfCheckTests(unittest.TestCase):
         self.assertTrue(result.get("node") if result["available"] else result.get("error"))
 
 
+class ReleaseErgonomicsTests(unittest.TestCase):
+    def test_backend_auto_resolution_and_model_release_helpers(self):
+        from model_release import resolve_athelas_checkpoint, resolve_default_effort, resolve_hf_model
+
+        self.assertEqual(resolve_hf_model(), "Vitamin-Browser/athelas-26b")
+        self.assertEqual(resolve_default_effort(), 0.0)
+        with patch.dict("os.environ", {"SOURCEMEDIC_CHECKPOINT": "tinker://custom/ckpt"}, clear=False):
+            self.assertEqual(resolve_athelas_checkpoint(), "tinker://custom/ckpt")
+
+        clean_env = {"TINKER_API_KEY": "", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "OPENAI_API_KEY": "", "SOURCEMEDIC_CHECKPOINT": "", "TINKER_CHECKPOINT": ""}
+        with patch.dict("os.environ", clean_env, clear=False):
+            self.assertEqual(server._resolve_backend("auto"), "vllm")
+            self.assertEqual(server._resolve_backend("auto", base_url="http://127.0.0.1:8000"), "vllm")
+            self.assertEqual(server._resolve_backend("auto", checkpoint="tinker://x"), "tinker")
+        with patch.dict("os.environ", {**clean_env, "TINKER_API_KEY": "tk"}, clear=False):
+            self.assertEqual(server._resolve_backend("auto"), "tinker")
+        with patch.dict("os.environ", {**clean_env, "GEMINI_API_KEY": "gk"}, clear=False):
+            self.assertEqual(server._resolve_backend("auto"), "gemini")
+
+    def test_vllm_model_auto_discovery_and_staged_400_fallback_preserves_json_schema(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from guided_inference import UnifiedModelClient
+
+        seen_payloads = []
+
+        class StrictVllmFixture(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == "/v1/models":
+                    raw = json.dumps({"data": [{"id": "other-model"}, {"id": "Vitamin-Browser/athelas-26b"}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen_payloads.append(req)
+                # Reject chat_template_kwargs and logprobs, but accept strict json_schema!
+                if "chat_template_kwargs" in req or "logprobs" in req:
+                    raw = b'{"error":"unsupported field"}'
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                raw = json.dumps({
+                    "choices": [{"message": {"content": json.dumps({"ok": True})}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), StrictVllmFixture)
+        threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        client = UnifiedModelClient(backend="vllm", model="auto", base_url=base_url, effort=0.0)
+        self.assertEqual(client.model, "Vitamin-Browser/athelas-26b")
+        schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
+        out = client.sample_json(messages=[{"role": "user", "content": "hi"}], json_schema=schema)
+        self.assertEqual(out[0]["parsed"], {"ok": True})
+        # Staged fallback: 1) initial with chat_template_kwargs+logprobs, 2) without chat_template_kwargs, 3) without logprobs BUT keeping strict json_schema!
+        self.assertEqual(len(seen_payloads), 3)
+        self.assertIn("chat_template_kwargs", seen_payloads[0])
+        self.assertNotIn("chat_template_kwargs", seen_payloads[1])
+        self.assertIn("logprobs", seen_payloads[1])
+        self.assertNotIn("logprobs", seen_payloads[2])
+        self.assertEqual(seen_payloads[2]["response_format"]["type"], "json_schema")
+
+
 if __name__ == "__main__":
     unittest.main()

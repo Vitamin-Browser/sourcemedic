@@ -296,13 +296,16 @@ class UnifiedManifestClient:
         # Retries of an HTTP backend on 429/5xx and network errors, with backoff. A pass-through
         # (whose own caller retries) sets 0 so overload reaches the caller at once.
         self.max_retries = int(os.environ.get("SOURCEMEDIC_HTTP_RETRIES", "5") if max_retries is None else max_retries)
-        self.model = model
         self.checkpoint = checkpoint
         raw_base = str(base_url or "").strip().rstrip("/")
         if self.backend == "gemini" and (not raw_base or raw_base == "http://127.0.0.1:8080"):
             raw_base = "https://generativelanguage.googleapis.com"
         elif self.backend == "openai" and (not raw_base or raw_base == "http://127.0.0.1:8080"):
             raw_base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com").rstrip("/")
+        elif self.backend in ("vllm", "sglang") and not raw_base:
+            raw_base = "http://127.0.0.1:8000"
+        elif self.backend == "ollama" and not raw_base:
+            raw_base = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
         self.base_url = raw_base or "http://127.0.0.1:8080"
         resolved_key = str(api_key or "").strip()
         if not resolved_key and self.backend == "gemini":
@@ -312,6 +315,12 @@ class UnifiedManifestClient:
         self.api_key = resolved_key
         if self.backend == "gemini" and not self.api_key:
             raise ValueError("Gemini backend requires --api-key or GEMINI_API_KEY / GOOGLE_API_KEY")
+        raw_model = str(model or "").strip()
+        if self.backend in ("vllm", "sglang", "openai", "llamacpp") and (not raw_model or raw_model.lower() == "auto"):
+            raw_model = self._discover_served_model() or "Vitamin-Browser/athelas-26b"
+        elif self.backend == "ollama" and (not raw_model or raw_model.lower() == "auto"):
+            raw_model = "athelas-26b"
+        self.model = raw_model or "thinkingmachines/Inkling-2-Mini:peft:65536:free"
         self.effort = effort
         raw_t = os.environ.get("TINKER_RPC_TIMEOUT_S", "60")
         default_timeout = float(raw_t) if str(raw_t).strip() else 60.0
@@ -349,7 +358,38 @@ class UnifiedManifestClient:
             self._stop_seqs = self._renderer.get_stop_sequences()
             self._sc = tinker.ServiceClient()
             kw = {"model_path": self.checkpoint} if self.checkpoint else {"base_model": self.model}
-            self._sampler = self._sc.create_sampling_client(**kw).result(timeout=self.tinker_timeout_s)
+            try:
+                self._sampler = self._sc.create_sampling_client(**kw).result(timeout=self.tinker_timeout_s)
+            except Exception as exc:
+                if self.checkpoint:
+                    raise RuntimeError(
+                        f"Failed to load Tinker checkpoint {self.checkpoint!r}: {exc}. "
+                        "Verify TINKER_API_KEY and access to this checkpoint, or pass --checkpoint <your-tinker-uri>, "
+                        "--allow-base-model, or --backend vllm with the Hugging Face model."
+                    ) from exc
+                raise
+
+    def _discover_served_model(self) -> str:
+        """Query `{base_url}/v1/models` once so `--backend vllm` works without repeating `--model`."""
+        models_url = f"{self.base_url}/models" if self.base_url.endswith(("/v1", "/openai")) else f"{self.base_url}/v1/models"
+        headers = {"Accept": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(models_url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            items = data.get("data") if isinstance(data, dict) else None
+            if isinstance(items, list):
+                ids = [str(it.get("id") or "").strip() for it in items if isinstance(it, dict) and it.get("id")]
+                if ids:
+                    for mid in ids:
+                        if "athelas" in mid.lower():
+                            return mid
+                    return ids[0]
+        except Exception:
+            pass
+        return ""
 
     def close(self) -> None:
         if self._sc is not None:
@@ -406,6 +446,15 @@ class UnifiedManifestClient:
         if self.base_url.endswith(("/v1", "/openai")):
             return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
+
+    def _openai_reasoning_effort(self) -> str | None:
+        if self.effort <= 0:
+            return None
+        if self.effort <= 0.35:
+            return "low"
+        if self.effort <= 0.7:
+            return "medium"
+        return "high"
 
     def _gemini_thinking_level(self) -> str | None:
         if self.effort <= 0:
@@ -563,22 +612,53 @@ class UnifiedManifestClient:
             }
             if top_logprobs and int(top_logprobs) > 0:
                 payload["top_logprobs"] = min(20, int(top_logprobs))
+            if self.backend in ("vllm", "sglang"):
+                payload["chat_template_kwargs"] = {"enable_thinking": bool(self.effort > 0)}
+                r_eff = self._openai_reasoning_effort()
+                if r_eff:
+                    payload["reasoning_effort"] = r_eff
+            elif self.effort > 0:
+                r_eff = self._openai_reasoning_effort()
+                if r_eff:
+                    payload["reasoning_effort"] = r_eff
             if json_schema:
                 payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": "rename_manifest", "strict": True, "schema": json_schema},
                 }
             endpoint = self._chat_completions_url()
+            # Staged 400 fallback: preserve strict json_schema (xgrammar/llguidance) even when
+            # a server rejects chat_template_kwargs, reasoning_effort, or logprobs.
+            attempt_payload = dict(payload)
             try:
-                data = self._http_post_json(endpoint, payload)
+                data = self._http_post_json(endpoint, attempt_payload)
             except RuntimeError as exc:
                 if "HTTP 400" not in str(exc):
                     raise
-                # Some OpenAI-compatible gateways/reasoning models reject `logprobs` or `strict` schema.
-                fallback_payload = {k: v for k, v in payload.items() if k not in ("logprobs", "top_logprobs")}
-                if json_schema:
-                    fallback_payload["response_format"] = {"type": "json_object"}
-                data = self._http_post_json(endpoint, fallback_payload)
+                if "chat_template_kwargs" in attempt_payload or "reasoning_effort" in attempt_payload:
+                    attempt_payload = {k: v for k, v in attempt_payload.items() if k not in ("chat_template_kwargs", "reasoning_effort")}
+                    try:
+                        data = self._http_post_json(endpoint, attempt_payload)
+                    except RuntimeError as exc2:
+                        if "HTTP 400" not in str(exc2):
+                            raise
+                        attempt_payload = {k: v for k, v in attempt_payload.items() if k not in ("logprobs", "top_logprobs")}
+                        try:
+                            data = self._http_post_json(endpoint, attempt_payload)
+                        except RuntimeError as exc3:
+                            if "HTTP 400" not in str(exc3) or not json_schema:
+                                raise
+                            attempt_payload["response_format"] = {"type": "json_object"}
+                            data = self._http_post_json(endpoint, attempt_payload)
+                else:
+                    attempt_payload = {k: v for k, v in attempt_payload.items() if k not in ("logprobs", "top_logprobs")}
+                    try:
+                        data = self._http_post_json(endpoint, attempt_payload)
+                    except RuntimeError as exc2:
+                        if "HTTP 400" not in str(exc2) or not json_schema:
+                            raise
+                        attempt_payload["response_format"] = {"type": "json_object"}
+                        data = self._http_post_json(endpoint, attempt_payload)
             usage = data.get("usage") or {}
             prompt_tokens = int(usage.get("prompt_tokens") or 0)
             completion_tokens_total = int(usage.get("completion_tokens") or 0)
@@ -691,9 +771,16 @@ class UnifiedManifestClient:
                 payload["grammar"] = gbnf_grammar
             elif json_schema:
                 payload["json_schema"] = json_schema
+            payload["chat_template_kwargs"] = {"enable_thinking": bool(self.effort > 0)}
             out = []
             for _ in range(max(1, num_samples)):
-                data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
+                try:
+                    data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
+                except RuntimeError as exc:
+                    if "HTTP 400" not in str(exc) or "chat_template_kwargs" not in payload:
+                        raise
+                    payload = {k: v for k, v in payload.items() if k != "chat_template_kwargs"}
+                    data = self._http_post_json(f"{self.base_url}/v1/chat/completions", payload)
                 usage = data.get("usage") or {}
                 ch = (data.get("choices") or [{}])[0]
                 msg_obj = ch.get("message") or {}
@@ -716,13 +803,20 @@ class UnifiedManifestClient:
                 "model": self.model,
                 "messages": eff_messages,
                 "stream": False,
+                "think": bool(self.effort > 0),
                 "options": {"temperature": temperature, "num_predict": max_tokens},
             }
             if json_schema:
                 payload["format"] = json_schema
             out = []
             for _ in range(max(1, num_samples)):
-                data = self._http_post_json(f"{self.base_url}/api/chat", payload)
+                try:
+                    data = self._http_post_json(f"{self.base_url}/api/chat", payload)
+                except RuntimeError as exc:
+                    if "HTTP 400" not in str(exc) or "think" not in payload:
+                        raise
+                    payload = {k: v for k, v in payload.items() if k != "think"}
+                    data = self._http_post_json(f"{self.base_url}/api/chat", payload)
                 txt = ((data.get("message") or {}).get("content")) or ""
                 obj, ok = parse_manifest_json(txt)
                 out.append({"manifest": obj, "json_ok": ok, "confidences": {},

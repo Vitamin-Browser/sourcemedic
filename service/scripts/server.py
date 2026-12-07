@@ -33,10 +33,40 @@ from map_service import (  # noqa: E402
     PayloadTooLargeError,
     check_runtime_isolation,
 )
-from model_release import resolve_athelas_checkpoint  # noqa: E402
+from model_release import (  # noqa: E402
+    DEFAULT_TINKER_BASE_MODEL,
+    resolve_athelas_checkpoint,
+    resolve_default_effort,
+    resolve_hf_model,
+)
 
 SERVICE_NAME = "sourcemedic"
-DEFAULT_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
+DEFAULT_MODEL = DEFAULT_TINKER_BASE_MODEL
+
+
+def _resolve_backend(raw_backend: str, *, base_url: str = "", checkpoint: str = "") -> str:
+    b = str(raw_backend or "auto").strip().lower()
+    if b and b != "auto":
+        return b
+    if base_url:
+        return "vllm"
+    if checkpoint or os.environ.get("SOURCEMEDIC_CHECKPOINT") or os.environ.get("TINKER_CHECKPOINT") or os.environ.get("TINKER_API_KEY"):
+        return "tinker"
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
+        return "gemini"
+    if os.environ.get("OPENAI_API_KEY"):
+        return "openai"
+    return "vllm"
+
+
+def _default_base_url(backend: str) -> str:
+    if backend in ("vllm", "sglang"):
+        return os.environ.get("SOURCEMEDIC_BASE_URL") or os.environ.get("VLLM_BASE_URL") or "http://127.0.0.1:8000"
+    if backend == "ollama":
+        return os.environ.get("SOURCEMEDIC_BASE_URL") or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434"
+    if backend == "llamacpp":
+        return os.environ.get("SOURCEMEDIC_BASE_URL") or "http://127.0.0.1:8080"
+    return os.environ.get("SOURCEMEDIC_BASE_URL") or ""
 
 
 def _env(name: str, legacy: str | None = None, default: str = "") -> str:
@@ -120,19 +150,12 @@ class ModelServerRuntime:
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.backend = str(args.backend).lower()
-        self.client_backend = _normalize_backend_name(self.backend)
         self.mock_mode = bool(args.mock_mode)
         self.bind_host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1").strip()
         self.is_loopback = self.bind_host in ("127.0.0.1", "localhost", "::1")
         self.inbound_api_key = str(
             getattr(args, "inbound_api_key", "") or _env("API_KEY", "MODEL_API_KEY")
         ).strip()
-        self.base_model = str(args.model or DEFAULT_MODEL)
-        self.base_url = str(args.base_url or "http://127.0.0.1:8080")
-        self.api_key = str(args.api_key or "")
-        self.effort = float(getattr(args, "effort", 0.0) or 0.0)
-        self.max_tokens = max(256, int(getattr(args, "max_tokens", 2048) or 2048))
         self.release_manifest_path = str(getattr(args, "release_manifest", "") or "")
         self.release_manifest: dict[str, Any] | None = None
         if self.release_manifest_path and Path(self.release_manifest_path).is_file():
@@ -140,7 +163,30 @@ class ModelServerRuntime:
                 self.release_manifest = json.loads(Path(self.release_manifest_path).read_text(encoding="utf-8"))
             except Exception:
                 self.release_manifest = None
-        self.checkpoint = str(args.athelas_checkpoint or "")
+        raw_base_url = str(getattr(args, "base_url", "") or os.environ.get("SOURCEMEDIC_BASE_URL") or "").strip()
+        raw_ckpt = str(getattr(args, "athelas_checkpoint", "") or "").strip()
+        self.backend = _resolve_backend(str(getattr(args, "backend", "auto") or "auto"), base_url=raw_base_url, checkpoint=raw_ckpt)
+        self.client_backend = _normalize_backend_name(self.backend)
+        self.base_url = raw_base_url or _default_base_url(self.client_backend)
+        self.api_key = str(getattr(args, "api_key", "") or os.environ.get("SOURCEMEDIC_UPSTREAM_API_KEY") or "").strip()
+        raw_model = str(getattr(args, "model", "") or os.environ.get("SOURCEMEDIC_MODEL") or "").strip()
+        if raw_model:
+            self.base_model = raw_model
+        elif self.client_backend == "tinker":
+            self.base_model = DEFAULT_MODEL
+        elif self.client_backend == "ollama":
+            self.base_model = "athelas-26b"
+        elif self.client_backend in ("vllm", "sglang", "openai", "llamacpp"):
+            self.base_model = "auto"
+        else:
+            self.base_model = resolve_hf_model("", release_manifest=self.release_manifest_path or None)
+        raw_effort = getattr(args, "effort", None)
+        if raw_effort is None:
+            env_eff = os.environ.get("SOURCEMEDIC_EFFORT", "").strip()
+            raw_effort = float(env_eff) if env_eff else None
+        self.effort = resolve_default_effort(raw_effort, release_manifest=self.release_manifest_path or None)
+        self.max_tokens = max(256, int(getattr(args, "max_tokens", 8192) or 8192))
+        self.checkpoint = raw_ckpt
         if not self.mock_mode:
             if self.client_backend == "tinker" and self.base_model != DEFAULT_MODEL and not self.checkpoint:
                 raise ValueError("A custom Tinker model requires an explicit --athelas-checkpoint")
@@ -200,6 +246,10 @@ class ModelServerRuntime:
                     api_key=self.api_key,
                     effort=self.effort,
                 )
+                if self.base_model == "auto" and getattr(self._client, "model", ""):
+                    self.base_model = str(self._client.model)
+                    if hasattr(self, "map_service") and isinstance(self.map_service.provenance, dict):
+                        self.map_service.provenance["base_model"] = self.base_model
             return self._client
 
     def close(self) -> None:
@@ -603,22 +653,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--port", type=int, default=47822, help="Bind port (default: 47822)")
     ap.add_argument(
         "--backend",
-        choices=["tinker", "openai_compat", "openai", "gemini", "vllm", "sglang", "llamacpp", "ollama"],
-        default="tinker",
-        help="Inference backend (default: tinker)",
+        choices=["auto", "tinker", "openai_compat", "openai", "gemini", "vllm", "sglang", "llamacpp", "ollama"],
+        default=os.environ.get("SOURCEMEDIC_BACKEND", "auto"),
+        help="Inference backend (default: auto — uses vllm if --base-url is set, tinker if TINKER_API_KEY/--checkpoint is set, gemini/openai if API keys are set, else vllm on :8000)",
     )
-    ap.add_argument("--model", default=DEFAULT_MODEL, help="Base model identifier, or the served model name for HTTP backends")
+    ap.add_argument("--model", default="", help="Served model name or HF repo (default: auto-detected from /v1/models on HTTP backends -> Vitamin-Browser/athelas-26b; Inkling-2-Mini on Tinker)")
     ap.add_argument("--athelas-only", action="store_true", help=argparse.SUPPRESS)  # accepted for compatibility; always on
-    ap.add_argument("--athelas-checkpoint", "--checkpoint", default="", help="Tinker checkpoint URI for the Athelas adapter")
+    ap.add_argument("--athelas-checkpoint", "--checkpoint", default="", help="Tinker checkpoint URI for the Athelas adapter (or SOURCEMEDIC_CHECKPOINT / TINKER_CHECKPOINT)")
     ap.add_argument("--allow-base-model", action="store_true", help="Explicitly use the unadapted Tinker base when no Athelas checkpoint is supplied")
-    ap.add_argument("--base-url", default="", help="Upstream base URL for openai_compat/vllm/sglang/llamacpp/ollama, without /v1")
-    ap.add_argument("--api-key", default="", help="Optional API key for upstream HTTP backends")
+    ap.add_argument("--base-url", default="", help="Upstream base URL for openai_compat/vllm/sglang/llamacpp/ollama, without /v1 (default: :8000 for vllm/sglang, :8080 for llamacpp, :11434 for ollama)")
+    ap.add_argument("--api-key", default="", help="Optional API key for upstream HTTP backends (or SOURCEMEDIC_UPSTREAM_API_KEY)")
     ap.add_argument(
         "--inbound-api-key",
         default="",
         help="Bearer key required on POST routes (default: $SOURCEMEDIC_API_KEY; open only on loopback when unset)",
     )
-    ap.add_argument("--effort", type=float, default=0.0, help="Reasoning effort (default: 0.0)")
+    ap.add_argument("--effort", type=float, default=None, help="Reasoning effort (default: from release_manifest.json or SOURCEMEDIC_EFFORT, currently 0.0)")
     ap.add_argument("--max-tokens", type=int, default=8192, help="Max generation tokens per cluster (default: 8192)")
     ap.add_argument(
         "--cluster-mode",

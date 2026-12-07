@@ -1,17 +1,24 @@
-# Run SourceMedic against an OpenAI-compatible server (for example vLLM).
+# Run SourceMedic with a local GPU vLLM sidecar (defaults to Vitamin-Browser/athelas-26b):
+#   SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
+# Or connect to an existing OpenAI-compatible server:
 #   SOURCEMEDIC_API_KEY=... SOURCEMEDIC_UPSTREAM_URL=http://host.docker.internal:8000 \
-#   SOURCEMEDIC_MODEL=your-served-model docker compose -f service/compose.yaml up --build
-# Start the optional local vLLM sidecar with `--profile vllm` (needs an NVIDIA GPU and VLLM_MODEL).
+#   docker compose -f service/compose.yaml up --build
+# Or run hosted inference on Tinker (zero local GPU):
+#   SOURCEMEDIC_API_KEY=... TINKER_API_KEY=... \
+#   docker compose -f service/compose.yaml --profile tinker up --build
 services:
   sourcemedic:
     build: .
     image: sourcemedic:local
     command:
-      - --backend=vllm
+      - --backend=${SOURCEMEDIC_BACKEND:-vllm}
       - --base-url=${SOURCEMEDIC_UPSTREAM_URL:-http://vllm:8000}
-      - --model=${SOURCEMEDIC_MODEL:?Set SOURCEMEDIC_MODEL to the served model name}
+      - --model=${SOURCEMEDIC_MODEL:-auto}
     environment:
       SOURCEMEDIC_API_KEY: ${SOURCEMEDIC_API_KEY:?Set SOURCEMEDIC_API_KEY; the service listens on all container interfaces}
+      SOURCEMEDIC_UPSTREAM_API_KEY: ${SOURCEMEDIC_UPSTREAM_API_KEY:-}
+      SOURCEMEDIC_CLUSTER_MODE: ${SOURCEMEDIC_CLUSTER_MODE:-auto}
+      SOURCEMEDIC_EFFORT: ${SOURCEMEDIC_EFFORT:-}
     ports:
       - "127.0.0.1:47822:47822"
     extra_hosts:
@@ -31,10 +38,44 @@ services:
       # - apparmor=unconfined
       # - systempaths=unconfined
 
+  sourcemedic-tinker:
+    profiles: [tinker]
+    build:
+      context: .
+      args:
+        INSTALL_TINKER: "1"
+    image: sourcemedic:tinker
+    command:
+      - --backend=tinker
+    environment:
+      SOURCEMEDIC_API_KEY: ${SOURCEMEDIC_API_KEY:?Set SOURCEMEDIC_API_KEY; the service listens on all container interfaces}
+      TINKER_API_KEY: ${TINKER_API_KEY:?Set TINKER_API_KEY for the Tinker profile}
+      SOURCEMEDIC_CHECKPOINT: ${SOURCEMEDIC_CHECKPOINT:-}
+      SOURCEMEDIC_CLUSTER_MODE: ${SOURCEMEDIC_CLUSTER_MODE:-auto}
+      SOURCEMEDIC_EFFORT: ${SOURCEMEDIC_EFFORT:-}
+    ports:
+      - "127.0.0.1:47822:47822"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
   vllm:
     profiles: [vllm]
     image: vllm/vllm-openai:latest
-    command: ["--model", "${VLLM_MODEL:?Set VLLM_MODEL}", "--served-model-name", "${SOURCEMEDIC_MODEL}"]
+    command:
+      - --model
+      - "${VLLM_MODEL:-Vitamin-Browser/athelas-26b}"
+      - --served-model-name
+      - "${SOURCEMEDIC_MODEL:-Vitamin-Browser/athelas-26b}"
+      - --max-model-len
+      - "${VLLM_MAX_MODEL_LEN:-32768}"
+      - --limit-mm-per-prompt
+      - '{"image":1}'
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
     deploy:
       resources:
         reservations:

@@ -32,22 +32,33 @@ The Tinker backend also needs `requirements-tinker.txt`.
 For isolated runtime verification, provide Linux with Bubblewrap, util-linux
 and enabled unprivileged user namespaces. WASM tooling uses WABT when invoked.
 
-For an existing vLLM-compatible inference server, set the served model name and
-base URL. Use the server root without the `/v1` suffix:
+For an existing vLLM- or SGLang-compatible server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically (falling back to the Hugging Face model pinned in `service/config/release_manifest.json`):
 
 ```sh
-.venv/bin/python serve.py \
-  --backend vllm \
-  --base-url http://127.0.0.1:8000 \
-  --model YOUR_SERVED_MODEL
+# 1. Serve Athelas-26B (once published to Hugging Face) or any compatible model:
+vllm serve Vitamin-Browser/athelas-26b --max-model-len 32768 --limit-mm-per-prompt '{"image":1}'
+
+# 2. Start SourceMedic (auto-detects --backend vllm on :8000 and the served model):
+.venv/bin/python serve.py --base-url http://127.0.0.1:8000
 ```
 
-The upstream needs to support the chat-completions fields used by the service,
-including log probabilities. A compatible endpoint can still propose poor
-names or invalid code, which verification then refuses. Map a small asset with
-`mode: "recovered"` to check the full inference and verification path. On a
-live service, HTTP 200 on the health route confirms the server responds. Model
-`ready` tracks the most recent recovery.
+For zero-GPU hosted inference on **Tinker**, install `requirements-tinker.txt` and export `TINKER_API_KEY`:
+
+```sh
+.venv/bin/python -m pip install -r requirements-tinker.txt
+TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
+```
+
+`--backend tinker` automatically resolves the pinned `tinker://` checkpoint from `service/config/release_manifest.json` (or override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the base model). For local consumer hardware, `--backend ollama` (default `http://127.0.0.1:11434`, `--model athelas-26b`) and `--backend llamacpp` (default `http://127.0.0.1:8080`) work out of the box, and `--backend gemini` reads `GEMINI_API_KEY`.
+
+When `--backend` is omitted (`auto`), SourceMedic selects:
+1. `vllm` if `--base-url` / `SOURCEMEDIC_BASE_URL` is set,
+2. `tinker` if `TINKER_API_KEY` or `--checkpoint` / `SOURCEMEDIC_CHECKPOINT` is set,
+3. `gemini` if `GEMINI_API_KEY` / `GOOGLE_API_KEY` is set,
+4. `openai` if `OPENAI_API_KEY` is set,
+5. otherwise `vllm` against `http://127.0.0.1:8000`.
+
+The upstream needs to support the chat-completions fields used by the service (structured JSON schema; `logprobs` is optional and degrades cleanly without dropping JSON-schema decoding). A compatible endpoint can still propose poor names or invalid code, which verification then refuses. Map a small asset with `mode: "recovered"` to check the full inference and verification path. On a live service, HTTP 200 on the health route confirms the server responds. Model `ready` tracks the most recent recovery.
 
 ## Check runtime isolation
 
@@ -77,9 +88,7 @@ To use an inference server, pass the service arguments in place of
 listens on all interfaces, and requests from outside loopback need a key.
 Build with `--build-arg INSTALL_TINKER=1` for the Tinker backend.
 
-[service/compose.yaml](../service/compose.yaml) runs the service against an
-OpenAI-compatible upstream and has an optional `vllm` profile for a local GPU
-server.
+[service/compose.yaml](../service/compose.yaml) supports three modes: connecting to an external OpenAI-compatible server, starting a local GPU `vllm` sidecar (`--profile vllm`, defaulting to `Vitamin-Browser/athelas-26b`), or running hosted Tinker inference (`--profile tinker`, building with `INSTALL_TINKER=1` and reading `TINKER_API_KEY`).
 
 Docker's default seccomp and AppArmor profiles and its masked `/proc` paths
 stop Bubblewrap from creating its sandbox. The service then reports
@@ -94,13 +103,13 @@ allows `clone`/`unshare` with namespace flags is a narrower alternative.
 
 ## Athelas checkpoint
 
-Training is still in progress. This guide will add the Hugging Face model
-repository and pinned revision, the base model and tokenizer requirements,
-and a tested serving command once the checkpoint is released. Until then the
-default `--backend tinker` resolves the maintainers' checkpoint from
-[service/config/release_manifest.json](../service/config/release_manifest.json),
-which requires Tinker access. Everyone else should use `--backend vllm` or
-another OpenAI-compatible backend as shown above.
+The fine-tuned **Athelas-26B** release (merged Hugging Face weights + LoRA adapter + pinned revision + Tinker sampler URI) is configured centrally in [service/config/release_manifest.json](../service/config/release_manifest.json) and tracked in [service/config/athelas-compatibility.json](../service/config/athelas-compatibility.json). Once the Hugging Face upload is live:
+
+- **vLLM / SGLang / Hugging Face:** `vllm serve Vitamin-Browser/athelas-26b --max-model-len 32768 --limit-mm-per-prompt '{"image":1}'` followed by `python3 service/serve.py` (or `SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up`).
+- **Tinker (hosted):** `TINKER_API_KEY=... python3 service/serve.py --backend tinker` (resolves `checkpoints.athelas-26b` automatically; override with `SOURCEMEDIC_CHECKPOINT` / `--checkpoint`, or pass `--allow-base-model` for the base model).
+- **Ollama / llama.cpp:** Serve the GGUF export and run `python3 service/serve.py --backend ollama --model athelas-26b` or `--backend llamacpp --base-url http://127.0.0.1:8080`.
+
+Until the Hugging Face weights are published, point `--base-url` / `--model` at your own vLLM / OpenAI-compatible / Gemini (`GEMINI_API_KEY`) / Ollama / llama.cpp server, or use Tinker with `--checkpoint` / `--allow-base-model`.
 
 ## Authenticate and set limits
 
