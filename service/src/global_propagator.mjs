@@ -276,32 +276,6 @@ export class GlobalBeliefPropagator {
     const unitToCluster = new Map();
     let clusterIdx = 0;
 
-    // Compact multi-module bundles (e.g. small Webpack 5 apps with <=10 function units & <=5.5KB total code):
-    // keep all function units in one joint cluster so cross-module callers, export getters, and DOM triggers
-    // are visible together in a single pass instead of isolated 2-3 function fragments.
-    const totalTargetChars = orderedUnits.reduce((s, u) => s + (u.code?.length || 0), 0);
-    if (this.partition.modules.length > 1 && orderedUnits.length > 0 && orderedUnits.length <= 10
-        && totalTargetChars <= Math.max(maxClusterChars, 5500)) {
-      const rankedAll = [...orderedUnits].sort(
-        (a, b) => anchorPriority(b, this.engine, this.typeRegistry) - anchorPriority(a, this.engine, this.typeRegistry),
-      );
-      const leadModId = this.unitToModule.get(rankedAll[0].id) || this.partition.modules[0].id;
-      const leadMod = this.moduleById.get(leadModId) || this.partition.modules[0];
-      const cid = `cluster_${clusterIdx++}`;
-      const picked = rankedAll.map(u => u.id);
-      const initPriority = Math.max(...rankedAll.map(u => anchorPriority(u, this.engine, this.typeRegistry)));
-      clusters.push({
-        id: cid,
-        moduleId: leadMod.id,
-        modulePath: leadMod.path,
-        unitIds: picked,
-        totalChars: totalTargetChars,
-        initialPriority: initPriority,
-      });
-      for (const uid of picked) unitToCluster.set(uid, cid);
-      return { clusters, unitToCluster };
-    }
-
     for (const mod of this.partition.modules) {
       const members = mod.unitIds.filter(uid => targetIds.has(uid));
       if (!members.length) continue;
