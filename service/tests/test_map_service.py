@@ -624,6 +624,120 @@ class MapTests(unittest.TestCase):
         self.assertIn(long_html, body2["source_map"]["sourcesContent"][0])
         self.assertEqual(body2["verification"]["units"]["proven"], 1)
 
+    def test_reflection_rewriter_unlocks_name_toString_and_global_accessor_in_map(self):
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        code = (
+            'const root = Function("return this")();\n'
+            'function a(b){return b+1}\n'
+            'console.log(root === globalThis, a.name, a.toString(), a(4));\n'
+        )
+        status, body = self.post(url, {"code": code, "filename": "reflect.js"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["origin"], "recovered")
+        src = body["source_map"]["sourcesContent"][0]
+        self.assertIn("function addOne(amount)", src)
+        self.assertIn("globalThis", src)
+        self.assertIn('(addOne, "a")', src)
+        self.assertEqual(body["verification"]["source_map"], "passed")
+        self.assertEqual(body["verification"]["rename_check"], "passed")
+
+    def test_whole_page_map_propagates_across_files_and_jointly_renames_shared_globals(self):
+        # Consumer `ui.js` calls shared classic global `g(x)` defined in `math.js`, while an inline
+        # `<script>` in `page.html` calls `k()`. `ui.js` must run first, pass its top-down hint +
+        # caller snippet to `math.js`, jointly rename `g` -> `computeArea` in BOTH files, and keep
+        # inline-referenced `k` safely frozen!
+        call_order = []
+        prompts_by_file = {}
+
+        class PageWideUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompt_text = json.dumps(req.get("messages"))
+                schema = ((req.get("response_format") or {}).get("json_schema") or {}).get("schema") or {}
+                unit_ids = list(((schema.get("properties") or {}).get("units") or {}).get("properties", {}).keys())
+                is_ui = any(uid.startswith("ui.js::") for uid in unit_ids)
+                fname = "ui.js" if is_ui else "math.js"
+                call_order.append(fname)
+                prompts_by_file[fname] = prompt_text
+
+                units_out = {}
+                callee_hints = {}
+                for uid in unit_ids:
+                    emitted = uid.split("::", 1)[-1].split("@", 1)[0]
+                    if emitted == "r":
+                        units_out[uid] = {
+                            "restored_name": "renderBox",
+                            "summary": "Renders computed area into DOM",
+                            "code": "function renderBox(box) {\n  return g(box);\n}",
+                        }
+                        callee_hints["g"] = {"name": "computeArea", "role": "Computes rectangle area"}
+                    elif emitted == "g":
+                        units_out[uid] = {
+                            "restored_name": "computeArea",
+                            "summary": "Computes area of rectangle",
+                            "code": "function computeArea(rect) {\n  return rect.w * rect.h;\n}",
+                        }
+                    elif emitted == "k":
+                        units_out[uid] = {
+                            "restored_name": "bootWidget",
+                            "summary": "Inline boot hook",
+                            "code": "function bootWidget() {\n  return 1;\n}",
+                        }
+                    else:
+                        units_out[uid] = {"restored_name": emitted, "summary": emitted, "code": f"function {emitted}() {{}}"}
+
+                reply = {
+                    "module_path": f"src/{fname}",
+                    "module_summary": f"Module {fname}",
+                    "units": units_out,
+                    "type_names": {},
+                    "callee_hints": callee_hints,
+                }
+                raw = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), PageWideUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        math_js = "function g(o){return o.w*o.h}function k(){return 1}\n"
+        ui_js = 'function r(b){return g(b)}console.log(r({w:3,h:4}));\n'
+        page = {"html": "<script>k();</script><div id='out'></div>", "url": "https://example.test/"}
+        status, body = self.post(
+            url,
+            {
+                "assets": [
+                    {"filename": "math.js", "code": math_js},
+                    {"filename": "ui.js", "code": ui_js},
+                ],
+                "page": page,
+            },
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["results"]), 2)
+        math_res, ui_res = body["results"]
+        self.assertEqual(math_res["origin"], "recovered")
+        self.assertEqual(ui_res["origin"], "recovered")
+        # Consumer `ui.js` ran in wave 1 before provider `math.js` in wave 2, and `math.js` saw `ui.js`'s caller + hint!
+        self.assertEqual(call_order[0], "ui.js")
+        self.assertIn("computeArea", prompts_by_file["math.js"])
+        self.assertIn("[ui.js]", prompts_by_file["math.js"])
+        # Shared classic global `g` was jointly renamed to `computeArea` in BOTH files!
+        math_src = math_res["source_map"]["sourcesContent"][0]
+        ui_src = ui_res["source_map"]["sourcesContent"][0]
+        self.assertIn("function computeArea(rect)", math_src)
+        self.assertIn("computeArea(box)", ui_src)
+        # Global `k` referenced by read-only inline `<script>k();</script>` stayed safely frozen!
+        self.assertIn("function k()", math_src)
+        self.assertEqual(math_res["verification"]["source_map"], "passed")
+        self.assertEqual(ui_res["verification"]["source_map"], "passed")
+
 
 if __name__ == "__main__":
     unittest.main()

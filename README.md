@@ -5,7 +5,8 @@
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
-- **Safe property & scope renaming:** Whole-file escape and value-flow analysis renames minified object properties only when objects cannot escape or undergo reflection.
+- **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
+- **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
 - **UI & DOM context:** Optional page HTML and viewport screenshots link buttons, forms, and DOM/JSX listeners directly to handler functions.
 - **Incremental & offline-ready:** Preserves valid shipped maps (`native`), reuses verified recoveries across deploys (`--prior`), and falls back to zero-LLM deterministic deobfuscation and lifting (`normalized`).
 
@@ -133,15 +134,15 @@ Client env vars: `SOURCEMEDIC_URL` (`http://127.0.0.1:47822`), `SOURCEMEDIC_API_
 Shipped JS (+ optional HTML & screenshot)
   │
   ├─► 1. Native Map Check ──────► Valid shipped map? Return unchanged (`native`)
-  ├─► 2. Deterministic Lifting ──► Deobfuscation, constant folding, control-flow & JSX lifting
-  │                                └─► Zero-LLM fallback (`normalized`)
-  ├─► 3. Bundle & UI Indexing ───► DOM/JSX event triggers, call graph, latent structs,
-  │                                known-unit cache/prior lookup, module splitting
-  ├─► 4. Cluster Restore Loop ───► Wave-parallel guided JSON inference (full code rewrite or
+  ├─► 2. Deterministic Lifting ──► Deobfuscation, reflection snapshotting, constant folding,
+  │                                control-flow & JSX lifting (zero-LLM fallback: `normalized`)
+  ├─► 3. Page & UI Indexing ─────► Whole-page value flow, DOM/JSX triggers, cross-file call
+  │                                graph, latent structs, known-unit cache/prior, module cutting
+  ├─► 4. Cluster Restore Loop ───► Wave-parallel guided JSON inference (code rewrite or
   │                                literal-elided rename manifest) → 5-tier verification →
-  │                                located repair turn → cross-cluster symbol propagation
-  └─► 5. Verified Assembly ──────► Whole-file scope & property-escape check + optional runtime
-                                   parity + byte-validated Source Map v3 (`recovered`)
+  │                                repair turn → intra- & cross-file belief propagation
+  └─► 5. Verified Assembly ──────► Whole-page joint global, property & export renaming +
+                                   optional runtime parity + byte-validated Source Map v3 (`recovered`)
 ```
 
 ### Verification Ladder & Zero-LLM Coverage

@@ -1625,3 +1625,558 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
     issues: [],
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Whole-Page / Cross-File Analysis & Joint Global Renaming
+// ---------------------------------------------------------------------------------------------
+
+const BUILTIN_GLOBALS = new Set((
+  'window document globalThis self console Math Object Array String Number Boolean Symbol BigInt ' +
+  'Function Promise Map Set WeakMap WeakSet RegExp Date Error TypeError RangeError SyntaxError ' +
+  'JSON Intl Reflect Proxy URL URLSearchParams fetch Headers Request Response Event CustomEvent ' +
+  'Element HTMLElement Node NodeList localStorage sessionStorage navigator location history ' +
+  'performance crypto setTimeout clearTimeout setInterval clearInterval requestAnimationFrame ' +
+  'cancelAnimationFrame queueMicrotask atob btoa encodeURI decodeURI encodeURIComponent ' +
+  'decodeURIComponent parseInt parseFloat isNaN isFinite module exports require process Buffer global'
+).split(' '));
+
+/**
+ * Extract identifier names referenced inside HTML inline event-handler attributes
+ * (`onclick="foo()"`, `onsubmit="return bar(event)"`, etc.) so read-only HTML references
+ * are never broken by joint cross-file global renaming.
+ */
+function extractHtmlInlineHandlerRefs(html = '') {
+  const refs = new Set();
+  const str = String(html || '');
+  if (!str) return refs;
+  const attrRe = /\bon[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  let m;
+  while ((m = attrRe.exec(str))) {
+    const expr = m[1] ?? m[2] ?? '';
+    const ast = parse(`function __h(event){${expr}}`);
+    if (!ast) continue;
+    const g = scriptGlobals(expr);
+    for (const name of g.free || []) refs.add(name);
+    for (const name of g.declared || []) refs.add(name);
+  }
+  return refs;
+}
+
+/**
+ * Resolve an ES module specifier (`./math.js`, `./math`, `../utils/fmt`) against the page's file list.
+ */
+function resolveModuleTarget(specifier, fromPath, paths) {
+  if (!specifier || !specifier.startsWith('.')) return -1;
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const baseParts = norm(fromPath).split('/');
+  baseParts.pop();
+  for (const part of specifier.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') baseParts.pop();
+    else baseParts.push(part);
+  }
+  const joined = baseParts.join('/');
+  const candidates = new Set([
+    joined,
+    `${joined}.js`,
+    `${joined}.mjs`,
+    `${joined}.ts`,
+    `${joined}.tsx`,
+    `${joined}.jsx`,
+    `${joined}/index.js`,
+  ]);
+  for (let i = 0; i < paths.length; i++) {
+    const np = norm(paths[i]);
+    if (candidates.has(np)) return i;
+  }
+  const targetBase = joined.split('/').pop();
+  if (targetBase) {
+    const matches = [];
+    for (let i = 0; i < paths.length; i++) {
+      const b = norm(paths[i]).split('/').pop();
+      if (b === targetBase || b === `${targetBase}.js` || b === `${targetBase}.mjs`) matches.push(i);
+    }
+    if (matches.length === 1) return matches[0];
+  }
+  return -1;
+}
+
+/**
+ * Page-wide safe property family discovery across ALL scripts of an app (editable + read-only).
+ * Unlike single-file `analyzeRenamableProperties`, objects allocated in File A and consumed in
+ * File B stay inside the closed app boundary and surface in `byFileUnit` BEFORE LLM inference.
+ */
+export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], { budget = 20_000_000, cap = 96 } = {}) {
+  const empty = { families: [], byFileUnit: files.map(() => ({})) };
+  if (!Array.isArray(files) || !files.length) return empty;
+  const asts = files.map((f) => parse(String(f?.code || '')));
+  const bases = [];
+  let total = 0;
+  for (const f of files) {
+    bases.push(total);
+    total += String(f?.code || '').length + 1;
+  }
+  const fileAt = (pos) => {
+    let lo = 0;
+    let hi = files.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (bases[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  const programs = [];
+  files.forEach((f, i) => {
+    if (!asts[i]) return;
+    const ast = parseAt(String(f.code || ''), bases[i]);
+    if (ast) programs.push({ ast, path: f.path ?? null });
+  });
+  if (!programs.length) return empty;
+
+  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), jsxAttributes: new Set() }));
+  if (!infos.some((info) => info.sites.some((s) => looksMangledProp(s.name)))) return empty;
+
+  const flow = analyzeValueFlow(programs, { closed: files.length > 1, budget, cap });
+  const found = flow.keyFamilies();
+  const covered = new Set([
+    ...found.flatMap((f) => f.sites.map((x) => `${fileAt(x.start)}:${x.start - bases[fileAt(x.start)]}`)),
+    ...found.unattached.map((x) => `${fileAt(x.start)}:${x.start - bases[fileAt(x.start)]}`),
+  ]);
+  const uncovered = new Set();
+  infos.forEach((info, i) => {
+    for (const s of info.sites) if (!covered.has(`${i}:${s.start}`)) uncovered.add(s.name);
+  });
+
+  const bySiteGlobal = new Map();
+  found.forEach((f, fi) => {
+    for (const x of f.sites) bySiteGlobal.set(x.start, fi);
+  });
+  const aliasVotes = new Map();
+  for (const a of flow.aliases()) {
+    const fi = bySiteGlobal.get(a.start);
+    if (fi === undefined || !isUsableName(a.name) || looksMangledProp(a.name) || a.name.length <= 2) continue;
+    if (!aliasVotes.has(fi)) aliasVotes.set(fi, new Map());
+    const m = aliasVotes.get(fi);
+    m.set(a.name, (m.get(a.name) || 0) + 1);
+  }
+
+  const siteMetaByFile = infos.map((info) => {
+    const map = new Map();
+    for (const s of info.sites) {
+      map.set(s.start, s);
+      if (s.quoted) map.set(s.start - 1, s);
+    }
+    return map;
+  });
+
+  const sitesByFileUnitKey = files.map((_, fi) => {
+    const m = new Map();
+    const spans = Object.values(unitSpansByFile[fi] || {}).filter((sp) => sp && sp.end > sp.start);
+    for (const sp of spans) {
+      for (const s of infos[fi].sites) {
+        if (s.start >= sp.start && s.start < sp.end) {
+          const uk = `${sp.id}\0${s.name}`;
+          let arr = m.get(uk);
+          if (!arr) { arr = []; m.set(uk, arr); }
+          arr.push(s.start);
+        }
+      }
+    }
+    for (const arr of m.values()) arr.sort((a, b) => a - b);
+    return m;
+  });
+
+  const families = [];
+  const byFileUnit = files.map(() => ({}));
+
+  found.forEach((f, idx) => {
+    if (f.reason || !f.sites.length || !looksMangledProp(f.key) || uncovered.has(f.key)) return;
+    const localSites = f.sites.map((x) => {
+      const fi = fileAt(x.start);
+      return { ...x, file: fi, localStart: x.start - bases[fi], localEnd: x.end - bases[fi] };
+    });
+    // Any family touching a read-only file cannot be renamed.
+    if (localSites.some((s) => files[s.file]?.editable === false)) return;
+    const touchedFiles = [...new Set(localSites.map((s) => s.file))].sort((a, b) => a - b);
+    let aliasHint = null;
+    const av = aliasVotes.get(idx);
+    if (av && av.size) aliasHint = [...av.entries()].sort((a, b) => b[1] - a[1])[0][0];
+
+    let chosen = localSites[0];
+    let chosenMeta = siteMetaByFile[chosen.file].get(chosen.localStart) || null;
+    for (const s of localSites) {
+      const m = siteMetaByFile[s.file].get(s.localStart);
+      if (m?.isObjLit) { chosen = s; chosenMeta = m; break; }
+    }
+    const chosenCode = String(files[chosen.file]?.code || '');
+    const sample = chosenMeta?.isObjLit
+      ? chosenCode.slice(Math.max(chosenMeta.objStart, chosen.localStart - 14), Math.min(chosenMeta.objEnd, chosen.localStart + 58)).replace(/\s+/g, ' ').trim()
+      : chosenCode.slice(Math.max(0, chosen.localStart - 16), Math.min(chosenCode.length, chosen.localStart + 24)).replace(/\s+/g, ' ').trim();
+
+    const famId = `af${idx}`;
+    const rec = {
+      family: famId,
+      key: f.key,
+      sites: localSites.length,
+      files: touchedFiles,
+      cross_file: touchedFiles.length > 1,
+      ...(aliasHint ? { alias_hint: aliasHint } : {}),
+      ...(sample ? { sample } : {}),
+    };
+    families.push(rec);
+
+    for (const fi of touchedFiles) {
+      const spans = Object.values(unitSpansByFile[fi] || {}).filter((sp) => sp && sp.end > sp.start);
+      const fileSites = localSites.filter((s) => s.file === fi);
+      for (const sp of spans) {
+        const unitSites = fileSites.filter((s) => s.localStart >= sp.start && s.localStart < sp.end);
+        if (!unitSites.length) continue;
+        const allPos = sitesByFileUnitKey[fi].get(`${sp.id}\0${f.key}`) || [];
+        const occs = [];
+        for (const x of unitSites) {
+          const rawPos = x.quoted ? x.localStart - 1 : x.localStart;
+          const posIdx = allPos.indexOf(x.localStart) >= 0 ? allPos.indexOf(x.localStart) : allPos.indexOf(rawPos);
+          if (posIdx >= 0 && !occs.includes(posIdx)) occs.push(posIdx);
+        }
+        if (!byFileUnit[fi][sp.id]) byFileUnit[fi][sp.id] = [];
+        byFileUnit[fi][sp.id].push({ ...rec, unit_occs: occs });
+      }
+    }
+  });
+
+  return { families, byFileUnit };
+}
+
+/**
+ * Page-wide cross-file dependency, import/export, shared-global, and call-site graph.
+ * Distinguishes read-only globals (inline `<script>`, HTML `on*` handlers, native/unrecovered files)
+ * from editable shared classic globals (which can be jointly renamed across all editable scripts),
+ * and produces consumer-first topological file waves for cross-file belief propagation.
+ */
+export function analyzeAppCrossFileGraph(files = [], html = '') {
+  const paths = files.map((f, i) => String(f?.path || `file_${i}.js`));
+  const editableIndices = [];
+  const globalsByFile = [];
+  const importsByFile = files.map(() => []);
+  const exportsByFile = files.map(() => []);
+  const callSitesByFile = files.map(() => new Map()); // symName -> [snippet]
+
+  for (let i = 0; i < files.length; i++) {
+    const code = String(files[i]?.code || '');
+    const isEditable = files[i]?.editable !== false;
+    if (isEditable) editableIndices.push(i);
+    const g = scriptGlobals(code);
+    globalsByFile.push({ declared: g.declared || [], free: g.free || [] });
+    const ast = parse(code);
+    if (!ast) continue;
+    traverse(ast, {
+      ImportDeclaration(p) {
+        const spec = p.node.source?.value || '';
+        const target = resolveModuleTarget(spec, paths[i], paths);
+        for (const s of p.node.specifiers || []) {
+          const imported = t.isImportDefaultSpecifier(s) ? 'default'
+            : t.isImportNamespaceSpecifier(s) ? '*'
+            : (t.isIdentifier(s.imported) ? s.imported.name : String(s.imported?.value || ''));
+          importsByFile[i].push({
+            specifier: spec,
+            target_file: target,
+            imported,
+            local: s.local?.name || '',
+          });
+        }
+      },
+      ExportNamedDeclaration(p) {
+        if (p.node.declaration) {
+          const decl = p.node.declaration;
+          if (t.isFunctionDeclaration(decl) || t.isClassDeclaration(decl)) {
+            if (decl.id?.name) exportsByFile[i].push({ exported: decl.id.name, local: decl.id.name });
+          } else if (t.isVariableDeclaration(decl)) {
+            for (const d of decl.declarations || []) {
+              if (t.isIdentifier(d.id)) exportsByFile[i].push({ exported: d.id.name, local: d.id.name });
+            }
+          }
+        }
+        for (const s of p.node.specifiers || []) {
+          if (t.isExportSpecifier(s)) {
+            exportsByFile[i].push({
+              exported: t.isIdentifier(s.exported) ? s.exported.name : String(s.exported?.value || ''),
+              local: s.local?.name || '',
+            });
+          }
+        }
+      },
+      ExportDefaultDeclaration(p) {
+        const d = p.node.declaration;
+        const local = t.isIdentifier(d) ? d.name : (d?.id?.name || 'default');
+        exportsByFile[i].push({ exported: 'default', local });
+      },
+      CallExpression(p) {
+        const callee = p.node.callee;
+        let sym = null;
+        if (t.isIdentifier(callee)) sym = callee.name;
+        else if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.object) && t.isIdentifier(callee.property)) {
+          sym = `${callee.object.name}.${callee.property.name}`;
+        }
+        if (!sym || p.node.start == null || p.node.end == null) return;
+        const snip = code.slice(Math.max(0, p.node.start - 20), Math.min(code.length, p.node.end + 20)).replace(/\s+/g, ' ').trim().slice(0, 120);
+        const m = callSitesByFile[i];
+        if (!m.has(sym)) m.set(sym, []);
+        const arr = m.get(sym);
+        if (arr.length < 4 && !arr.includes(snip)) arr.push(snip);
+      },
+    });
+  }
+
+  const htmlInlineRefs = extractHtmlInlineHandlerRefs(html);
+  const readonlyGlobals = new Set(htmlInlineRefs);
+  for (let i = 0; i < files.length; i++) {
+    if (files[i]?.editable !== false) continue;
+    for (const n of globalsByFile[i].declared) readonlyGlobals.add(n);
+    for (const n of globalsByFile[i].free) readonlyGlobals.add(n);
+  }
+
+  // Classify top-level symbols across editable scripts.
+  const declFilesOf = new Map();
+  const refFilesOf = new Map();
+  for (const i of editableIndices) {
+    for (const n of globalsByFile[i].declared) {
+      if (!declFilesOf.has(n)) declFilesOf.set(n, new Set());
+      declFilesOf.get(n).add(i);
+    }
+    for (const n of globalsByFile[i].free) {
+      if (!refFilesOf.has(n)) refFilesOf.set(n, new Set());
+      refFilesOf.get(n).add(i);
+    }
+  }
+
+  const sharedEditableGlobals = [];
+  const crossFileCallers = files.map(() => ({})); // fileIdx -> { localSym: [{ from_file, snippet }] }
+  const providerConsumers = new Map(); // providerIdx -> Set<consumerIdx>
+  const consumerProviders = new Map(); // consumerIdx -> Set<providerIdx>
+  const addEdge = (consumer, provider) => {
+    if (consumer === provider || consumer < 0 || provider < 0) return;
+    if (files[consumer]?.editable === false || files[provider]?.editable === false) return;
+    if (!providerConsumers.has(provider)) providerConsumers.set(provider, new Set());
+    providerConsumers.get(provider).add(consumer);
+    if (!consumerProviders.has(consumer)) consumerProviders.set(consumer, new Set());
+    consumerProviders.get(consumer).add(provider);
+  };
+
+  for (const [name, decls] of declFilesOf.entries()) {
+    const refs = refFilesOf.get(name) || new Set();
+    const otherRefs = [...refs].filter((fi) => !decls.has(fi));
+    const multiDecl = decls.size > 1;
+    if (!otherRefs.length && !multiDecl) continue;
+    if (readonlyGlobals.has(name) || BUILTIN_GLOBALS.has(name)) continue;
+    const callSites = [];
+    for (const fi of otherRefs) {
+      for (const declFi of decls) addEdge(fi, declFi);
+      for (const snip of callSitesByFile[fi].get(name) || []) {
+        callSites.push({ file: fi, path: paths[fi], snippet: snip });
+      }
+      for (const declFi of decls) {
+        if (!crossFileCallers[declFi][name]) crossFileCallers[declFi][name] = [];
+        for (const snip of callSitesByFile[fi].get(name) || []) {
+          if (crossFileCallers[declFi][name].length < 6) {
+            crossFileCallers[declFi][name].push({ from_file: paths[fi], snippet: snip });
+          }
+        }
+      }
+    }
+    sharedEditableGlobals.push({
+      name,
+      declaring_files: [...decls].sort((a, b) => a - b),
+      referencing_files: [...refs].sort((a, b) => a - b),
+      call_sites: callSites.slice(0, 8),
+    });
+  }
+
+  // ES module import edges + cross-file caller snippets for exported bindings.
+  const esLinks = [];
+  for (const consumerIdx of editableIndices) {
+    for (const imp of importsByFile[consumerIdx]) {
+      const provIdx = imp.target_file;
+      if (provIdx < 0 || provIdx === consumerIdx) continue;
+      addEdge(consumerIdx, provIdx);
+      const matchExp = exportsByFile[provIdx].find((e) => e.exported === imp.imported);
+      const provLocal = matchExp?.local || imp.imported;
+      esLinks.push({
+        consumer_file: consumerIdx,
+        provider_file: provIdx,
+        consumer_local: imp.local,
+        exported: imp.imported,
+        provider_local: provLocal,
+      });
+      if (provLocal && imp.local) {
+        const snips = callSitesByFile[consumerIdx].get(imp.local) || [];
+        if (snips.length) {
+          if (!crossFileCallers[provIdx][provLocal]) crossFileCallers[provIdx][provLocal] = [];
+          for (const snip of snips) {
+            if (crossFileCallers[provIdx][provLocal].length < 6) {
+              crossFileCallers[provIdx][provLocal].push({ from_file: paths[consumerIdx], imported_as: imp.local, snippet: snip });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Build consumer-first waves: files that NO other editable file depends on go first (UI entries),
+  // then their imported/referenced providers, breaking cycles deterministically.
+  const remaining = new Set(editableIndices);
+  const fileWaves = [];
+  while (remaining.size) {
+    const wave = [...remaining].filter((fi) => {
+      const consumers = providerConsumers.get(fi);
+      if (!consumers) return true;
+      for (const c of consumers) if (remaining.has(c)) return false;
+      return true;
+    });
+    if (!wave.length) {
+      // Break cycle by taking all remaining files together.
+      fileWaves.push([...remaining].sort((a, b) => a - b));
+      break;
+    }
+    wave.sort((a, b) => a - b);
+    fileWaves.push(wave);
+    for (const fi of wave) remaining.delete(fi);
+  }
+
+  return {
+    readonly_globals: [...readonlyGlobals].sort(),
+    shared_editable_globals: sharedEditableGlobals,
+    es_links: esLinks,
+    cross_file_callers: crossFileCallers,
+    file_waves: fileWaves,
+    script_globals_by_file: globalsByFile,
+  };
+}
+
+/**
+ * Jointly rename shared classic-script globals across ALL editable files atomically.
+ * Each `{ from, to }` renames top-level declarations in declaring files AND all unbound free
+ * references in consumer files, validating scope-safety and parse/equivalence in every file.
+ */
+export function applyAppGlobalRenames(files = [], globalRenames = {}, { reserved = new Set() } = {}) {
+  const codes = files.map((f) => String(f?.code || ''));
+  const maps = files.map(() => (o) => o);
+  const composeShift = (prevMap, nextMap) => (o) => nextMap(prevMap(o));
+  const applied = {};
+  const skipped = {};
+
+  const entries = Object.entries(globalRenames || {}).filter(([from, to]) => from && to && from !== to);
+  if (!entries.length) return { codes, maps, applied, skipped };
+
+  // Precompute all existing top-level/global names across all files (including read-only ones)
+  // so no joint global rename ever collides with another top-level symbol anywhere on the page.
+  const pageTaken = new Set(reserved);
+  for (const b of BUILTIN_GLOBALS) pageTaken.add(b);
+  for (let i = 0; i < files.length; i++) {
+    const g = scriptGlobals(codes[i]);
+    for (const n of g.declared || []) pageTaken.add(n);
+    for (const n of g.free || []) pageTaken.add(n);
+  }
+
+  for (const [from, to] of entries) {
+    if (!isUsableName(to) || pageTaken.has(to)) {
+      skipped[from] = { wanted: to, reason: !isUsableName(to) ? 'invalid_name' : 'page_collision' };
+      continue;
+    }
+    const nextCodes = [...codes];
+    const fileStepMaps = files.map(() => null);
+    let okAll = true;
+    let failReason = '';
+
+    for (let i = 0; i < files.length; i++) {
+      if (files[i]?.editable === false) continue;
+      const code = codes[i];
+      const ast = parse(code);
+      if (!ast) { okAll = false; failReason = 'parse_failed'; break; }
+
+      const edits = [];
+      const seenStarts = new Set();
+      let blocked = false;
+      let hasTopDecl = false;
+      const addEdit = (node, text) => {
+        if (!node || node.start == null || node.end == null || seenStarts.has(node.start)) return;
+        seenStarts.add(node.start);
+        edits.push({ start: node.start, end: node.end, text });
+      };
+
+      traverse(ast, {
+        Program(p) {
+          const b = p.scope.getOwnBinding(from);
+          if (b) {
+            hasTopDecl = true;
+            const declParent = b.path.parentPath;
+            if (declParent?.isExportNamedDeclaration() || declParent?.parentPath?.isExportNamedDeclaration() || declParent?.isExportDefaultDeclaration()) {
+              blocked = true;
+              return;
+            }
+            if (p.scope.hasOwnBinding(to) || p.scope.hasGlobal(to)) { blocked = true; return; }
+            const refs = [...b.referencePaths, ...b.constantViolations];
+            for (const ref of refs) {
+              for (let sc = ref.scope; sc && sc !== p.scope; sc = sc.parent) {
+                if (sc.hasOwnBinding(to)) { blocked = true; return; }
+              }
+            }
+            addEdit(b.identifier, to);
+            for (const ref of refs) {
+              if (ref.isIdentifier() || ref.isJSXIdentifier()) {
+                const parent = ref.parent;
+                const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === ref.node)
+                  || (t.isObjectProperty(ref.parentPath?.parent) && ref.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === ref.node);
+                addEdit(ref.node, shorthand ? `${from}: ${to}` : to);
+              } else {
+                const found = ref.getBindingIdentifiers(true)[from];
+                for (const id of [].concat(found || [])) addEdit(id, to);
+              }
+            }
+          }
+          // Also rename unbound free references to `from` in consumer files.
+          p.traverse({
+            'Identifier|JSXIdentifier'(ip) {
+              if (blocked) return;
+              if (ip.node.name !== from) return;
+              if (!ip.isReferencedIdentifier() && !(ip.parentPath?.isAssignmentExpression() && ip.parentPath.node.left === ip.node) && !(ip.parentPath?.isUpdateExpression() && ip.parentPath.node.argument === ip.node)) return;
+              if (ip.scope.getBinding(from)) return;
+              if (ip.scope.getBinding(to)) { blocked = true; return; }
+              const parent = ip.parent;
+              const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === ip.node)
+                || (t.isObjectProperty(ip.parentPath?.parent) && ip.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === ip.node);
+              addEdit(ip.node, shorthand ? `${from}: ${to}` : to);
+            },
+          });
+        },
+      });
+
+      if (blocked) { okAll = false; failReason = 'scope_collision'; break; }
+      if (!edits.length) continue;
+
+      const patched = applyEdits(code, edits);
+      if (!parse(patched.code)) { okAll = false; failReason = 'unparseable_after_rename'; break; }
+      const eq = hasTopDecl
+        ? checkWholeFile(code, patched.code)
+        : checkWholeFile(`var ${from};\n${code}`, `var ${to};\n${patched.code}`);
+      if (!eq.ok) { okAll = false; failReason = eq.error || 'equivalence_failed'; break; }
+      nextCodes[i] = patched.code;
+      fileStepMaps[i] = patched.map;
+    }
+
+    if (!okAll) {
+      skipped[from] = { wanted: to, reason: failReason || 'rejected' };
+      continue;
+    }
+    for (let i = 0; i < files.length; i++) {
+      if (fileStepMaps[i]) {
+        codes[i] = nextCodes[i];
+        maps[i] = composeShift(maps[i], fileStepMaps[i]);
+      }
+    }
+    pageTaken.add(to);
+    applied[from] = to;
+  }
+
+  return { codes, maps, applied, skipped };
+}

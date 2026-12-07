@@ -14,7 +14,8 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
+import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
@@ -201,12 +202,28 @@ async function dispatch(method, params = {}) {
           deobfMap = d.map || null;
         }
       }
+      let reflectionEdits = 0;
+      if (params.rewrite_reflection !== false) {
+        try {
+          const rr = rewriteReflectionForRecovery(workCode);
+          if (rr.changed && rr.code) {
+            const rrMap = rr.sourcemap ? JSON.parse(rr.sourcemap.toString()) : null;
+            workCode = rr.code;
+            reflectionEdits = rr.certificate?.edits?.length || 0;
+            deobfCode = rr.code;
+            deobfMap = deobfMap ? composeMaps(rrMap, deobfMap) : rrMap;
+          }
+        } catch { /* keep workCode unchanged on partial/exotic syntax */ }
+      }
       const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
       const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
       const liftedFor = async (code) => {
         let c = code;
         if (params.deobfuscate !== false && detectObfuscation(c)) { const d = await deobfuscateJs(c); if (d.deobfuscated && d.code) c = d.code; }
-        const l = liftDeterministic(c, { simplify: true, normalizeCf: true, liftJsx: true });
+        if (params.rewrite_reflection !== false) {
+          try { const rr = rewriteReflectionForRecovery(c); if (rr.changed && rr.code) c = rr.code; } catch {}
+        }
+        const l = liftDeterministic(c, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
         return l.ok && l.changed ? l.code : c;
       };
 
@@ -461,6 +478,7 @@ async function dispatch(method, params = {}) {
       return {
         ok: true,
         deobfuscated,
+        reflection_edits: reflectionEdits,
         deobf_code: deobfCode,
         deobf_map: deobfMap,
         lifted_code: liftedCode,
@@ -562,6 +580,37 @@ async function dispatch(method, params = {}) {
     case 'structural-assemble-prepare':
       // An app's asset, before its keys are planned with the others: splice, rename bindings.
       return { ok: true, ...prepareAssembly(params) };
+    case 'app-analyze-context': {
+      const files = (params.files || []).map((f) => ({
+        code: String(f.code || ''),
+        path: f.path ?? null,
+        editable: f.editable !== false,
+      }));
+      const unitSpansByFile = Array.isArray(params.unit_spans_by_file) ? params.unit_spans_by_file : files.map(() => ({}));
+      const props = analyzeAppRenamableProperties(files, unitSpansByFile);
+      const graph = analyzeAppCrossFileGraph(files, String(params.html || ''));
+      return { ok: true, properties: props, graph };
+    }
+    case 'app-global-rename': {
+      const files = (params.files || []).map((f) => ({
+        code: String(f.code || ''),
+        path: f.path ?? null,
+        editable: f.editable !== false,
+      }));
+      const r = applyAppGlobalRenames(files, params.renames || {});
+      const outFiles = files.map((f, i) => {
+        const m = r.maps[i];
+        const whereIn = (params.where_by_file || [])[i] || {};
+        const whereOut = {};
+        for (const [uid, w] of Object.entries(whereIn)) {
+          if (w && w.start != null && w.end != null) whereOut[uid] = { start: m(w.start), end: m(w.end) };
+        }
+        const propsIn = (params.property_proposals_by_file || [])[i] || [];
+        const propsOut = propsIn.map((p) => (p && p.start != null && p.end != null ? { ...p, start: m(p.start), end: m(p.end) } : p));
+        return { code: r.codes[i], where: whereOut, property_proposals: propsOut };
+      });
+      return { ok: true, files: outFiles, applied: r.applied, skipped: r.skipped };
+    }
     case 'app-property-plan': {
       // Key families across all of an app's scripts; edits per file.
       const files = (params.files || []).map((f) => ({ code: String(f.code || ''), path: f.path ?? null, editable: f.editable !== false }));

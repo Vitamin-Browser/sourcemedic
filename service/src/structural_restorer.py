@@ -310,22 +310,155 @@ class StructuralRestorer:
         read_only: list[dict[str, Any]] | None = None,
         workers: int = 4,
     ) -> list[dict[str, Any]]:
-        """Restore every script of one app together.
+        """Restore every script of one app together with whole-page context and cross-file belief propagation.
 
-        `assets`: `[{code, filename, prior?, verify_parity?, parity_harness?, function_probes?}]`;
-        `read_only`: `[{code, filename?}]`, the app's other scripts (inline scripts of the page,
-        assets kept as shipped): read, never edited. Assets are recovered concurrently; then the
-        top-level names classic scripts share keep their names, and property keys are planned
-        across all scripts at once, so a key or export is renamed in every file that touches it
-        when all of them are present and nothing outside reads it. Returns one result per asset,
-        as `restore_asset` gives it.
+        1. Prepares all editable assets concurrently (Layer-1 deobf, reflection rewrite, lifting, indexing).
+        2. Runs page-wide `app-analyze-context` across all editable + read-only scripts and page HTML:
+           discovers cross-file safe property families, ES import/export links, cross-file call sites,
+           read-only globals (inline `<script>` / HTML `on*` handlers / native assets), editable shared
+           classic globals, and consumer-first file waves.
+        3. Executes file waves in topological order (UI/consumer scripts first, providers next),
+           propagating discovered export/global names, top-down `callee_hints`, cross-file property
+           names, and domain structs across files.
+        4. Jointly renames editable shared classic globals atomically (`app-global-rename`) and
+           renames cross-file property & export families (`app-property-plan`) before final assembly.
         """
         read_only = [r for r in (read_only or []) if isinstance(r, dict) and r.get("code")]
+        html_str = str((page or {}).get("html") or "")
+
+        def _prep_one(a: dict[str, Any]) -> dict[str, Any]:
+            return self.rpc.call("structural-prepare", {
+                **prepare_request(
+                    a["code"],
+                    filename=a.get("filename") or "app.js",
+                    page=page,
+                    screenshot_path=screenshot_path,
+                    screenshot_data_url=screenshot_data_url,
+                    max_cluster_units=self.max_cluster_units,
+                    max_cluster_chars=self.max_cluster_chars,
+                ),
+                "indexes": self.indexes,
+                **({"prior": a["prior"]} if a.get("prior") else {}),
+            })
+
         with ThreadPoolExecutor(max_workers=max(1, min(workers, len(assets) or 1))) as pool:
-            ctxs = list(pool.map(lambda a: self.recover_asset(
-                a["code"], filename=a.get("filename") or "app.js", page=page, screenshot_path=screenshot_path,
-                screenshot_data_url=screenshot_data_url, prior=a.get("prior")), assets))
-        # Names each script shares with the others (its globals; the shipped text where recovery failed).
+            preps = list(pool.map(_prep_one, assets))
+
+        # Page-wide pre-analysis across all lifted editable scripts + read-only scripts + page HTML.
+        app_files = [
+            {"code": preps[i]["lifted_code"] if preps[i].get("ok") else assets[i]["code"],
+             "path": assets[i].get("filename") or f"asset_{i}.js",
+             "editable": bool(preps[i].get("ok"))}
+            for i in range(len(assets))
+        ] + [
+            {"code": r["code"], "path": r.get("filename") or f"inline_{j}.js", "editable": False}
+            for j, r in enumerate(read_only)
+        ]
+        unit_spans_by_file = [
+            preps[i].get("unit_spans") or {} if preps[i].get("ok") else {}
+            for i in range(len(assets))
+        ] + [{} for _ in read_only]
+
+        app_ctx = self.rpc.call("app-analyze-context", {
+            "files": app_files,
+            "unit_spans_by_file": unit_spans_by_file,
+            "html": html_str,
+        }) if len(app_files) > 1 else {}
+        app_props = (app_ctx.get("properties") or {}) if app_ctx.get("ok") else {}
+        app_graph = (app_ctx.get("graph") or {}) if app_ctx.get("ok") else {}
+        app_families = app_props.get("families") or []
+        by_file_unit_props = app_props.get("byFileUnit") or []
+        cross_callers_by_file = app_graph.get("cross_file_callers") or []
+        es_links = app_graph.get("es_links") or []
+        shared_editable_globals = app_graph.get("shared_editable_globals") or []
+        shared_global_names = {g["name"] for g in shared_editable_globals if isinstance(g, dict) and g.get("name")}
+        readonly_globals = set(app_graph.get("readonly_globals") or [])
+        file_waves = app_graph.get("file_waves") or [[i for i in range(len(assets)) if preps[i].get("ok")]]
+
+        # Cross-file belief state propagated across waves (consumers -> providers).
+        ctxs: list[dict[str, Any]] = [
+            {"ok": False, "error": preps[i].get("error") or "structural_prepare_failed"}
+            for i in range(len(assets))
+        ]
+        app_known_symbols: dict[str, dict[str, Any]] = {}
+        app_callee_votes_by_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        app_known_props: dict[str, str] = {}
+        app_inbox_notes: list[dict[str, Any]] = []
+        links_by_consumer: dict[int, list[dict[str, Any]]] = {}
+        for lk in es_links:
+            links_by_consumer.setdefault(int(lk["consumer_file"]), []).append(lk)
+        decl_files_by_global: dict[str, list[int]] = {
+            g["name"]: [int(fi) for fi in (g.get("declaring_files") or [])]
+            for g in shared_editable_globals
+            if isinstance(g, dict) and g.get("name")
+        }
+
+        def _recover_one(i: int) -> tuple[int, dict[str, Any]]:
+            a = assets[i]
+            ext_votes = dict(app_callee_votes_by_file.get(i) or {})
+            return i, self.recover_asset(
+                a["code"],
+                filename=a.get("filename") or "app.js",
+                page=page,
+                screenshot_path=screenshot_path,
+                screenshot_data_url=screenshot_data_url,
+                prior=a.get("prior"),
+                prep=preps[i],
+                external_connected=dict(app_known_symbols),
+                external_callee_votes=ext_votes,
+                external_prop_names=dict(app_known_props),
+                external_prop_families=app_families,
+                external_by_unit_props=by_file_unit_props[i] if i < len(by_file_unit_props) else None,
+                cross_file_callers=cross_callers_by_file[i] if i < len(cross_callers_by_file) else None,
+                external_inbox=list(app_inbox_notes[-6:]),
+            )
+
+        for wave in file_waves:
+            valid_wave = [i for i in wave if 0 <= i < len(assets) and preps[i].get("ok")]
+            if not valid_wave:
+                continue
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(valid_wave)))) as pool:
+                wave_out = list(pool.map(_recover_one, valid_wave))
+            for i, c in wave_out:
+                ctxs[i] = c
+                if not c.get("ok"):
+                    continue
+                fname = assets[i].get("filename") or f"asset_{i}.js"
+                # 1. Propagate verified shared-global and exported names across files.
+                for sym, rec in (c.get("discovered_symbols") or {}).items():
+                    if not isinstance(rec, dict) or not rec.get("restored_name"):
+                        continue
+                    if sym in shared_global_names:
+                        app_known_symbols.setdefault(sym, rec)
+                        for decl_fi in decl_files_by_global.get(sym, []):
+                            if decl_fi != i:
+                                app_callee_votes_by_file.setdefault(decl_fi, {}).setdefault(sym, []).append(
+                                    {"name": rec["restored_name"], "role": rec.get("summary") or f"from {fname}"}
+                                )
+                        app_inbox_notes.append({"from_file": fname, "symbol": sym, "restored_name": rec["restored_name"]})
+                # 2. Propagate consumer `callee_hints` across ES import edges & shared globals into provider files.
+                for sym, votes in (c.get("discovered_callee_hints") or {}).items():
+                    if not votes:
+                        continue
+                    if sym in shared_global_names:
+                        for decl_fi in decl_files_by_global.get(sym, []):
+                            if decl_fi != i:
+                                app_callee_votes_by_file.setdefault(decl_fi, {}).setdefault(sym, []).extend(votes)
+                    for lk in links_by_consumer.get(i, []):
+                        if lk.get("consumer_local") == sym and lk.get("provider_local"):
+                            prov_fi = int(lk["provider_file"])
+                            app_callee_votes_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], []).extend(votes)
+                # 3. Propagate cross-file property names so downstream files converge on the same key names.
+                for k, v in (c.get("discovered_props") or {}).items():
+                    if isinstance(v, str) and v.strip():
+                        app_known_props.setdefault(k, v)
+                # 4. Propagate named domain structs to later waves' inbox.
+                for tid, trec in ((c.get("assemble") or {}).get("type_registry") or {}).get("types", {}).items():
+                    if isinstance(trec, dict) and trec.get("name"):
+                        app_inbox_notes.append({"from_file": fname, "type": tid, "name": trec["name"]})
+
+        # Keep read-only globals AND editable shared globals frozen during per-file assembly so
+        # no single file diverges unilaterally; editable shared globals are renamed jointly right below.
         texts = [c["lifted_code"] if c.get("ok") else a["code"] for a, c in zip(assets, ctxs)] + [r["code"] for r in read_only]
         shared = [self.rpc.call("script-globals", {"code": t}) for t in texts]
         names = [set(g.get("declared") or []) | set(g.get("free") or []) for g in shared]
@@ -334,10 +467,77 @@ class StructuralRestorer:
             if not c.get("ok"):
                 continue
             foreign = set().union(*(n for j, n in enumerate(names) if j != i)) if len(names) > 1 else None
+            if foreign is not None:
+                foreign |= readonly_globals
+            elif readonly_globals:
+                foreign = set(readonly_globals)
             c["assemble"]["foreign_globals"] = sorted(foreign) if foreign is not None else None
-            prep = self.rpc.call("structural-assemble-prepare", c["assemble"])
-            if prep.get("ok"):
-                prepared[i] = prep
+            prep_asm = self.rpc.call("structural-assemble-prepare", c["assemble"])
+            if prep_asm.get("ok"):
+                prepared[i] = prep_asm
+
+        # Jointly rename editable shared classic globals across ALL editable files atomically!
+        shared_global_applied: dict[str, str] = {}
+        if shared_global_names and len(prepared) >= 2:
+            votes_by_global: dict[str, dict[str, tuple[int, int]]] = {}
+            for i, c in enumerate(ctxs):
+                if i not in prepared or not c.get("ok"):
+                    continue
+                for rec in (c.get("assemble") or {}).get("symbol_renames") or []:
+                    orig = rec.get("from")
+                    to = rec.get("to")
+                    if orig in shared_global_names and isinstance(to, str) and to and to != orig:
+                        rk = int(rec.get("rank") or 0)
+                        bucket = votes_by_global.setdefault(orig, {})
+                        prev_rk, prev_cnt = bucket.get(to, (-1, 0))
+                        bucket[to] = (max(prev_rk, rk), prev_cnt + 1)
+                for orig, votes in (c.get("discovered_callee_hints") or {}).items():
+                    if orig not in shared_global_names:
+                        continue
+                    for v in votes or []:
+                        to = v.get("name")
+                        if isinstance(to, str) and to and to != orig:
+                            bucket = votes_by_global.setdefault(orig, {})
+                            prev_rk, prev_cnt = bucket.get(to, (-1, 0))
+                            bucket[to] = (max(prev_rk, 2), prev_cnt + 1)
+
+            consensus_globals: dict[str, str] = {}
+            used_targets: set[str] = set()
+            for orig in sorted(votes_by_global):
+                ranked = sorted(votes_by_global[orig].items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0]))
+                for cand, _score in ranked:
+                    if cand not in used_targets:
+                        consensus_globals[orig] = cand
+                        used_targets.add(cand)
+                        break
+
+            if consensus_globals:
+                g_files = [
+                    {"code": prepared[i]["display_code"] if i in prepared else assets[i]["code"],
+                     "path": assets[i].get("filename"), "editable": i in prepared}
+                    for i in range(len(assets))
+                ] + [
+                    {"code": r["code"], "path": r.get("filename"), "editable": False}
+                    for r in read_only
+                ]
+                where_by_file = [prepared[i]["where"] if i in prepared else {} for i in range(len(assets))] + [{} for _ in read_only]
+                props_by_file = [prepared[i].get("property_proposals") or [] if i in prepared else [] for i in range(len(assets))] + [[] for _ in read_only]
+                g_res = self.rpc.call("app-global-rename", {
+                    "files": g_files,
+                    "renames": consensus_globals,
+                    "where_by_file": where_by_file,
+                    "property_proposals_by_file": props_by_file,
+                })
+                if g_res.get("ok") and g_res.get("applied"):
+                    shared_global_applied = dict(g_res["applied"])
+                    out_files = g_res.get("files") or []
+                    for i in range(len(assets)):
+                        if i in prepared and i < len(out_files):
+                            prepared[i]["display_code"] = out_files[i]["code"]
+                            prepared[i]["where"] = out_files[i]["where"]
+                            prepared[i]["property_proposals"] = out_files[i]["property_proposals"]
+                            prepared[i].setdefault("whole_file", {})["shared_globals_renamed"] = shared_global_applied
+
         # Keys across the app: recovered assets in their renamed form, the rest as shipped, read-only.
         files: list[dict[str, Any]] = []
         proposals: list[dict[str, Any]] = []
@@ -379,13 +579,22 @@ class StructuralRestorer:
         screenshot_path: str | None = None,
         screenshot_data_url: str | None = None,
         prior: dict[str, Any] | None = None,
+        prep: dict[str, Any] | None = None,
+        external_connected: dict[str, dict[str, Any]] | None = None,
+        external_callee_votes: dict[str, list[dict[str, Any]]] | None = None,
+        external_prop_names: dict[str, str] | None = None,
+        external_prop_families: list[dict[str, Any]] | None = None,
+        external_by_unit_props: dict[str, list[dict[str, Any]]] | None = None,
+        cross_file_callers: dict[str, list[dict[str, Any]]] | None = None,
+        external_inbox: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Everything before assembly: lift, cluster, ask the model, assess every unit."""
         default_vp = _default_virtual_path(filename)
-        prep = self.rpc.call("structural-prepare", {**prepare_request(
-            code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
-            max_cluster_units=self.max_cluster_units, max_cluster_chars=self.max_cluster_chars),
-            "indexes": self.indexes, **({"prior": prior} if prior else {})})
+        if prep is None:
+            prep = self.rpc.call("structural-prepare", {**prepare_request(
+                code, filename=filename, page=page, screenshot_path=screenshot_path, screenshot_data_url=screenshot_data_url,
+                max_cluster_units=self.max_cluster_units, max_cluster_chars=self.max_cluster_chars),
+                "indexes": self.indexes, **({"prior": prior} if prior else {})})
         if not prep.get("ok"):
             return {"ok": False, "error": prep.get("error") or "structural_prepare_failed"}
 
@@ -393,9 +602,43 @@ class StructuralRestorer:
         modules = list(prep.get("modules") or [])
         mod_by_id = {m["id"]: m for m in modules}
         clusters = list(prep.get("clusters") or [])
-        packs_by_cid = {p["cluster_id"]: p for p in (prep.get("cluster_packs") or [])}
+        packs_by_cid = {p["cluster_id"]: dict(p) for p in (prep.get("cluster_packs") or [])}
         unit_spans = prep.get("unit_spans") or {}
         type_registry = prep.get("type_registry") or {"types": {}}
+
+        # Merge page-wide cross-file safe property families and cross-file caller snippets into cluster packs.
+        if external_by_unit_props or cross_file_callers:
+            for cid, pk in packs_by_cid.items():
+                pk_units = []
+                seen_fams = {p.get("family") for p in (pk.get("renamable_properties") or []) if isinstance(p, dict)}
+                seen_keys_occs = {
+                    (p.get("key"), tuple(p.get("unit_occs") or []))
+                    for p in (pk.get("renamable_properties") or [])
+                    if isinstance(p, dict)
+                }
+                merged_props = list(pk.get("renamable_properties") or [])
+                for u in pk.get("units") or []:
+                    u_copy = dict(u)
+                    uid = u_copy["unit_id"]
+                    if external_by_unit_props and uid in external_by_unit_props:
+                        for rec in external_by_unit_props[uid]:
+                            sig = (rec.get("key"), tuple(rec.get("unit_occs") or []))
+                            if rec.get("family") not in seen_fams and sig not in seen_keys_occs:
+                                seen_fams.add(rec.get("family"))
+                                seen_keys_occs.add(sig)
+                                merged_props.append(rec)
+                    emitted = u_copy.get("emitted_name")
+                    if cross_file_callers and emitted and emitted in cross_file_callers:
+                        existing_callers = list(u_copy.get("caller_sites") or [])
+                        for cs in cross_file_callers[emitted]:
+                            tag = f"[{cs.get('from_file')}] {cs.get('snippet')}"
+                            if tag not in existing_callers:
+                                existing_callers.append(tag)
+                        u_copy["caller_sites"] = existing_callers[:12]
+                    pk_units.append(u_copy)
+                merged_props.sort(key=lambda r: (-int(r.get("sites") or 0), str(r.get("key") or "")))
+                pk["units"] = pk_units
+                pk["renamable_properties"] = merged_props[:24]
 
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
@@ -405,16 +648,18 @@ class StructuralRestorer:
         symbol_renames: dict[str, dict[str, Any]] = {}
         # Property keys the model restored, per (unit, key); pooled per key file-wide at assembly.
         property_renames: dict[str, dict[str, Any]] = {}
-        known_prop_names: dict[str, str] = {}
-        known_prop_rank: dict[str, int] = {}
+        known_prop_names: dict[str, str] = dict(external_prop_names or {})
+        known_prop_rank: dict[str, int] = {k: 3 for k in known_prop_names}
         family_info: dict[str, dict[str, Any]] = {
             f["family"]: f
-            for f in (prep.get("renamable_property_families") or [])
+            for f in [*(prep.get("renamable_property_families") or []), *(external_prop_families or [])]
             if isinstance(f, dict) and f.get("family") and f.get("key")
         }
-        known_connected: dict[str, dict[str, Any]] = {}
+        known_connected: dict[str, dict[str, Any]] = dict(external_connected or {})
         unit_known: dict[str, dict[str, Any]] = {}
-        callee_hints_store: dict[str, list[dict[str, Any]]] = {}
+        callee_hints_store: dict[str, list[dict[str, Any]]] = {
+            k: list(v) for k, v in (external_callee_votes or {}).items() if isinstance(v, list)
+        }
         callee_hints_by_uid: dict[str, list[dict[str, Any]]] = {}
 
         uid_to_cid: dict[str, str] = {}
@@ -473,7 +718,10 @@ class StructuralRestorer:
                 if is_top_level_unique(emitted):
                     known_connected[emitted] = entry_rec
 
-        dirty: dict[str, dict[str, Any]] = {c["id"]: {"priority": float(c.get("initialPriority", 0.0)), "inbox": []} for c in clusters}
+        dirty: dict[str, dict[str, Any]] = {
+            c["id"]: {"priority": float(c.get("initialPriority", 0.0)), "inbox": list(external_inbox or [])}
+            for c in clusters
+        }
         visits: dict[str, int] = {}
         stats = Counter()
 
@@ -869,6 +1117,9 @@ class StructuralRestorer:
             "unit_spans": unit_spans,
             "stats": stats,
             "prior": bool(prior),
+            "discovered_symbols": known_connected,
+            "discovered_callee_hints": callee_hints_store,
+            "discovered_props": known_prop_names,
             "assemble": {
                 "shipped": code,
                 "filename": filename,
