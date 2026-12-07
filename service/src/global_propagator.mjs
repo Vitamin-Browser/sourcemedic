@@ -123,13 +123,9 @@ export class GlobalBeliefPropagator {
     for (const u of this.engine.units.values()) {
       const helper = identifyCompilerHelper(u.code);
       if (helper && (this.engine.byName.get(u.name) || []).length === 1 && !this.engine.symbolTable.has(u.name)) {
-        this.engine.symbolTable.set(u.name, {
-          restoredName: helper.name,
+        this.engine.symbolTable.seedAnchor(u.name, helper.name, {
+          source: 'compiler_helper',
           summary: helper.summary,
-          confidence: 0.99,
-          layer: 1,
-          pinned: true,
-          verified: true,
         });
       }
     }

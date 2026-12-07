@@ -1281,13 +1281,66 @@ function parseUnitCode(code) {
 }
 
 /**
- * Extract the minifiable identifiers of a single unit (`own`, `params`, `locals`, `outer_refs`)
- * so compact rename-manifest mode can prompt for every binding cleanly.
+ * Elide long static string literals and template-literal static chunks (`>= minLen` chars)
+ * into short deterministic placeholders (`"__SM_STR_0__"`, `__SM_TPL_0__`) so LLMs never
+ * burn hundreds of output tokens copying static HTML/prose verbatim.
+ */
+export function elideLongLiterals(origCode, { minLen = 110 } = {}) {
+  const parsed = parseUnitCode(origCode);
+  if (!parsed) return { code: origCode, map: {}, previews: {} };
+  const { ast, offset } = parsed;
+  const edits = [];
+  const map = {};
+  const previews = {};
+  let strIdx = 0;
+  let tplIdx = 0;
+
+  traverse(ast, {
+    StringLiteral(path) {
+      const n = path.node;
+      if (n.start == null || n.end == null || (n.value || '').length < minLen) return;
+      const parent = path.parent;
+      if (parent?.type === 'ImportDeclaration' || parent?.type === 'ExportAllDeclaration' || parent?.type === 'ExportNamedDeclaration') return;
+      if (parent?.type === 'ObjectProperty' && parent.key === n) return;
+      if (parent?.type === 'MemberExpression' && parent.property === n) return;
+      const start = n.start - offset;
+      const end = n.end - offset;
+      if (start < 0 || end > origCode.length) return;
+      const raw = origCode.slice(start, end);
+      const token = `__SM_STR_${strIdx++}__`;
+      map[token] = { kind: 'string', raw };
+      previews[token] = n.value.replace(/\s+/g, ' ').trim().slice(0, 72);
+      edits.push({ start, end, text: JSON.stringify(token) });
+    },
+    TemplateElement(path) {
+      const n = path.node;
+      const rawVal = n.value?.raw || '';
+      if (n.start == null || n.end == null || rawVal.length < minLen) return;
+      const start = n.start - offset;
+      const end = n.end - offset;
+      if (start < 0 || end > origCode.length) return;
+      const raw = origCode.slice(start, end);
+      const token = `__SM_TPL_${tplIdx++}__`;
+      map[token] = { kind: 'template', raw };
+      previews[token] = String(n.value?.cooked ?? rawVal).replace(/\s+/g, ' ').trim().slice(0, 72);
+      edits.push({ start, end, text: token });
+    },
+  });
+
+  if (!edits.length) return { code: origCode, map: {}, previews: {} };
+  const applied = applyEdits(origCode, edits);
+  return { code: applied.code, map, previews };
+}
+
+/**
+ * Extract the minifiable identifiers of a single unit (`own`, `params`, `locals`, `outer_refs`,
+ * and declaration-ordered `ordered_bindings` with 1-line usage hints) so compact rename-manifest
+ * mode can prompt for every binding cleanly in execution order.
  */
 export function extractUnitIdentifiers(origCode) {
   const parsed = parseUnitCode(origCode);
-  if (!parsed) return { own: null, params: [], locals: [], outer_refs: [] };
-  const { ast } = parsed;
+  if (!parsed) return { own: null, params: [], locals: [], outer_refs: [], ordered_bindings: [] };
+  const { ast, offset } = parsed;
   let own = null;
   const params = [];
   const paramSet = new Set();
@@ -1295,6 +1348,15 @@ export function extractUnitIdentifiers(origCode) {
   const localSet = new Set();
   const outerRefs = [];
   const outerSet = new Set();
+  const orderedBindings = [];
+  const orderedSeen = new Set();
+
+  const clipSnippet = (node) => {
+    if (!node || node.start == null || node.end == null) return '';
+    const s = Math.max(0, node.start - offset);
+    const e = Math.min(origCode.length, node.end - offset);
+    return origCode.slice(s, e).replace(/\s+/g, ' ').trim().slice(0, 72);
+  };
 
   const firstStmt = ast.program.body[0];
   let rootFn = null;
@@ -1311,9 +1373,50 @@ export function extractUnitIdentifiers(origCode) {
     }
   }
 
+  const bindingHint = (b, name) => {
+    const bp = b.path;
+    if (bp?.isVariableDeclarator() && bp.node.init) {
+      return clipSnippet(bp.node);
+    }
+    if (bp?.isFunctionDeclaration() && bp.node.id) {
+      return `function ${name}(${(bp.node.params || []).map(p => clipSnippet(p)).join(', ')})`;
+    }
+    // For params / catch / loop vars, grab the first reference's enclosing expression/statement.
+    const ref = b.referencePaths?.[0];
+    if (ref) {
+      let cur = ref.parentPath;
+      while (cur && !cur.isStatement() && !cur.isCallExpression() && !cur.isBinaryExpression() && !cur.isMemberExpression()) {
+        cur = cur.parentPath;
+      }
+      if (cur?.isMemberExpression() && cur.parentPath && (cur.parentPath.isCallExpression() || cur.parentPath.isBinaryExpression() || cur.parentPath.isAssignmentExpression())) {
+        cur = cur.parentPath;
+      }
+      const txt = clipSnippet((cur || ref).node);
+      if (txt) return txt;
+    }
+    return '';
+  };
+
   traverse(ast, {
     Program(path) {
-      own = Object.keys(path.scope.bindings || {})[0] || null;
+      const progEntries = Object.entries(path.scope.bindings || {});
+      own = progEntries[0]?.[0] || null;
+      // Multi-declaration top-level `__top_*` chunks bind multiple module/script vars in one unit.
+      // Expose all of them in `ordered_bindings` and `locals` so manifest mode names every one.
+      if (progEntries.length > 1 || (progEntries.length === 1 && !rootFn && firstStmt?.type === 'VariableDeclaration')) {
+        for (const [bname, b] of progEntries) {
+          if (!orderedSeen.has(b)) {
+            orderedSeen.add(b);
+            if (orderedBindings.length < 48) {
+              orderedBindings.push({ id: bname, kind: 'top_binding', hint: bindingHint(b, bname) });
+            }
+          }
+          if (!paramSet.has(bname) && !localSet.has(bname)) {
+            localSet.add(bname);
+            locals.push(bname);
+          }
+        }
+      }
     },
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
@@ -1328,6 +1431,13 @@ export function extractUnitIdentifiers(origCode) {
         return;
       }
       if (b.scope.path.isProgram()) return;
+      if (!orderedSeen.has(b)) {
+        orderedSeen.add(b);
+        const kind = paramSet.has(name) || b.kind === 'param' ? 'param' : 'local';
+        if (orderedBindings.length < 48) {
+          orderedBindings.push({ id: name, kind, hint: bindingHint(b, name) });
+        }
+      }
       if (!paramSet.has(name) && !localSet.has(name)) {
         localSet.add(name);
         locals.push(name);
@@ -1335,7 +1445,13 @@ export function extractUnitIdentifiers(origCode) {
     },
   });
 
-  return { own, params, locals: locals.slice(0, 48), outer_refs: outerRefs.slice(0, 24) };
+  return {
+    own,
+    params,
+    locals: locals.slice(0, 48),
+    outer_refs: outerRefs.slice(0, 24),
+    ordered_bindings: orderedBindings,
+  };
 }
 
 /**
@@ -1360,13 +1476,16 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
   if (!parsed) return result;
   const { ast, wrapped, offset } = parsed;
   let ownName = null;
+  const progBindingNames = new Set();
   const freeRefs = new Set();
   const localBindingsByName = new Map(); // name -> Binding[]
   const refsByBinding = new Map(); // Binding -> Path[]
 
   traverse(ast, {
     Program(path) {
-      ownName = Object.keys(path.scope.bindings || {})[0] || null;
+      const names = Object.keys(path.scope.bindings || {});
+      ownName = names[0] || null;
+      for (const n of names) progBindingNames.add(n);
     },
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
@@ -1391,8 +1510,11 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
   const propProposals = {};
 
   const restoredName = typeof manifest.restored_name === 'string' ? manifest.restored_name.trim() : '';
-  if (ownName && restoredName && restoredName !== ownName && isUsableName(restoredName)) {
-    ownRenames[ownName] = restoredName;
+  const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
+  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && isUsableName(restoredName)) {
+    // Map single-binding unit's `restored_name` -> `ownRenames[ownName]` unless `renames` explicitly
+    // targets `ownName` as a program binding (not a shadowed local).
+    if (!rawRenames[ownName] || localBindingsByName.has(ownName)) ownRenames[ownName] = restoredName;
   }
 
   for (const [k, v] of Object.entries(manifest.prop_renames || {})) {
@@ -1401,7 +1523,6 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
     }
   }
 
-  const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
   const chosenByBinding = new Map(); // Binding -> newName
   const usedInScope = new Map(); // Scope -> Set<string>
   const scopeNames = (sc) => {
@@ -1444,8 +1565,8 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
       if (appliedAny) localRenames[orig] = to;
     } else if (freeRefs.has(orig)) {
       calleeProposals[orig] = to;
-    } else if (orig === ownName && !ownRenames[ownName]) {
-      ownRenames[ownName] = to;
+    } else if (progBindingNames.has(orig) && !ownRenames[orig]) {
+      ownRenames[orig] = to;
     }
   }
 

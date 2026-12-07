@@ -20,22 +20,23 @@ To keep the comparison genuinely strong and honest, we gave **`pi`** and **`open
 | **Parseable Recovered Sources** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
 | **Runtime Loadable (Stub DOM)** | **90.5%** *(38/38 loadable inputs)* | 85.7% | 71.4% | **95.2%** *(259 / 272)* |
 | **Grounded App Bindings Mapped** | **98.1%** | 64.5% | 53.6% | **98.5%** *(17,402 bindings)* |
-| **Grounded Bindings Renamed** | **88.2%** | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **43.9%** *(2.5× opencode / pi)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **31.4%** *(2.9×–3.0×)* | 10.4% | 10.8% | 0.0% |
-| **Mangled Property Keys Renamed / Prop F1** | **66.0% / 27.9%** *(3.9×–4.0×)* | 29.3% / 6.9% | 29.3% / 7.1% | 0.0% / 0.0% |
-| **Mean Prompt Tokens / Asset** | **50.3k** *(5.5× less than opencode)* | 274.9k | 212.6k | **0** |
-| **Mean Total Tokens / Asset (Prompt + Output)** | **75.4k** *(3.7× less than opencode)* | 281.0k | 219.5k | **0** |
-| **Mean Wall Time / Timeouts** | **67.8s** *(0 timeouts; faster than pi & opencode)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.1s** *(0 timeouts)* |
+| **Grounded Bindings Renamed** | **93.7%** | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **46.0%** *(2.6× opencode / 2.7× pi)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **32.3%** *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Mangled Property Keys Renamed / Prop F1** | **79.5% / 31.3%** *(4.4×–4.5×)* | 29.3% / 6.9% | 29.3% / 7.1% | 0.0% / 0.0% |
+| **Mean Prompt Tokens / Asset** | **45.9k** *(6.0× less than opencode)* | 274.9k | 212.6k | **0** |
+| **Mean Total Tokens / Asset (Prompt + Output)** | **68.0k** *(4.1× less than opencode)* | 281.0k | 219.5k | **0** |
+| **Mean Wall Time / Timeouts** | **68.8s** *(0 timeouts; faster than pi & opencode)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
 ![Wide Bench Verified Subtoken F1 Across All 14 Compiler and Obfuscation Profiles](docs/assets/wide-bench-profiles.png)
 
 **What drives the gap (and where coding agents remain competitive):**
-- **Hard obfuscation & source-map chaining:** Chaining recovered sources through Layer-1 deterministic lifters (`webcrack` + pure AST `js-confuser` base-91 lifting) back to shipped bytes yields **`56.2%` vF1** on `obf_rc4_split` (vs `11.2%`/`5.4%`), **`54.6%`** on `obf_extreme` (vs `13.1%`/`29.1%`), **`53.7%`** on `obf_self_defend` (vs `23.1%`/`23.5%`), **`51.7%`** on `obf_mangled_sa` (vs `8.0%`/`15.9%`), **`50.1%`** on `obf_cff_deadcode` (vs `5.9%`/`6.1%`), and **`15.3%`** on `js_confuser` (vs `0%`/`0%` valid).
-- **Mangled properties & Closure `ADVANCED`:** Flow-sensitive local live-range splitting (mini-SSA) in `value_flow.mjs`, family-scoped property naming (`unit_occs`), object-literal family samples, and dead-slot splitting push `terser_mangle_props` to **`36.2%` vF1 / `30.3%` prop F1** (vs `14.8%`/`0%`) and `closure_advanced` to **`14.8%` vF1 / `23.2%` prop F1** (vs `1.9%`/`3.7%` vF1), while `closure_simple` reaches **`51.9%`** (vs `24.4%`/`22.9%`) and `esbuild_es2015` reaches **`43.4%`** (vs `21.7%`/`29.3%`).
-- **Multimodal UI grounding (`v2-archetypes` split, 12 assets with screenshots):** SourceMedic reaches **`46.3%` vF1** (`48.2k` prompt tokens) versus `21.4%` (`183.7k`) for `opencode` and `20.6%` (`154.1k`) for `pi`.
-- **Bounded prompt cost & reliability:** General coding agents accumulate full tool transcripts (`213k–275k` avg prompt tokens, spiking past **`1.07M–1.17M`** on `js_confuser`), whereas SourceMedic dispatches small graph-indexed clusters (`50.3k` avg prompt tokens, `67.8s` mean wall time) and guarantees `100%` byte-exact maps across all 14 profiles.
-- **Where general agents stayed close:** On tiny single-file `terser_mangle` (`13.3%` SM vs `20.1%` OC vs `21.0%` PI) and `webpack5_mangle_exports` (`21.5%` SM vs `35.7%` OC vs `23.0%` PI), `opencode` edged ahead on small unseen bundles by spending **15×–40× more prompt tokens** (`179k` vs `10.1k` avg on `dev-unseen`) iterating over the full file in chat.
+- **Unified `auto` restoration + repair:** SourceMedic disambiguates shadowed local bindings in Layer 1, routes HTML/template-heavy clusters up front to literal-elided compact rename manifests (eliminating verbatim HTML copying), uses full in-context code rewriting elsewhere for idiomatic naming (`32.3%` exact match), and automatically repairs drifting units with Pass-1-seeded rename manifests—pushing `closure_simple` to **`64.4%` vF1** (vs `24.4%`/`22.9%`), `esbuild_es2015` to **`44.6%`** (vs `21.7%`/`29.3%`), and `swc_es5` to **`44.3%`** (vs `41.4%`/`26.4%`).
+- **Hard obfuscation & source-map chaining:** Chaining recovered sources through Layer-1 deterministic lifters (`webcrack` + pure AST `js-confuser` base-91 lifting) back to shipped bytes yields **`57.2%` vF1** on `obf_extreme` (vs `13.1%`/`29.1%`), **`56.1%`** on `obf_rc4_split` (vs `11.2%`/`5.4%`), **`53.9%`** on `obf_self_defend` (vs `23.1%`/`23.5%`), **`51.7%`** on `obf_mangled_sa` (vs `8.0%`/`15.9%`), **`49.8%`** on `obf_cff_deadcode` (vs `5.9%`/`6.1%`), and **`6.9%`** on `js_confuser` (vs `0%`/`0%` valid).
+- **Mangled properties & Closure `ADVANCED`:** Flow-sensitive local live-range splitting (mini-SSA) in `value_flow.mjs`, family-scoped property naming (`unit_occs`), object-literal family samples, and dead-slot splitting push `terser_mangle_props` to **`42.5%` vF1 / `35.7%` prop F1** (vs `14.8%`/`0%`) and `closure_advanced` to **`11.1%` vF1 / `22.5%` prop F1** (vs `1.9%`/`3.7%` vF1).
+- **Multimodal UI grounding (`v2-archetypes` split, 12 assets with screenshots):** SourceMedic reaches **`48.3%` vF1** (`47.1k` prompt tokens, `0` unrenamed fallback units) versus `21.4%` (`183.7k`) for `opencode` and `20.6%` (`154.1k`) for `pi`.
+- **Bounded prompt cost & reliability:** General coding agents accumulate full tool transcripts (`213k–275k` avg prompt tokens, spiking past **`1.07M–1.17M`** on `js_confuser`), whereas SourceMedic dispatches small graph-indexed clusters (`45.9k` avg prompt tokens, `68.8s` mean wall time) and guarantees `100%` byte-exact maps across all 14 profiles.
+- **Where general agents stayed close:** On tiny single-file `terser_mangle` (`20.3%` SM vs `20.1%` OC vs `21.0%` PI) and `webpack5_mangle_exports` (`21.7%` SM vs `35.7%` OC vs `23.0%` PI), `opencode` edged ahead on small unseen webpack bundles by spending **17× more prompt tokens** (`179k` vs `10.5k` avg on `dev-unseen`) iterating over the full file in chat.
 
 > Corpus builder, standalone `./tools/` baseline toolkit, multi-source + property grader, chart script, and raw JSON results live in [benchmarks/wide_bench/](benchmarks/wide_bench/), [benchmarks/results/wide-bench-v1-base-inkling-mini.json](benchmarks/results/wide-bench-v1-base-inkling-mini.json), and [benchmarks/results/wide-bench-normalized-272.json](benchmarks/results/wide-bench-normalized-272.json). Earlier v0 pilot results remain archived in [benchmarks/harness_comparison/](benchmarks/harness_comparison/). All numbers above use the **unadapted base `Inkling-2-Mini`** model—before fine-tuning Athelas.
 
@@ -88,22 +89,22 @@ Shipped JS (+ optional HTML & screenshot)
 
 ![SourceMedic 5-Tier Verification Breakdown and 272-Asset Normalized Coverage](docs/assets/verification-and-coverage.png)
 
-Every unit passes through a strict verification ladder before assembly (breakdown across all **548 function units** and **170 repair turns** on the 42-asset Wide Bench with base `Inkling-2-Mini`; **42/42** whole-file rename checks passed):
+Every unit passes through a strict verification ladder before assembly (breakdown across all **548 function units** and **164 repair turns** on the 42-asset Wide Bench with base `Inkling-2-Mini`; **42/42** whole-file rename checks passed):
 
-1. **`proven`** — Exact or canonical AST alpha-equivalence; kept as written (**83.4%**, `457/548`).
-2. **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only when return values, thrown error types, stubbed external calls, and argument mutations all match (**1.5%**, `8/548`).
-3. **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones (**4.2%**, `23/548`).
-4. **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment (**5.5%**, `30/548`).
-5. **`original`** — Unchanged fallback (**5.5%**, `30/548`).
+1. **`proven`** — Exact or canonical AST alpha-equivalence; kept as written (**88.7%**, `486/548`).
+2. **`tested`** — Executed against the original inside a Bubblewrap `node:vm` sandbox with `fast-check` generated inputs; kept only when return values, thrown error types, stubbed external calls, and argument mutations all match (**1.8%**, `10/548`).
+3. **`partial`** — Statement-level proven merge keeping verified statements and reverting unverified ones (**2.2%**, `12/548`).
+4. **`names_only`** — Original structure preserved with the model's scope-safe renames applied via token alignment (**4.4%**, `24/548`).
+5. **`original`** — Unchanged fallback (**2.9%**, `16/548`).
 
 Every returned map is then verified token-for-token against the shipped bytes (failing maps are never returned). Across all **272 assets** (`17,402` grounded bindings) of Wide Bench in zero-LLM `normalized` mode:
 
 | Profile Group (272 assets, `sourcemedic-normalized`, 0 LLM) | Strict Valid | Grounded Bindings Mapped | Raw Shipped Tokens Mapped | Mean Wall Time |
 | --- | ---: | ---: | ---: | ---: |
-| **Minifiers** *(Terser, Terser Props, esbuild ES2015, SWC ES5 — 80 assets)* | **100%** | **99.9%** | **93.5%** | **0.24s** |
-| **Closure & Webpack 5** *(Simple, Advanced, Mangled Exports — 52 assets)* | **100%** | **100.0%** | **96.9%** | **0.19s** |
-| **`javascript-obfuscator`** *(String Array, Mangled SA, RC4, CFF+Dead, Self-Defend, Extreme — 120 assets)* | **100%** | **97.1%** | **22.8%\*** | **2.15s** |
-| **`js-confuser`** *(Medium preset — 20 assets)* | **100%** | **100.0%** | **14.4%\*** | **0.71s** |
+| **Minifiers** *(Terser, Terser Props, esbuild ES2015, SWC ES5 — 80 assets)* | **100%** | **99.9%** | **93.5%** | **0.22s** |
+| **Closure & Webpack 5** *(Simple, Advanced, Mangled Exports — 52 assets)* | **100%** | **100.0%** | **96.9%** | **0.18s** |
+| **`javascript-obfuscator`** *(String Array, Mangled SA, RC4, CFF+Dead, Self-Defend, Extreme — 120 assets)* | **100%** | **97.1%** | **22.8%\*** | **2.00s** |
+| **`js-confuser`** *(Medium preset — 20 assets)* | **100%** | **100.0%** | **14.4%\*** | **0.60s** |
 
 - **\*Obfuscated scripts:** Unmapped raw bytes are the string pools, base-91 / RC4 decoders, CFF dispatchers, and self-defending scaffolding stripped during deterministic deobfuscation. SourceMedic leaves deleted scaffolding unmapped rather than emitting approximate mappings (`97.1%` of real app bindings remain mapped across the 120 `javascript-obfuscator` assets, `100.0%` across the 20 `js-confuser` assets, and `98.5%` across all 272 assets).
 - **Compiled inputs:** Without a native source map, compiled TypeScript/JSX is recovered to readable JavaScript/JSX (with inferred domain struct names), not the original TypeScript type annotations.

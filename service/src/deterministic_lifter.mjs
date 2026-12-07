@@ -549,8 +549,115 @@ function splitReusedLocalSlots(ast) {
   return splits;
 }
 
+/**
+ * Deterministically alpha-disambiguate shadowed or duplicate minified local/param bindings
+ * within each function unit (`function e(e, t)` -> `function e(e_1, t)`, nested `r` -> `r_1`,
+ * local shadowing outer `e` -> `e_1`). Purely alpha-equivalent (0 semantic change), so every
+ * binding inside a unit has a unique, collision-free name for both rewrite and manifest modes.
+ */
+export function disambiguateShadowedBindings(ast) {
+  let renamed = 0;
+  let globalHazard = false;
+  traverse(ast, {
+    WithStatement() { globalHazard = true; },
+    Identifier(p) {
+      if (p.node.name === 'eval' && p.isReferencedIdentifier()) globalHazard = true;
+    },
+  });
+  if (globalHazard) return 0;
+
+  // Treat every Function that is either top-level or directly inside an IIFE/module factory as a unit root.
+  const isUnitRoot = (fnPath) => {
+    const outerFn = fnPath.getFunctionParent();
+    if (!outerFn) return true;
+    // Direct child of a top-level IIFE `(() => { function h(){...} })()`
+    if (!outerFn.getFunctionParent() && outerFn.parentPath?.isCallExpression() && outerFn.parentPath.node.callee === outerFn.node) {
+      return true;
+    }
+    return false;
+  };
+
+  traverse(ast, {
+    Function(fnPath) {
+      if (!isUnitRoot(fnPath)) return;
+      // Skip top-level IIFE wrappers themselves so their inner named functions are processed as unit roots.
+      if (!fnPath.getFunctionParent() && fnPath.parentPath?.isCallExpression() && fnPath.parentPath.node.callee === fnPath.node) {
+        return;
+      }
+
+      const usedNames = new Set();
+      const outerReferenced = new Set();
+      let fnOwnName = null;
+      if (fnPath.isFunctionDeclaration() && fnPath.node.id) fnOwnName = fnPath.node.id.name;
+      else if (fnPath.parentPath?.isVariableDeclarator() && fnPath.parentPath.node.id?.type === 'Identifier') {
+        fnOwnName = fnPath.parentPath.node.id.name;
+      }
+      if (fnOwnName) {
+        usedNames.add(fnOwnName);
+        outerReferenced.add(fnOwnName);
+      }
+
+      fnPath.traverse({
+        Identifier(p) {
+          usedNames.add(p.node.name);
+          if (p.isReferencedIdentifier()) {
+            const b = p.scope.getBinding(p.node.name);
+            if (!b || !b.scope.path.isDescendant(fnPath) && b.scope.path !== fnPath) {
+              outerReferenced.add(p.node.name);
+            }
+          }
+        },
+      });
+      // Also avoid colliding with any binding visible from the enclosing scope of `fnPath`.
+      for (let sc = fnPath.scope.parent; sc; sc = sc.parent) {
+        for (const k of Object.keys(sc.bindings || {})) usedNames.add(k);
+      }
+
+      const freshName = (base) => {
+        let idx = 1;
+        while (usedNames.has(`${base}_${idx}`)) idx++;
+        const next = `${base}_${idx}`;
+        usedNames.add(next);
+        return next;
+      };
+      const freshHexLocal = (isParam) => {
+        const prefix = isParam ? 'p' : 'v';
+        let idx = 1;
+        while (usedNames.has(`${prefix}${idx}`)) idx++;
+        const next = `${prefix}${idx}`;
+        usedNames.add(next);
+        return next;
+      };
+
+      const seen = new Set(outerReferenced);
+      const scopesToVisit = [fnPath.scope];
+      fnPath.traverse({
+        Scopable(sp) {
+          if (sp.scope && !scopesToVisit.includes(sp.scope)) scopesToVisit.push(sp.scope);
+        },
+      });
+
+      for (const sc of scopesToVisit) {
+        for (const [name, b] of Object.entries(sc.bindings || {})) {
+          if (b.scope !== sc) continue;
+          const isShortOrHex = name.length <= 2 || /^_0x[0-9a-f]+$/i.test(name);
+          if (seen.has(name) && (isShortOrHex || name === fnOwnName)) {
+            const next = freshName(name);
+            sc.rename(name, next);
+            seen.add(next);
+            renamed++;
+          } else {
+            seen.add(name);
+          }
+        }
+      }
+    },
+  });
+  return renamed;
+}
+
 /** 1. Constant folding, `!0`/`!1`/`void 0`, unicode/hex literal cleanup, proxy inlining, CFF unrolling, opaque predicates. */
-export function simplifyAst(code) {
+export function simplifyAst(code, { disambiguate = false } = {}) {
   const parsed = parseUnit(code);
   if (!parsed) return {ok: false, reason: 'unparseable_primary', code, changed: false, edits: 0};
   const {ast, kind} = parsed;
@@ -685,6 +792,7 @@ export function simplifyAst(code) {
   }
   edits += liftSwcForOfLoops(ast);
   edits += splitReusedLocalSlots(ast);
+  if (disambiguate) edits += disambiguateShadowedBindings(ast);
   if (!edits) return {ok: true, code, changed: false, edits: 0};
   const next = unwrapUnit(ast, kind);
   if (!next) return {ok: false, reason: 'simplify_output_unparseable', code, changed: false, edits};
@@ -775,8 +883,6 @@ export function normalizeControlFlow(code) {
     edits += changed;
     if (!changed) break;
   }
-  edits += liftSwcForOfLoops(ast);
-  edits += splitReusedLocalSlots(ast);
   if (!edits) return {ok: true, code, changed: false, edits: 0};
   const next = unwrapUnit(ast, kind);
   if (!next) return {ok: false, reason: 'normalize_output_unparseable', code, changed: false, edits};
@@ -1045,12 +1151,12 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
 }
 
 /** Run the full Layer 1 deterministic lifting pipeline on a single function/unit string. */
-export function liftDeterministic(code, {simplify = true, normalizeCf = false, liftJsx = false, jsxRuntime = null, jsxCallees = null} = {}) {
+export function liftDeterministic(code, {simplify = true, normalizeCf = false, liftJsx = false, disambiguate = false, jsxRuntime = null, jsxCallees = null} = {}) {
   let cur = code;
   const stages = [];
   let aliases = {};
   if (simplify) {
-    const s = simplifyAst(cur);
+    const s = simplifyAst(cur, {disambiguate});
     if (s.ok && s.changed) { cur = s.code; stages.push('simplify'); }
   }
   if (normalizeCf) {

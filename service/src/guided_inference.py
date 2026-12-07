@@ -38,6 +38,7 @@ def build_cluster_restoration_schema(
     latent_type_ids: list[str] | None = None,
     callee_symbols: list[str] | None = None,
     property_families: list[str] | None = None,
+    unit_bindings: dict[str, list[str]] | None = None,
     mode: str = "rewrite",
 ) -> dict[str, Any]:
     """Strict JSON Schema for joint cluster-level translation + top-down callee hinting + domain type naming.
@@ -50,15 +51,19 @@ def build_cluster_restoration_schema(
     unit_props: dict[str, Any] = {}
     for uid in unit_ids:
         if mode == "rename_manifest":
+            b_keys = (unit_bindings or {}).get(str(uid)) or []
+            ren_schema: dict[str, Any] = {
+                "type": "object",
+                "additionalProperties": {"type": "string", "pattern": JS_ID_PATTERN},
+            }
+            if b_keys:
+                ren_schema["properties"] = {str(k): {"type": "string", "pattern": JS_ID_PATTERN} for k in b_keys}
             unit_props[str(uid)] = {
                 "type": "object",
                 "properties": {
                     "restored_name": {"type": "string", "pattern": JS_ID_PATTERN},
                     "summary": {"type": "string", "minLength": 2, "maxLength": 180},
-                    "renames": {
-                        "type": "object",
-                        "additionalProperties": {"type": "string", "pattern": JS_ID_PATTERN},
-                    },
+                    "renames": ren_schema,
                 },
                 "required": ["restored_name", "summary", "renames"],
                 "additionalProperties": False,

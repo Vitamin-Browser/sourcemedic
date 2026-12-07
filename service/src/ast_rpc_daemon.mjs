@@ -14,7 +14,7 @@ import { BundleContextEngine } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic } from './deterministic_lifter.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
@@ -201,7 +201,7 @@ async function dispatch(method, params = {}) {
           deobfMap = d.map || null;
         }
       }
-      const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true });
+      const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
       const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
       const liftedFor = async (code) => {
         let c = code;
@@ -446,7 +446,15 @@ async function dispatch(method, params = {}) {
           const exported = prop.partition.exportNames?.[u.unit_id];
           if (exported) u.exported_as = exported;
           const ids = extractUnitIdentifiers(u.code || '');
-          if (ids.params.length || ids.locals.length || ids.outer_refs.length) u.identifiers = ids;
+          if (ids.params.length || ids.locals.length || ids.outer_refs.length || (ids.ordered_bindings && ids.ordered_bindings.length)) {
+            u.identifiers = ids;
+          }
+          const elided = elideLongLiterals(u.code || '');
+          if (Object.keys(elided.map).length) {
+            u.elided_code = elided.code;
+            u.elide_map = elided.map;
+            u.literal_previews = elided.previews;
+          }
         }
       }
 

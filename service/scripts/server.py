@@ -162,7 +162,7 @@ class ModelServerRuntime:
         # `--index-read-only` namespace cannot be published to over HTTP.
         self.index_dir = str(getattr(args, "serve_index", "") or "")
         self.index_read_only = set(getattr(args, "index_read_only", None) or ["public"])
-        self.cluster_mode = str(getattr(args, "cluster_mode", "") or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "rewrite")
+        self.cluster_mode = str(getattr(args, "cluster_mode", "") or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "auto")
         self.map_service = MapService(
             get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens, indexes=self.indexes,
             index_dir=self.index_dir, index_read_only=self.index_read_only, cluster_mode=self.cluster_mode,
@@ -622,9 +622,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--max-tokens", type=int, default=8192, help="Max generation tokens per cluster (default: 8192)")
     ap.add_argument(
         "--cluster-mode",
-        choices=["rewrite", "rename_manifest", "auto"],
-        default=os.environ.get("SOURCEMEDIC_CLUSTER_MODE", "rewrite"),
-        help="Cluster decoding mode: full rewrite (default), compact rename_manifest, or auto",
+        choices=["auto", "rewrite", "rename_manifest"],
+        default=os.environ.get("SOURCEMEDIC_CLUSTER_MODE", "auto"),
+        help="Cluster decoding mode: unified auto (default: rewrite + manifest on literal-heavy & repair units), rewrite, or rename_manifest",
     )
     ap.add_argument("--release-manifest", default="", help="Optional path to config/release_manifest.json for provenance exposure")
     ap.add_argument("--require-isolation", action="store_true",

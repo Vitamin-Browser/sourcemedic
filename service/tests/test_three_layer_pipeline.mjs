@@ -82,4 +82,16 @@ await test('Layer 1: lifts Closure ADVANCED push.call idiom and splits dead-over
   assert.ok(/let\s+a_\d+\s*=\s*JSON\.stringify/.test(lifted.code), `expected split JSON payload slot, got:\n${lifted.code}`);
 });
 
+await test('Layer 1: disambiguates shadowed local/param bindings when disambiguate=true', () => {
+  const shadowed = `function e(e, t) { const r = (e) => e + t; return r(e); }`;
+  const r1 = liftDeterministic(shadowed, { disambiguate: true });
+  assert.equal(r1.ok, true);
+  assert.ok(/function e\(e_1,\s*t\)/.test(r1.code), `expected param e disambiguated, got:\n${r1.code}`);
+  assert.ok(/e_2\s*=>\s*e_2\s*\+\s*t/.test(r1.code) || /\(e_2\)\s*=>\s*e_2\s*\+\s*t/.test(r1.code), `expected inner arrow e disambiguated, got:\n${r1.code}`);
+
+  // Default (normalized-map) leaves bindings untouched (0 spurious renames).
+  const r2 = liftDeterministic(shadowed);
+  assert.ok(!r2.code.includes('e_1'), `expected default normalized lift not to rename bindings, got:\n${r2.code}`);
+});
+
 console.log(`${passed} 3-layer pipeline tests passed`);

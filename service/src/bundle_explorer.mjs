@@ -397,15 +397,21 @@ export class BundleContextEngine {
     this.entrySnippets.set(file, fileEntrySnippets);
     traverse(ast, {
       VariableDeclarator(p) {
-        if (nodeToUnit.has(p.node) || !p.node.init || p.node.id?.type !== 'Identifier') return;
-        if (p.node.start == null || p.node.end == null || unitAt(p.node.start)) return;
+        const existingUnit = nodeToUnit.get(p.node);
+        if ((existingUnit && (existingUnit.isFunction || existingUnit.kind === 'ClassDeclaration')) || p.node.id?.type !== 'Identifier') return;
+        if (p.node.start == null || p.node.end == null) return;
+        const owner = unitAt(p.node.start);
+        if (owner && owner !== existingUnit) return;
         const name = p.node.id.name;
         const b = p.scope.getBinding(name);
         const sKey = b ? `${file}::${b.scope?.path?.node?.start ?? 0}` : `${file}::0`;
         let scopeMap = self.enclosingBindings.get(sKey);
         if (!scopeMap) { scopeMap = new Map(); self.enclosingBindings.set(sKey, scopeMap); }
         if (scopeMap.size < 40 && !scopeMap.has(name)) {
-          scopeMap.set(name, { name, snippet: clip(code.slice(p.node.start, p.node.end), 360), start: p.node.start, end: p.node.end });
+          const snippet = p.node.init
+            ? clip(code.slice(p.node.start, p.node.end), 360)
+            : `${p.parent?.kind || 'var'} ${name}`;
+          scopeMap.set(name, { name, snippet, start: p.node.start, end: p.node.end });
         }
       },
       ExpressionStatement(p) {

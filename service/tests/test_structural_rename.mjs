@@ -239,3 +239,57 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(a.callee_proposals.i, 'computeScore');
   console.log('PASS names_only fallback preserves callee_proposals when no local/own rename exists');
 }
+
+// Long-literal elision + ordered context-anchored binding extraction.
+{
+  const { elideLongLiterals, extractUnitIdentifiers } = await import('../src/structural_rename.mjs');
+  const longHtml = '<article class="guide">' + 'Planning committee docket details '.repeat(5) + '</article>';
+  const unit = `function k(e_1) { const n = ${JSON.stringify(longHtml)}; return \`${longHtml}\${e_1.title}\`; }`;
+  const elided = elideLongLiterals(unit);
+  assert.ok(elided.code.includes('__SM_STR_0__'), elided.code);
+  assert.ok(elided.code.includes('__SM_TPL_0__'), elided.code);
+  assert.ok(elided.previews.__SM_STR_0__.includes('Planning committee'));
+  const ids = extractUnitIdentifiers(unit);
+  assert.deepEqual(ids.ordered_bindings.map((b) => b.id), ['e_1', 'n']);
+  assert.ok(ids.ordered_bindings[1].hint.includes('n ='));
+  console.log('PASS elideLongLiterals and ordered binding hints work cleanly');
+}
+
+// Multi-declaration top-level __top_* unit: expose and apply EVERY program-level binding.
+{
+  const { extractUnitIdentifiers, applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+  const topCode = [
+    'const t = document.querySelector("#tiles");',
+    'const i = document.querySelector("#tile-template");',
+    'let s = [];',
+    't.addEventListener("click", (e) => { s.push(e.target); });',
+  ].join('\n');
+  const ids = extractUnitIdentifiers(topCode);
+  assert.deepEqual(ids.ordered_bindings.map((b) => b.id), ['t', 'i', 's', 'e']);
+  const applied = applyUnitRenameManifest(topCode, {
+    restored_name: 'initPotteryDom',
+    renames: { t: 'tilesContainer', i: 'tileTemplate', s: 'selectedTiles', e: 'clickEvent' },
+  });
+  assert.equal(applied.tier, 'proven');
+  assert.deepEqual(applied.own_renames, { t: 'tilesContainer', i: 'tileTemplate', s: 'selectedTiles' });
+  assert.equal(applied.local_renames.e, 'clickEvent');
+  assert.ok(applied.code.includes('(clickEvent) =>'), applied.code);
+  console.log('PASS multi-binding __top_* units expose and rename all top-level bindings');
+}
+
+// BundleContextEngine captures top-level non-function Variable units in enclosing_bindings.
+{
+  const { BundleContextEngine } = await import('../src/bundle_explorer.mjs');
+  const src = [
+    'const t = document.querySelector("#tiles");',
+    'let s;',
+    'function r() { t.innerHTML = ""; s = []; }',
+  ].join('\n');
+  const eng = new BundleContextEngine({ 'app.js': src });
+  const rUnit = [...eng.units.values()].find((u) => u.name === 'r');
+  assert.ok(rUnit, 'expected function unit r');
+  const ctx = eng.buildRichUnitContext(rUnit.id);
+  assert.ok(ctx.enclosing_bindings?.t?.includes('querySelector("#tiles")'), JSON.stringify(ctx.enclosing_bindings));
+  assert.ok(ctx.enclosing_bindings?.s, JSON.stringify(ctx.enclosing_bindings));
+  console.log('PASS BundleContextEngine populates enclosing_bindings for top-level const/let variables');
+}

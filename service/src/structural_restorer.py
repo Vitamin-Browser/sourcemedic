@@ -92,6 +92,8 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
         u_copy = dict(u)
         if rewritten and u["unit_id"] in rewritten:
             u_copy["code"] = rewritten[u["unit_id"]]
+            u_copy.pop("elided_code", None)
+            u_copy.pop("literal_previews", None)
         votes = (callee_votes_by_uid or {}).get(u["unit_id"]) or (callee_votes or {}).get(u.get("emitted_name") or "")
         if votes:
             name, count = Counter(v["name"] for v in votes).most_common(1)[0]
@@ -165,27 +167,39 @@ class StructuralRestorer:
         self.allow_tested = bool(allow_tested)
         self.temperature = float(temperature)
         self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama", "gemini")
-        raw_mode = str(cluster_mode or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "rewrite").strip().lower()
-        self.cluster_mode = raw_mode if raw_mode in ("rewrite", "rename_manifest", "auto") else "rewrite"
+        raw_mode = str(cluster_mode or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "auto").strip().lower()
+        self.cluster_mode = raw_mode if raw_mode in ("auto", "rewrite", "rename_manifest") else "auto"
 
     def _effective_cluster_mode(self, pack: dict[str, Any]) -> str:
         if self.cluster_mode == "rename_manifest":
             return "rename_manifest"
-        if self.cluster_mode == "auto":
-            for u in pack.get("units") or []:
-                c = str(u.get("code") or "")
-                if re.search(r"while\s*\(\s*(?:!!\[\]|true|1)\s*\)\s*\{\s*switch", c) or c.count("_0x") >= 6:
-                    return "rewrite"
-            return "rename_manifest"
+        if self.cluster_mode == "rewrite":
+            return "rewrite"
+        # Unified `auto` mode: use compact `rename_manifest` up front when a cluster contains
+        # long elided static strings/HTML templates (avoiding verbatim HTML copying & drift),
+        # and use `rewrite` everywhere else for full in-context code naming quality (falling
+        # back to `rename_manifest` automatically on repair turns for any unit that drifts!).
+        for u in pack.get("units") or []:
+            if u.get("elide_map"):
+                return "rename_manifest"
         return "rewrite"
 
     def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None, *, mode: str = "rewrite") -> dict[str, Any]:
+        unit_bindings = {
+            str(u["unit_id"]): [
+                str(b["id"]) for b in ((u.get("identifiers") or {}).get("ordered_bindings") or [])
+                if isinstance(b, dict) and b.get("id")
+            ]
+            for u in (pack.get("units") or [])
+            if isinstance(u, dict) and u.get("unit_id")
+        }
         schema = (
             build_cluster_restoration_schema(
                 unit_ids=unit_ids,
                 latent_type_ids=[t["id"] for t in (pack.get("latent_types") or [])],
                 callee_symbols=[c["emitted"] for c in (pack.get("external_callees_to_name") or [])],
                 property_families=[p["family"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")],
+                unit_bindings=unit_bindings if mode == "rename_manifest" else None,
                 mode=mode,
             )
             if self.use_guided
@@ -194,9 +208,9 @@ class StructuralRestorer:
         # Scale output token budget to the units requested so small clusters cannot ramble into an RPC timeout
         # while medium/large clusters always have generous headroom for valid JSON output.
         requested = set(unit_ids)
-        unit_chars = sum(len(u.get("code") or "") for u in (pack.get("units") or []) if u.get("unit_id") in requested)
+        unit_chars = sum(len(u.get("elided_code") or u.get("code") or "") for u in (pack.get("units") or []) if u.get("unit_id") in requested)
         if mode == "rename_manifest":
-            call_max_tokens = min(self.max_tokens, max(2048, 420 * len(unit_ids) + 1200))
+            call_max_tokens = min(self.max_tokens, max(3584, 512 * len(unit_ids) + 1800))
         else:
             call_max_tokens = min(self.max_tokens, max(2560, int(unit_chars * 1.5) + 1800))
         try:
@@ -242,7 +256,7 @@ class StructuralRestorer:
             v["summary"] = candidate.get("summary") if isinstance(candidate, dict) else None
             return v
         if not isinstance(cand_code, str) or not cand_code.strip():
-            message = "No code was returned for this unit."
+            message = "No code or rename manifest was returned for this unit."
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "missing", "message": message}],
                     "feedback": f"### {unit['unit_id']} (original)\n- {message}"}
@@ -642,18 +656,48 @@ class StructuralRestorer:
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
             # Repair: units whose rewrite was not kept get their feedback and one more try.
+            # In unified `auto` mode, if Pass-1 `rewrite` failed alpha-equivalence (`original`/`names_only`/`partial`),
+            # repair those weak units with deterministic `rename_manifest` (ordered bindings + property_names)
+            # so they upgrade directly to `proven` without regenerating code bodies again!
             history = messages + [{"role": "assistant", "content": sample["raw"]}]
             for _ in range(self.max_repairs):
                 weak = [uid for uid in unit_ids if tier_of(assessed[uid]) in ("names_only", "original", "partial") and assessed[uid].get("feedback")]
                 if not weak:
                     break
-                history = history + [{"role": "user", "content": build_repair_message([assessed[uid]["feedback"] for uid in weak], weak)}]
-                retry = self._sample(history, weak, pack, screenshot_path, mode=c_mode)
+                if self.cluster_mode == "auto" and c_mode == "rewrite":
+                    weak_pack = {**pack, "units": [by_id[uid] for uid in weak if uid in by_id]}
+                    repair_msgs = build_cluster_messages(weak_pack, mode="rename_manifest")
+                    feedback_parts = []
+                    for uid in weak:
+                        a = assessed[uid]
+                        if a.get("feedback"):
+                            feedback_parts.append(a["feedback"])
+                        prior_names = {}
+                        prior_names.update(a.get("own_renames") or {})
+                        prior_names.update(a.get("local_renames") or {})
+                        if prior_names:
+                            feedback_parts.append(
+                                f"Concise Pass-1 names already proposed for `{uid}` (keep these exact concise names where accurate and fill in any missing bindings): "
+                                + json.dumps(prior_names, ensure_ascii=False, separators=(",", ":"))
+                            )
+                    if feedback_parts and repair_msgs:
+                        repair_msgs[-1] = {
+                            **repair_msgs[-1],
+                            "content": repair_msgs[-1]["content"]
+                            + "\n\n## Previous Attempt Feedback\n"
+                            + "Your previous code rewrite changed behaviour on the units below, so instead of rewriting code bodies, "
+                            + "return ONLY a compact rename manifest (`restored_name`, `renames`, and `property_names`) using concise idiomatic JS names:\n\n"
+                            + "\n\n".join(feedback_parts),
+                        }
+                    retry = self._sample(repair_msgs, weak, weak_pack, screenshot_path, mode="rename_manifest")
+                else:
+                    history = history + [{"role": "user", "content": build_repair_message([assessed[uid]["feedback"] for uid in weak], weak)}]
+                    retry = self._sample(history, weak, pack, screenshot_path, mode=c_mode)
+                    history = history + [{"role": "assistant", "content": retry["raw"]}]
                 local_calls += 1
                 local_repairs += 1
                 local_prompt_tokens += retry.get("prompt_tokens", 0)
                 local_tokens += retry["tokens"]
-                history = history + [{"role": "assistant", "content": retry["raw"]}]
                 retry_cands = candidates(retry["parsed"])
                 for uid in weak:
                     if retry_cands.get(uid) is None:
@@ -666,6 +710,9 @@ class StructuralRestorer:
                         assessed[uid] = again
                 for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
                     parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
+                for fam_id, prop_name in (retry["parsed"].get("property_names") or {}).items():
+                    if isinstance(prop_name, str) and prop_name.strip():
+                        parsed.setdefault("property_names", {}).setdefault(fam_id, prop_name)
             # Filter hallucinated / repeated callee_hints keys to prompt-listed external callees when available
             prompt_callees = {c["emitted"] for c in (pack.get("external_callees_to_name") or []) if isinstance(c, dict) and c.get("emitted")}
             if isinstance(parsed.get("callee_hints"), dict):
@@ -742,8 +789,9 @@ class StructuralRestorer:
                         newly_named_types.append(str(tname))
                         stats["types_named"] += 1
 
-                for fid, pname in (parsed.get("property_names") or {}).items():
+                for fid, raw_pname in (parsed.get("property_names") or {}).items():
                     finfo = family_info.get(str(fid))
+                    pname = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
                     if not finfo or not isinstance(pname, str) or not re.fullmatch(r"[A-Za-z_$][\w$]*", pname):
                         continue
                     orig_k = finfo["key"]

@@ -557,6 +557,73 @@ class MapTests(unittest.TestCase):
         self.assertEqual(body["stats"]["repair_calls"], 0)
         self.assertEqual(body["verification"]["units"]["proven"], 1)
 
+    def test_auto_mode_repairs_drifting_rewrite_via_manifest_and_elides_long_literals(self):
+        # Part 1: drifting Pass-1 rewrite automatically upgrades to `proven` via Pass-2 `rename_manifest`.
+        calls = []
+
+        class AutoUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                schema = ((req.get("response_format") or {}).get("json_schema") or {}).get("schema") or {}
+                unit_props = ((schema.get("properties") or {}).get("units") or {}).get("properties", {})
+                first_unit_schema = next(iter(unit_props.values()), {})
+                is_manifest = "renames" in (first_unit_schema.get("properties") or {})
+                calls.append({"is_manifest": is_manifest, "prompt": json.dumps(req.get("messages"))})
+                units_out = {}
+                for uid in unit_props:
+                    if is_manifest:
+                        units_out[uid] = {
+                            "restored_name": "tripleValue",
+                            "summary": "Triples the input value",
+                            "renames": {"d": "value", "t": "label"},
+                        }
+                    else:
+                        units_out[uid] = {
+                            "restored_name": "tripleValue",
+                            "summary": "Broken rewrite",
+                            "code": "function tripleValue(value) { return 0; }",
+                        }
+                reply = {
+                    "module_path": "src/math.js",
+                    "module_summary": "Math helper",
+                    "units": units_out,
+                    "type_names": {},
+                    "callee_hints": {},
+                }
+                raw = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), AutoUpstream), self)
+        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        status, body = self.post(url, {"code": "function c(d){return d*3}console.log(c(2));\n", "filename": "math.js", "max_repairs": 1})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([c["is_manifest"] for c in calls], [False, True])
+        self.assertIn("function tripleValue(value)", body["source_map"]["sourcesContent"][0])
+        self.assertIn("value * 3", body["source_map"]["sourcesContent"][0])
+        self.assertEqual(body["verification"]["units"]["proven"], 1)
+        self.assertEqual(body["stats"]["repair_calls"], 1)
+
+        # Part 2: a unit with a long HTML string literal routes directly to `rename_manifest` on Pass 1.
+        calls.clear()
+        long_html = "<section class='card'>" + ("<span>status item</span>" * 8) + "</section>"
+        status2, body2 = self.post(
+            url,
+            {"code": f'function r(t){{return "{long_html}" + t}}console.log(r("ok"));\n', "filename": "view.js"},
+        )
+        self.assertEqual(status2, 200, body2)
+        self.assertEqual([c["is_manifest"] for c in calls], [True])
+        self.assertIn("__SM_STR_0__", calls[0]["prompt"])
+        self.assertIn("function tripleValue(label)", body2["source_map"]["sourcesContent"][0])
+        self.assertIn(long_html, body2["source_map"]["sourcesContent"][0])
+        self.assertEqual(body2["verification"]["units"]["proven"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

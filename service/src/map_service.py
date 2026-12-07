@@ -242,12 +242,12 @@ class MapService:
         indexes: list[dict[str, Any]] | None = None,
         index_dir: str = "",
         index_read_only: set[str] | None = None,
-        cluster_mode: str = "rewrite",
+        cluster_mode: str = "auto",
     ) -> None:
         self.get_client = get_client
         self.mock_mode = bool(mock_mode)
         self.max_tokens = int(max_tokens)
-        self.cluster_mode = str(cluster_mode or "rewrite")
+        self.cluster_mode = str(cluster_mode or "auto")
         self.provenance = dict(provenance or {})
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
         # Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.

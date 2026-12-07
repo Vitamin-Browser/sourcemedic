@@ -41,7 +41,7 @@ SYSTEM_CLUSTER_RESTORE = (
     "to choose clear domain names for functions, parameters, locals, and `type_names`.\n"
     "3. Return ONLY valid JSON matching the requested schema: "
     '{"module_path":"src/...","module_summary":"...","units":{"<unit_id>":{"restored_name":"...","summary":"...","code":"..."}},'
-    '"type_names":{},"callee_hints":{}}.'
+    '"type_names":{},"callee_hints":{},"property_names":{}}.'
 )
 
 REPAIR_INSTRUCTIONS = (
@@ -57,19 +57,24 @@ SYSTEM_CLUSTER_RENAME_MANIFEST = (
     "Given a cohesive cluster of compiled/minified units along with page UI context (optional live "
     "screenshot, HTML/DOM outline, per-function DOM/JSX event triggers), enclosing state bindings, "
     "call/callback/JSX/handler contexts, shared latent domain structs, connected already-restored names, "
-    "and safe renamable property families, propose clear, idiomatic domain names for every unit and its "
-    "minified parameters, locals, referenced outer bindings, and internal property families.\n"
+    "and safe renamable property families, propose clear, idiomatic domain names for EVERY unit and its "
+    "minified parameters, locals, outer bindings, and internal property families.\n"
     "Rules:\n"
     "1. Do NOT rewrite the JavaScript code body—return ONLY the compact rename manifest JSON so "
     "SourceMedic's AST engine applies every rename with 100% guaranteed alpha-equivalence.\n"
-    "2. For each unit in `units`, set `restored_name`, a concise `summary`, and `renames`: a map from "
-    "every short/minified identifier listed in `identifiers` (`params`, `locals`, `outer_refs`) to a "
-    "descriptive camelCase name. Never map two different locals in the same function to the same name, "
-    "and never collide a local with a global or outer reference.\n"
-    "3. Put names for unresolved external callees in `callee_hints`, shared struct names in `type_names`, "
-    "and safe internal property family names (keyed by family ID e.g. `f0`, `f1`) in `property_names`.\n"
+    "2. You MUST include an entry in `units` for EVERY unit ID listed under `## Units To Restore Jointly` "
+    "(using the exact `<unit_id>` key!). For each unit, set `restored_name`, a concise `summary`, and "
+    "`renames`: map EVERY listed local/param binding ID in `Bindings to rename` (in order) to a "
+    "CONCISE, natural, idiomatic JavaScript identifier—the exact short 1–2 word name a developer "
+    "actually writes in source code (e.g. `item`, `row`, `card`, `el`, `ev`, `btn`, `idx`, `i`, `key`, "
+    "`val`, `list`, `data`, `state`, `count`, `total`, `err`, `res`, `node`, `cfg`, `opts`). Avoid "
+    "over-engineered 3–4 word names like `currentReleaseCardContainerElement`. Never map two different "
+    "bindings in the same unit to the same name, and never collide a local with a global or outer reference.\n"
+    "3. Put names for unresolved external callees and outer state variables in `callee_hints`, shared "
+    "struct names in `type_names`, and concise idiomatic internal property family names (keyed by family "
+    "ID e.g. `f0`, `f1`, using the object-literal `sample` hints) in `property_names`.\n"
     "4. Return ONLY valid JSON matching the schema: "
-    '{"module_path":"src/...","module_summary":"...","units":{"<unit_id>":{"restored_name":"...","summary":"...","renames":{"t":"item"}}},'
+    '{"module_path":"src/...","module_summary":"...","units":{"<unit_id>":{"restored_name":"...","summary":"...","renames":{"e_1":"item","t":"total"}}},'
     '"type_names":{},"callee_hints":{},"property_names":{}}.'
 )
 
@@ -177,14 +182,27 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
             meta["top_down_hint"] = u["incoming_top_down_hints"]
         if u.get("exported_as"):
             meta["exported_as"] = u["exported_as"]
-        if mode == "rename_manifest" and u.get("identifiers"):
-            meta["identifiers"] = u["identifiers"]
+        if mode == "rename_manifest" and u.get("literal_previews"):
+            meta["literal_previews"] = u["literal_previews"]
 
+        display_code = (u.get("elided_code") if mode == "rename_manifest" else None) or u.get("code") or ""
         block = (
             f"### Unit `{u['unit_id']}` (emitted: `{u['emitted_name']}`)\n"
-            f"Context: {_compact_json(meta, 2200)}\n"
-            f"```js\n{u.get('code') or ''}\n```"
+            f"Context: {_compact_json(meta, 2400)}\n"
+            f"```js\n{display_code}\n```"
         )
+        if mode == "rename_manifest":
+            ids_info = u.get("identifiers") or {}
+            ordered = ids_info.get("ordered_bindings") or []
+            if ordered:
+                lines = [
+                    f"- `{b['id']}` ({b.get('kind') or 'local'}): `{b['hint']}`" if b.get("hint") else f"- `{b['id']}` ({b.get('kind') or 'local'})"
+                    for b in ordered[:40]
+                ]
+                block += "\nBindings to rename (in execution order):\n" + "\n".join(lines)
+            outer_refs = ids_info.get("outer_refs") or []
+            if outer_refs:
+                block += f"\nOuter referenced bindings: {json.dumps(outer_refs[:20])}"
         # Known code that resembles the unit (a library function, an earlier recovery): the
         # shipped code may differ, so it guides names and shape and is never copied blindly.
         similar = u.get("similar_known") or {}
