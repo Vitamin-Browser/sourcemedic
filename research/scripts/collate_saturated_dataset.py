@@ -126,14 +126,14 @@ def _row_key(r: dict[str, Any]) -> tuple[str, str, str, str, float]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--v5-cluster-dirs", default=".local/sourcemedic-oss-webapps-props-clusters,.local/sourcemedic-oss-v5-clusters,.local/sourcemedic-oss-v5b-clusters")
-    ap.add_argument("--cot-jsonls", default=".local/sourcemedic-v5-dataset/cot_inkling2_small_webapps.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small_wave5.jsonl,.local/sourcemedic-v2-4-dataset/cot_distilled.jsonl")
+    ap.add_argument("--cot-jsonls", default=".local/sourcemedic-v5-dataset/cot_inkling2_small_webapps.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small_wave5.jsonl,.local/sourcemedic-v5-dataset/cot_inkling2_small_wave5_rw.jsonl,.local/sourcemedic-v2-4-dataset/cot_distilled.jsonl")
     ap.add_argument("--legacy-sft", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset/train.jsonl")
     ap.add_argument("--legacy-fixup", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset/fixup.jsonl")
     ap.add_argument("--dev-dir", type=Path, default=REPO_ROOT / ".local/sourcemedic-v2-3-dataset")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / ".local/sourcemedic-v5-dataset")
     ap.add_argument("--max-sft-rows", type=int, default=9000)
     ap.add_argument("--max-rl-rows", type=int, default=4500)
-    ap.add_argument("--max-synth-sft", type=int, default=1100, help="Hard cap on synthetic web-app archetype rows in SFT (~12-15%)")
+    ap.add_argument("--max-synth-sft", type=int, default=1100, help="Hard cap on synthetic web-app archetype rows in SFT (~12-15%%)")
     ap.add_argument("--seed", type=int, default=20261207)
     args = ap.parse_args()
 
@@ -286,13 +286,28 @@ def main() -> None:
     rng.shuffle(rl_candidates)
     rl_rows: list[dict[str, Any]] = []
     rl_repo_cnt: Counter = Counter()
-    # First pass: prioritize ALL property-bearing + hard-profile clusters
-    for r in rl_candidates:
+    # First pass: ALL property-bearing clusters (highest leverage for terser_mangle_props + closure_advanced propF1!)
+    rl_added_ids: set[int] = set()
+    for idx_r, r in enumerate(rl_candidates):
         if len(rl_rows) >= args.max_rl_rows:
             break
         tgt = json.loads(r["assistant_target"])
+        if not tgt.get("property_names"):
+            continue
+        rp = str(r.get("repo") or "")
+        if rl_repo_cnt[rp] >= 50:
+            continue
+        rl_repo_cnt[rp] += 1
+        rl_rows.append(r)
+        rl_added_ids.add(idx_r)
+    # Second pass: ALL hard-profile real-OSS clusters
+    for idx_r, r in enumerate(rl_candidates):
+        if len(rl_rows) >= args.max_rl_rows:
+            break
+        if idx_r in rl_added_ids:
+            continue
         prof = str(r.get("compiler_variant") or "")
-        is_priority = bool(tgt.get("property_names")) or prof in (
+        is_priority = prof in (
             "terser_mangle_props", "closure_advanced", "closure_simple", "js_confuser",
             "webpack5_mangle_exports", "obf_mangled_sa", "obf_extreme", "swc_es5",
         )
@@ -303,16 +318,18 @@ def main() -> None:
             continue
         rl_repo_cnt[rp] += 1
         rl_rows.append(r)
-    for r in rl_candidates:
+        rl_added_ids.add(idx_r)
+    for idx_r, r in enumerate(rl_candidates):
         if len(rl_rows) >= args.max_rl_rows:
             break
-        if r in rl_rows:
+        if idx_r in rl_added_ids:
             continue
         rp = str(r.get("repo") or "")
         if rl_repo_cnt[rp] >= 25:
             continue
         rl_repo_cnt[rp] += 1
         rl_rows.append(r)
+        rl_added_ids.add(idx_r)
 
     rng.shuffle(rl_rows)
     for i, r in enumerate(rl_rows):
