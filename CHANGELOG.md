@@ -5,6 +5,12 @@
 - `extractSources(result, fallbackPath)` (also re-exported from `/app`) turns a map result
   into sanitized file paths and contents: URI prefixes are stripped and traversal is rejected.
 - `createClient({ headers })` and per-call `{ signal, headers }` forward extra request headers.
+- New `./cli` and `./package.json` exports, so launchers can run the CLI without path hacks.
+- The service engine is published separately as `@vitamin-browser/sourcemedic-service`
+  (`service/`, tag `service-v<version>`), so embedders import `@vitamin-browser/sourcemedic-service/<module>.mjs`
+  instead of vendoring copies. `runIsolated` takes `{ moduleDir }` for modules that run themselves
+  in the sandbox, the sandbox also mounts a hoisting `node_modules`, and rename-hazard bindings match
+  by declaring identifier so a second copy of `@babel/traverse` cannot bypass them.
 - `mapAssets` accepts `signal`, `headers`, `screenshotDataUrl`, a `prior` function and
   `maxAppBytes`. Oversized app requests, and services that answer 400/404/405/413 to app
   requests, fall back to one request per asset.

@@ -8,10 +8,48 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Installed as a dependency, the runtime's packages may be hoisted into the node_modules that holds
+// it. The worker at /app/src resolves /app/node_modules first, then /node_modules.
+const OWN_NODE_MODULES = path.join(ROOT, 'node_modules');
+const HOIST_NODE_MODULES = (() => {
+  for (let dir = path.dirname(ROOT); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (path.basename(dir) === 'node_modules') return dir;
+  }
+  return null;
+})();
+
+// What an embedder module needs to load inside the boundary, bound read-only at its host path: its
+// directory, the node_modules it resolves from, and the targets of linked packages there (Node
+// follows their real paths).
+function embedderMounts(moduleDir) {
+  const dir = fs.realpathSync(moduleDir);
+  const mounts = new Set([dir]);
+  for (let d = dir; d !== path.dirname(d); d = path.dirname(d)) {
+    const nm = path.join(d, 'node_modules');
+    if (!fs.existsSync(nm)) continue;
+    const real = fs.realpathSync(nm);
+    mounts.add(real);
+    for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
+      if (entry.name.startsWith('.')) continue;
+      const entries = entry.name.startsWith('@') && entry.isDirectory()
+        ? fs.readdirSync(path.join(real, entry.name), { withFileTypes: true }).map((e) => [path.join(real, entry.name, e.name), e])
+        : [[path.join(real, entry.name), entry]];
+      for (const [full, e] of entries) {
+        if (e.isSymbolicLink()) { try { mounts.add(fs.realpathSync(full)); } catch {} }
+      }
+    }
+    break;
+  }
+  return [...mounts];
+}
+
 export const isIsolatedWorker = () => process.env.SOURCEMEDIC_ISOLATED_WORKER === '1'
   && process.argv[1] === '/app/src/isolated_execution_worker.mjs';
 
-export function runIsolated(operation, payload, { timeoutMs = 10000 } = {}) {
+/** Run `operation` in a fresh Bubblewrap sandbox. `moduleDir` (operation 'module' only) lets an
+ * embedder run an exported function of its own module file in that directory instead of one of the
+ * runtime's: the directory and its node_modules are bound read-only at their host paths. */
+export function runIsolated(operation, payload, { timeoutMs = 10000, moduleDir = null } = {}) {
   if (process.platform !== 'linux') throw new Error('isolation_unavailable: Linux Bubblewrap is required for code execution');
   const args = ['--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/tmp',
@@ -19,10 +57,20 @@ export function runIsolated(operation, payload, { timeoutMs = 10000 } = {}) {
   for (const dir of ['/usr', '/lib', '/lib64', '/bin']) {
     if (fs.existsSync(dir)) args.push('--ro-bind', dir, dir);
   }
-  args.push('--dir', '/app', '--ro-bind', path.join(ROOT, 'src'), '/app/src',
-    '--ro-bind', path.join(ROOT, 'node_modules'), '/app/node_modules',
-    '--dir', '/run', '--ro-bind', process.execPath, '/run/sourcemedic-node',
-    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chdir', '/tmp', '--',
+  args.push('--dir', '/app', '--ro-bind', path.join(ROOT, 'src'), '/app/src');
+  if (fs.existsSync(OWN_NODE_MODULES)) args.push('--ro-bind', OWN_NODE_MODULES, '/app/node_modules');
+  if (HOIST_NODE_MODULES) args.push('--ro-bind', HOIST_NODE_MODULES, '/node_modules');
+  const embedderArgs = [];
+  if (moduleDir) {
+    if (operation !== 'module' || !path.isAbsolute(moduleDir) || !fs.statSync(moduleDir).isDirectory()) {
+      throw new Error('invalid_module_dir');
+    }
+    // After the private /tmp, so an embedder directory under /tmp stays visible.
+    for (const mount of embedderMounts(moduleDir)) embedderArgs.push('--ro-bind', mount, mount);
+    embedderArgs.push('--setenv', 'SOURCEMEDIC_MODULE_DIR', fs.realpathSync(moduleDir));
+  }
+  args.push('--dir', '/run', '--ro-bind', process.execPath, '/run/sourcemedic-node',
+    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', ...embedderArgs, '--chdir', '/tmp', '--',
     '/usr/bin/prlimit', '--as=4294967296', '--cpu=5', '--nofile=64', '--nproc=64', '--fsize=16777216', '--',
     '/run/sourcemedic-node', '--max-old-space-size=128', '--max-semi-space-size=16', '--disable-wasm-trap-handler',
     '/app/src/isolated_execution_worker.mjs');

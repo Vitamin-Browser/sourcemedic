@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { isIsolatedWorker } from './isolated_execution.mjs';
 
@@ -48,11 +49,14 @@ try {
     }
   } else if (operation === 'module') {
     // An embedder's own check, run behind the same boundary: an exported function of a module that
-    // sits next to this worker (a bare file name, so nothing outside the runtime can be loaded).
+    // sits next to this worker, or in the directory the embedder bound with `moduleDir` (a bare file
+    // name either way, so nothing else can be loaded).
     if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.mjs$/.test(String(p.module || '')) || !/^[A-Za-z_$][\w$]*$/.test(String(p.export || ''))) {
       throw new Error('invalid_module_call');
     }
-    const fn = (await import(new URL(`./${p.module}`, import.meta.url)))[p.export];
+    const base = process.env.SOURCEMEDIC_MODULE_DIR
+      ? pathToFileURL(`${process.env.SOURCEMEDIC_MODULE_DIR}/`) : new URL('./', import.meta.url);
+    const fn = (await import(new URL(p.module, base)))[p.export];
     if (typeof fn !== 'function') throw new Error('module_export_not_a_function');
     result = await fn(...(Array.isArray(p.args) ? p.args : []));
   } else throw new Error('unknown_operation');

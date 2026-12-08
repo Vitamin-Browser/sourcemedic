@@ -7,6 +7,8 @@ import { applyProgramRenames } from '../src/structural_rename.mjs';
 import { checkJsFormalEquivalence } from '../src/formal_equivalence_checker.mjs';
 import { checkRuntimeParity, executeInParitySandbox } from '../src/runtime_parity_verifier.mjs';
 import { runIsolated } from '../src/isolated_execution.mjs';
+import { protectedRenameBindings } from '../src/rename_hazards.mjs';
+import { parse } from '@babel/parser';
 import { execFileSync } from 'node:child_process';
 
 for (const code of [
@@ -21,6 +23,12 @@ for (const code of [
   assert.equal(result.code, code, `Reflection-sensitive declarations must remain unchanged: ${code}`);
 }
 assert.equal(checkJsFormalEquivalence('function a(){};console.log(a.name)', 'function longer(){};console.log(longer.name)').formally_equivalent, false);
+// An embedder's own @babel/traverse builds other Binding objects for the same AST: they match by identifier.
+const observed = protectedRenameBindings(parse('function a(){};function b(){};console.log(a.name);', { sourceType: 'script' }));
+const [nameObserved] = observed;
+assert.equal(observed.size, 1);
+assert.equal(observed.has({ identifier: nameObserved.identifier }), true);
+assert.equal(observed.has({ identifier: { type: 'Identifier', name: 'a' } }), false);
 const dynamic = 'function a(b){this.h=b;}a.prototype.c=function(){var k="h";return this[k];};console.log(new a(3).c());';
 assert.equal(checkJsFormalEquivalence(dynamic, dynamic.replace('this.h=b', 'this.value=b'), { propRenames: { h: 'value' } }).formally_equivalent, false);
 const reflectiveSource = 'function a( b ){return b+1}console.log(a.toString())';
@@ -77,6 +85,19 @@ try {
   for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'js_normalizer.mjs', export: 'a.b' }]) {
     assert.throws(() => runIsolated('module', { ...bad, args: [] }), /invalid_module_call/);
   }
+  // An embedder's own module runs from the directory it binds; nothing beside that directory is visible.
+  const embedder = path.join(directory, 'embedder');
+  fs.mkdirSync(embedder);
+  fs.writeFileSync(path.join(embedder, 'probe.mjs'), `import fs from 'node:fs';
+    export function probe(x) {
+      let secret = 'hidden';
+      try { secret = fs.readFileSync(${JSON.stringify(secretPath)}, 'utf8'); } catch {}
+      return { doubled: x * 2, secret };
+    }`);
+  assert.deepEqual(runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [21] }, { moduleDir: embedder }),
+    { doubled: 42, secret: 'hidden' });
+  assert.throws(() => runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [] }), /isolated_execution_failed/);
+  assert.throws(() => runIsolated('runtime', { code: '', options: {} }, { moduleDir: embedder }), /invalid_module_dir/);
 } finally {
   delete process.env.SOURCEMEDIC_TEST_SECRET;
   fs.rmSync(directory, { recursive: true, force: true });

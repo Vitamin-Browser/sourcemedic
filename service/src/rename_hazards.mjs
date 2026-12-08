@@ -179,6 +179,12 @@ function computeProtectedBindings(ast) {
   protectedBindings.sourceObserved = sourceObserved;
   protectedBindings.compiledNames = compiledNames;
   protectedBindings.nameSensitive = nameReflection;
+  // Also answer by declaring identifier: an embedder whose scopes come from its own copy of
+  // @babel/traverse (a linked or nested install) holds different Binding objects for the same AST.
+  for (const set of [protectedBindings, sourceObserved]) {
+    const ids = new Set([...set].map((b) => b.identifier));
+    set.has = (binding) => Set.prototype.has.call(set, binding) || (binding != null && ids.has(binding.identifier));
+  }
   return protectedBindings;
 }
 

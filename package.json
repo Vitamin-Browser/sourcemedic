@@ -11,7 +11,9 @@
     "./app": {
       "types": "./app.d.ts",
       "import": "./app.js"
-    }
+    },
+    "./cli": "./cli.js",
+    "./package.json": "./package.json"
   },
   "bin": {
     "sourcemedic": "./cli.js"
