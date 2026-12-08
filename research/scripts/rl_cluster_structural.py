@@ -924,6 +924,8 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
     if kl_coef > 0.0:
         if getattr(args, "ref_sampler", None):
             ref_sampler = sc.create_sampling_client(model_path=args.ref_sampler)
+            if hasattr(ref_sampler, "result"):
+                ref_sampler = ref_sampler.result(timeout=300.0)
         else:
             ref_sampler = _rl_call_with_retry(
                 lambda: tc.save_weights_and_get_sampling_client(),
@@ -1041,7 +1043,9 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     ref_lps: list[float | None] | None = None
                     if rf is not None:
                         try:
-                            ref_lps = list(rf.result(timeout=300.0))
+                            raw_ref_lps = list(rf.result(timeout=300.0))
+                            tok_n = len(seq.tokens)
+                            ref_lps = raw_ref_lps[-tok_n:] if tok_n > 0 else []
                         except Exception as exc:
                             print(json.dumps({"event": "ref_lp_skip", "step": step, "error": f"{type(exc).__name__}: {exc}"}), flush=True)
                             ref_lps = None
