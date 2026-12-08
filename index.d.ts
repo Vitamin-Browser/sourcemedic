@@ -51,22 +51,34 @@ export class SourceMedicError extends Error {
   status?: number;
   requestId?: string;
 }
+export type RequestOptions = { signal?: AbortSignal; headers?: Record<string, string> };
+export type ExtractedSources = {
+  primaryCode: string;
+  files: Record<string, string>;
+  sources: string[];
+  virtualPath: string;
+  sourceMap: SourceMapV3;
+  origin: 'native' | 'recovered' | 'normalized';
+  provenance: string;
+};
+export function extractSources(result: MapResult | AppMapFailure | null | undefined, fallbackPath?: string): ExtractedSources | null;
 export function createClient(options?: {
   baseUrl?: string;
   apiKey?: string;
+  headers?: Record<string, string>;
   timeoutMs?: number;
   /** Automatic retries for HTTP 429/503, which the service returns before inference starts. Default 2. */
   retries?: number;
   fetch?: typeof globalThis.fetch;
 }): {
-  health(options?: { signal?: AbortSignal }): Promise<Data & { ok: true; models: Record<string, Data> }>;
+  health(options?: RequestOptions): Promise<Data & { ok: true; models: Record<string, Data> }>;
   /** Whole-bundle structural restoration -> validated Source Map v3 for one shipped asset. */
-  map(input: MapInput, options?: { signal?: AbortSignal }): Promise<MapResult>;
+  map(input: MapInput, options?: RequestOptions): Promise<MapResult>;
   /**
    * Map an app's scripts in one request: property keys and exports are restored in every file that
    * touches them, and the page's inline scripts are read. One result per asset, in order.
    */
-  mapApp(input: AppMapInput, options?: { signal?: AbortSignal }): Promise<(MapResult | AppMapFailure)[]>;
+  mapApp(input: AppMapInput, options?: RequestOptions): Promise<(MapResult | AppMapFailure)[]>;
 };
 type AssetField = 'code' | 'filename' | 'sourcemap' | 'prior' | 'verifyParity' | 'parityHarness' | 'functionProbes';
 export type AppMapInput = Omit<MapInput, AssetField> & { assets: Pick<MapInput, AssetField>[] };

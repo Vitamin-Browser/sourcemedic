@@ -162,3 +162,52 @@ test('browser capture collects dynamic chunks, rendered DOM, API schemas and scr
   assert.ok(collected.page?.ref_dom?.api_schemas?.some((s) => s.endpoint === '/api/orders' && s.keys.includes('totalCents')), 'captured JSON API schema');
   assert.ok(collected.screenshotDataUrl?.startsWith('data:image/jpeg;base64,'), 'captured JPEG screenshot');
 });
+
+test('extractSources sanitizes paths and preserves multi-file sourcesContent', async () => {
+  const { extractSources } = await import('./index.js');
+  const extracted = extractSources({
+    ...mapped,
+    provenance: { model: 'athelas-26b' },
+    source_map: {
+      version: 3,
+      sources: ['webpack:///./src/a.js', '../../../etc/passwd', 'src/empty.js'],
+      sourcesContent: ['export const a = 1;', 'export const b = 2;', '   '],
+      names: [],
+      mappings: 'AAAA',
+    },
+  }, 'fallback.js');
+  assert.equal(extracted.virtualPath, 'src/a.js');
+  assert.deepEqual(extracted.sources, ['src/a.js', 'etc/passwd']);
+  assert.equal(extracted.files['src/a.js'], 'export const a = 1;');
+  assert.equal(extracted.files['etc/passwd'], 'export const b = 2;');
+  assert.equal(extracted.provenance, 'sourcemedic-athelas-26b');
+  assert.equal(extractSources({ ok: false, error: 'nope' }), null);
+});
+
+test('supports custom headers, function prior, screenshotDataUrl, and 413 fallback in mapAssets', async () => {
+  const { mapAssets } = await import('./app.js');
+  const seenHeaders = [];
+  const seenBodies = [];
+  const client = createClient({
+    headers: { 'X-Client': 'sliverback' },
+    fetch: async (_url, init) => {
+      seenHeaders.push(init.headers);
+      const body = JSON.parse(init.body);
+      seenBodies.push(body);
+      if (body.assets) return Response.json({ error: 'too_large' }, { status: 413 });
+      return Response.json(mapped);
+    },
+  });
+  const prior = (p) => (p === 'a.js' ? { code: 'oldA', source_map: { version: 3, sources: [], names: [], mappings: '' } } : null);
+  const res = await mapAssets(client, [{ path: 'a.js', code: 'newA' }, { path: 'b.js', code: 'newB' }], {
+    prior,
+    screenshotDataUrl: 'data:image/png;base64,AA==',
+    headers: { 'X-Request-Id': 'req-42' },
+  });
+  assert.equal(res.filter((r) => r.ok).length, 2);
+  assert.equal(seenHeaders[0]['X-Client'], 'sliverback');
+  assert.equal(seenHeaders[0]['X-Request-Id'], 'req-42');
+  assert.equal(seenBodies[0].screenshot_data_url, 'data:image/png;base64,AA==');
+  assert.equal(seenBodies[0].assets[0].prior.code, 'oldA');
+  assert.equal(seenBodies[1].prior.code, 'oldA');
+});

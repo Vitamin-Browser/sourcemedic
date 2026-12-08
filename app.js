@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+export { extractSources } from './index.js';
 
 const SCRIPT_FILE = /\.(?:m|c)?js$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', '.sourcemedic']);
@@ -540,40 +541,65 @@ export async function loadPriorOutput(dir) {
  * keys and exports shared between scripts are restored across them; a service that does not take
  * app requests (HTTP 400) gets one request per asset, `concurrency` at a time.
  */
-export async function mapAssets(client, assets, { concurrency = 2, options = {}, page, onResult, prior, app = true } = {}) {
+const APP_FALLBACK_STATUSES = new Set([400, 404, 405, 413]);
+
+export async function mapAssets(client, assets, {
+  concurrency = 2,
+  options = {},
+  page,
+  screenshotDataUrl,
+  onResult,
+  prior,
+  app = true,
+  signal,
+  headers,
+  maxAppBytes = 12 * 1024 * 1024,
+} = {}) {
+  const findPrior = (assetPath) => (typeof prior === 'function' ? prior(assetPath) : prior?.find?.(assetPath)) || null;
+  const reqOpts = { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) };
+  const mergedOptions = { ...options, ...(screenshotDataUrl ? { screenshotDataUrl } : {}) };
+
   if (app && typeof client.mapApp === 'function' && assets.length > 1) {
+    if (signal?.aborted) throw signal.reason;
     // Parity options belong to each asset; the rest are shared.
-    const { verifyParity, parityHarness, functionProbes, ...shared } = options;
+    const { verifyParity, parityHarness, functionProbes, ...shared } = mergedOptions;
     const perAsset = Object.fromEntries(Object.entries({ verifyParity, parityHarness, functionProbes }).filter(([, v]) => v !== undefined));
     const request = assets.map((asset) => {
-      const previous = prior?.find(asset.path);
+      const previous = findPrior(asset.path);
       return { code: asset.code, filename: asset.path, ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}),
         ...(previous ? { prior: previous } : {}), ...perAsset };
     });
-    try {
-      const results = (await client.mapApp({ ...shared, ...(page ? { page } : {}), assets: request }))
-        .map((r, i) => (r.ok ? r : { ...r, filename: r.filename ?? assets[i].path }));
-      results.forEach((r, i) => onResult?.(assets[i], r, i));
-      return results;
-    } catch (error) {
-      if (error.status !== 400) return assets.map((asset, i) => {
-        const r = { ok: false, filename: asset.path, error: error.message, code: error.code };
-        onResult?.(asset, r, i);
-        return r;
-      });
+    const appPayload = { ...shared, ...(page ? { page } : {}), assets: request };
+    const estBytes = Buffer.byteLength(JSON.stringify(appPayload), 'utf8');
+    if (estBytes <= maxAppBytes) {
+      try {
+        const results = (await client.mapApp(appPayload, reqOpts))
+          .map((r, i) => (r.ok ? r : { ...r, filename: r.filename ?? assets[i].path }));
+        results.forEach((r, i) => onResult?.(assets[i], r, i));
+        return results;
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason;
+        if (!APP_FALLBACK_STATUSES.has(error.status)) return assets.map((asset, i) => {
+          const r = { ok: false, filename: asset.path, error: error.message, code: error.code };
+          onResult?.(asset, r, i);
+          return r;
+        });
+      }
     }
   }
   const results = new Array(assets.length);
   let next = 0;
   async function worker() {
     while (next < assets.length) {
+      if (signal?.aborted) throw signal.reason;
       const index = next++;
       const asset = assets[index];
       try {
-        const previous = prior?.find(asset.path);
-        results[index] = await client.map({ ...options, ...(page ? { page } : {}), code: asset.code, filename: asset.path,
-          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}), ...(previous ? { prior: previous } : {}) });
+        const previous = findPrior(asset.path);
+        results[index] = await client.map({ ...mergedOptions, ...(page ? { page } : {}), code: asset.code, filename: asset.path,
+          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}), ...(previous ? { prior: previous } : {}) }, reqOpts);
       } catch (error) {
+        if (signal?.aborted) throw signal.reason;
         results[index] = { ok: false, filename: asset.path, error: error.message, code: error.code };
       }
       onResult?.(asset, results[index], index);

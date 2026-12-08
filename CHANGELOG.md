@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.2
+
+- `extractSources(result, fallbackPath)` (also re-exported from `/app`) turns a map result
+  into sanitized file paths and contents: URI prefixes are stripped and traversal is rejected.
+- `createClient({ headers })` and per-call `{ signal, headers }` forward extra request headers.
+- `mapAssets` accepts `signal`, `headers`, `screenshotDataUrl`, a `prior` function and
+  `maxAppBytes`. Oversized app requests, and services that answer 400/404/405/413 to app
+  requests, fall back to one request per asset.
+
+## Unreleased (0.1.0-alpha.1 and earlier)
 
 Breaking: SourceMedic has one operation, `POST /v1/map`. `/v1/heal`,
 `client.heal()` and `sourcemedic heal` are gone, together with name manifests,

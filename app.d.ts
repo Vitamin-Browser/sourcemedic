@@ -1,4 +1,5 @@
-import type { MapInput, MapResult, PageContext, createClient } from './index.js';
+import type { ExtractedSources, MapInput, MapResult, PageContext, createClient } from './index.js';
+export { extractSources } from './index.js';
 
 export type AppAsset = { path: string; code: string; url?: string; sourcemap?: string; inline?: boolean; inlineIndex?: number };
 export type Collected = {
@@ -27,13 +28,20 @@ export function collectFromUrl(pageUrl: string, options?: {
   fetch?: typeof globalThis.fetch; maxAssets?: number; browser?: 'auto' | boolean | string; includeInline?: boolean;
   timeoutMs?: number; waitAfterLoadMs?: number;
 }): Promise<Collected>;
+export type PriorLookup = PriorOutput | ((path: string) => { code: string; source_map: Record<string, unknown> } | null | undefined);
 export function mapAssets(client: ReturnType<typeof createClient>, assets: AppAsset[], options?: {
-  concurrency?: number; options?: Omit<MapInput, 'code' | 'filename' | 'sourcemap'>; page?: PageContext;
+  concurrency?: number;
+  options?: Omit<MapInput, 'code' | 'filename' | 'sourcemap'>;
+  page?: PageContext;
+  screenshotDataUrl?: string;
   onResult?: (asset: AppAsset, result: MapResult | { ok: false; filename: string; error: string }, index: number) => void;
-  /** An earlier run (`loadPriorOutput`): each script it recovered is sent as `prior`. */
-  prior?: PriorOutput;
-  /** Map the assets in one app request (default true; a service without app mapping gets one request per asset). */
+  /** An earlier run (`loadPriorOutput`) or lookup function: each script it recovered is sent as `prior`. */
+  prior?: PriorLookup;
+  /** Map the assets in one app request (default true; falls back per asset on HTTP 400/404/405/413 or > maxAppBytes). */
   app?: boolean;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+  maxAppBytes?: number;
 }): Promise<(MapResult | { ok: false; filename: string; error: string })[]>;
 export type PriorOutput = { find(path: string): { code: string; source_map: Record<string, unknown> } | null; size: number };
 /** The recovered maps an earlier `writeMapOutput` run wrote, matched by path (content hashes in file names ignored). */

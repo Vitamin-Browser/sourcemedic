@@ -223,7 +223,16 @@ const { origin, source_map, report } = await client.map({
   page: { html, url: 'https://app.example.com/' },
   // screenshotDataUrl: 'data:image/png;base64,...',
 });
+
+// Turn a map result into files to write (prefix-stripped, traversal-safe paths)
+import { extractSources } from '@vitamin-browser/sourcemedic';
+const extracted = extractSources(results[0], 'app.js'); // { files: { 'src/App.jsx': '...' }, primaryCode, virtualPath, sourceMap, origin } or null
 ```
+
+`createClient({ headers })` and per-call `{ signal, headers }` options forward extra request
+headers (for example, gateway routing headers). `mapAssets` accepts `signal`, `headers`,
+`screenshotDataUrl`, a `prior` lookup function, and `maxAppBytes`. Above that size an app request
+is split into per-asset requests, which also happens when the service answers 400, 404, 405 or 413.
 
 ### HTTP API
 

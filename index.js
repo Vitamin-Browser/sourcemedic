@@ -51,17 +51,20 @@ const wait = (ms, signal) => new Promise((resolve, reject) => {
   signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
 });
 
-export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeoutMs = 120000,
+export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, headers: defaultHeaders, timeoutMs = 120000,
   retries = 2, fetch: send = globalThis.fetch } = {}) {
   const base = new URL(baseUrl);
   if (!['https:', 'http:'].includes(base.protocol) || base.search || base.hash || base.username || base.password)
     throw new TypeError('Expected an HTTP(S) base URL without credentials, query or fragment');
   if (!Number.isInteger(retries) || retries < 0) throw new TypeError('retries must be a nonnegative integer');
 
-  async function request(path, body, signal) {
+  async function request(path, body, signal, extraHeaders) {
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const headers = apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
+    const headers = { ...(defaultHeaders && object(defaultHeaders) ? defaultHeaders : {}), ...(extraHeaders && object(extraHeaders) ? extraHeaders : {}) };
+    if (apiKey && !Object.keys(headers).some((k) => k.toLowerCase() === 'authorization')) {
+      headers.Authorization = 'Bearer ' + apiKey;
+    }
     if (body) headers['Content-Type'] = 'application/json';
     for (let attempt = 0; ; attempt++) {
       let response, result;
@@ -91,16 +94,16 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeo
   }
 
   return {
-    async health({ signal } = {}) {
-      const result = await request('/v1/health', undefined, signal);
+    async health({ signal, headers } = {}) {
+      const result = await request('/v1/health', undefined, signal, headers);
       if (result?.ok !== true || !object(result.models?.['athelas-26b']))
         throw new SourceMedicError('invalid_response', 'Missing Athelas health information');
       return result;
     },
-    async map(input, { signal } = {}) {
+    async map(input, { signal, headers } = {}) {
       if (!object(input) || typeof input.code !== 'string' || !input.code.trim())
         throw new TypeError('Supply a nonempty code string');
-      const result = await request('/v1/map', toBody(input, () => true), signal);
+      const result = await request('/v1/map', toBody(input, () => true), signal, headers);
       if (!mapResultOk(result)) throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic map result');
       return result;
     },
@@ -109,15 +112,56 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, timeo
      * exports are renamed in every file that touches them. One result per asset, in order; a
      * failed asset's result has `ok: false` and its `error`.
      */
-    async mapApp({ assets, ...shared } = {}, { signal } = {}) {
+    async mapApp({ assets, ...shared } = {}, { signal, headers } = {}) {
       if (!Array.isArray(assets) || !assets.length || !assets.every((a) => object(a) && typeof a.code === 'string' && a.code.trim()))
         throw new TypeError('Supply a nonempty array of assets with code');
       const body = { ...toBody(shared, (k) => !ASSET_FIELDS.has(k)), assets: assets.map((a) => toBody(a, (k) => ASSET_FIELDS.has(k))) };
-      const result = await request('/v1/map', body, signal);
+      const result = await request('/v1/map', body, signal, headers);
       if (!Array.isArray(result?.results) || result.results.length !== assets.length ||
           !result.results.every((r) => mapResultOk(r) || (object(r) && r.ok === false)))
         throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic app map result');
       return result.results;
     },
+  };
+}
+
+/**
+ * Extract sanitized recovered source files and primary source text from a SourceMedic `MapResult`.
+ * Strips URI prefixes (`webpack:///`, `file:///`, etc.) and any path traversal segments.
+ */
+export function extractSources(result, fallbackPath = 'index.js') {
+  if (!result || result.ok === false || !object(result.source_map)) return null;
+  const sm = result.source_map;
+  const rawSources = Array.isArray(sm.sources) ? sm.sources : [];
+  const rawContents = Array.isArray(sm.sourcesContent) ? sm.sourcesContent : [];
+  const nonEmpty = rawContents.filter((c) => typeof c === 'string' && c.trim().length > 0);
+  if (!nonEmpty.length) return null;
+
+  const sanitize = (raw) => String(raw || '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/\/?/i, '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((part) => part.replace(/[\x00-\x1f<>:"|?*]/g, '_'))
+    .filter((part) => part && part !== '.' && part !== '..')
+    .join('/');
+
+  const files = Object.create(null);
+  const sources = [];
+  for (let i = 0; i < rawContents.length; i++) {
+    const content = rawContents[i];
+    if (typeof content !== 'string' || !content.trim()) continue;
+    const rawName = rawSources[i] || (i === 0 ? fallbackPath : `source_${i}.js`);
+    const clean = sanitize(rawName) || sanitize(fallbackPath) || `source_${i}.js`;
+    sources.push(clean);
+    files[clean] = content;
+  }
+  return {
+    primaryCode: nonEmpty.join('\n\n'),
+    files,
+    sources,
+    virtualPath: sources[0] || sanitize(fallbackPath) || 'index.js',
+    sourceMap: sm,
+    origin: result.origin || 'recovered',
+    provenance: `sourcemedic-${result.provenance?.model || 'athelas-26b'}`,
   };
 }

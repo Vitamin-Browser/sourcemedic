@@ -1,6 +1,6 @@
 {
   "name": "@vitamin-browser/sourcemedic",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Typed HTTP client and file CLI for the SourceMedic verification service",
   "type": "module",
   "exports": {
