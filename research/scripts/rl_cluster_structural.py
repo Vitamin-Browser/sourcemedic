@@ -952,6 +952,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                 )
                 for txt in raws
             ]
+            # Mild concise-output regularizer so effort=0.5 CoT stays sharp & fast instead of rambling.
+            for seq, s in zip(seqs, scored):
+                n_tok = len(seq.tokens)
+                if n_tok > 1800:
+                    s["reward"] = round(float(s["reward"]) - min(0.18, 0.06 * (n_tok - 1800) / 1000.0), 4)
 
             rs = [s["reward"] for s in scored]
             mean_r = sum(rs) / max(1, len(rs))

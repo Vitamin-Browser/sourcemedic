@@ -134,6 +134,8 @@ def main() -> None:
     ap.add_argument("--max-sft-rows", type=int, default=9000)
     ap.add_argument("--max-rl-rows", type=int, default=4500)
     ap.add_argument("--max-synth-sft", type=int, default=1100, help="Hard cap on synthetic web-app archetype rows in SFT (~12-15%%)")
+    ap.add_argument("--max-cot-chars", type=int, default=0, help="If >0, drop effort=0.5 CoT rows with thinking longer than this")
+    ap.add_argument("--min-cot-f1", type=float, default=0.0, help="If >0, drop non-GT distilled CoT rows below this soft_name_f1 (unless soft_prop_f1 >= 0.65)")
     ap.add_argument("--seed", type=int, default=20261207)
     args = ap.parse_args()
 
@@ -179,15 +181,26 @@ def main() -> None:
                 else:
                     v5_std.append(cr)
 
-    # 2. Load verifier-certified effort=0.5 CoT rows (Inkling-2-Small + prior distilled)
+    # 2. Load verifier-certified effort=0.5 CoT rows (100%-GT STaR rationalizations + high-fidelity distilled)
     cot_rows: list[dict[str, Any]] = []
     for c_str in args.cot_jsonls.split(","):
         c_str = c_str.strip()
         if not c_str:
             continue
         for raw in _load_jsonl(REPO_ROOT / c_str):
-            if len(str(raw.get("thinking") or "")) < 40:
+            t_txt = str(raw.get("thinking") or "")
+            if len(t_txt) < 40 or "<|" in t_txt:
                 continue
+            if args.max_cot_chars > 0 and len(t_txt) > args.max_cot_chars:
+                stats["cot_drop_len"] += 1
+                continue
+            if args.min_cot_f1 > 0.0 and not raw.get("star_rationalized"):
+                ds = raw.get("distill_score") or {}
+                nf1 = float(ds.get("soft_name_f1", ds.get("name_f1", 0.0)) or 0.0)
+                pf1 = float(ds.get("soft_prop_f1", ds.get("prop_f1", 0.0)) or 0.0)
+                if not (nf1 >= args.min_cot_f1 or (pf1 >= 0.65 and nf1 >= 0.55)):
+                    stats["cot_drop_low_f1"] += 1
+                    continue
             cr = _clean_row(raw, forbidden=forbidden, effort=0.5, stats=stats)
             if cr:
                 cot_rows.append(cr)
