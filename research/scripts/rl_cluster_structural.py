@@ -646,21 +646,21 @@ def score_cluster_rollout(
     reward = (
         1.10 * mean_tier
         + 0.55 * blended_name_f1
-        + 0.30 * exact_match_rate
+        + 0.45 * exact_match_rate
         + (0.75 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
-        + (0.95 * blended_prop_f1 if has_gold_props else 0.0)
+        + (1.25 * blended_prop_f1 if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
         + 0.30 * type_f1
         + 0.10 * path_score
-        - 0.35 * placeholder_rate
-        - 0.15 * local_generic_rate
+        - 0.40 * placeholder_rate
+        - 0.25 * local_generic_rate
         - 0.20 * verbose_rate
         - 0.40 * disambig_leak_rate
         - 0.45 * copy_rate
         - 0.35 * rejected_rate
-        - 0.30 * bad_prop_rate
+        - 0.35 * bad_prop_rate
         - empty_prop_penalty
         - excess_callee_penalty
     )
@@ -796,10 +796,18 @@ def _make_grpo_datum(
     comp_logprobs: list[float],
     advantage: float,
     types_mod: Any,
-) -> Any | None:
-    """Build an `importance_sampling` RL Datum preserving multimodal `ImageChunk`s in `prompt_mi`."""
-    if not comp_tokens or abs(advantage) < 1e-6:
-        return None
+    *,
+    ref_logprobs: list[float | None] | None = None,
+    kl_coef: float = 0.0,
+) -> tuple[Any | None, float]:
+    """Build an `importance_sampling` RL Datum preserving multimodal `ImageChunk`s in `prompt_mi`.
+
+    When `ref_logprobs` and `kl_coef > 0` are supplied, folds per-token KL divergence
+    `kl_t = clip(pi_lp_t - ref_lp_t, -5.0, 5.0)` into the token-level advantage
+    `adv_t = advantage - kl_coef * kl_t` to anchor PPO to the SFT reference policy.
+    """
+    if not comp_tokens or (abs(advantage) < 1e-6 and not (ref_logprobs and kl_coef > 0.0)):
+        return None, 0.0
     full_chunks = list(prompt_mi.chunks) + [types_mod.EncodedTextChunk(tokens=list(comp_tokens))]
     # Right-shifted input / left-shifted target tokens via cookbook utility
     from tinker_cookbook.supervised.common import create_rightshifted_model_input_and_leftshifted_targets
@@ -810,15 +818,24 @@ def _make_grpo_datum(
     comp_start = max(0, prompt_len - 1)
     comp_len = min(len(comp_tokens), n_targets - comp_start)
     if comp_len <= 0:
-        return None
+        return None, 0.0
 
     adv_arr = [0.0] * n_targets
     lp_arr = [0.0] * n_targets
+    kl_sum = 0.0
+    kl_cnt = 0
     for i in range(comp_len):
-        adv_arr[comp_start + i] = float(advantage)
-        lp_arr[comp_start + i] = float(comp_logprobs[i]) if i < len(comp_logprobs) else 0.0
+        pi_lp = float(comp_logprobs[i]) if i < len(comp_logprobs) else 0.0
+        tok_adv = float(advantage)
+        if ref_logprobs is not None and kl_coef > 0.0 and i < len(ref_logprobs) and ref_logprobs[i] is not None:
+            kl_t = max(-5.0, min(5.0, pi_lp - float(ref_logprobs[i])))
+            tok_adv -= float(kl_coef) * kl_t
+            kl_sum += kl_t
+            kl_cnt += 1
+        adv_arr[comp_start + i] = tok_adv
+        lp_arr[comp_start + i] = pi_lp
 
-    return types_mod.Datum(
+    datum = types_mod.Datum(
         model_input=input_mi,
         loss_fn_inputs={
             "target_tokens": types_mod.TensorData(data=target_tokens, dtype="int64", shape=[n_targets]),
@@ -826,6 +843,7 @@ def _make_grpo_datum(
             "advantages": types_mod.TensorData(data=adv_arr, dtype="float32", shape=[n_targets]),
         },
     )
+    return datum, (kl_sum / kl_cnt if kl_cnt else 0.0)
 
 
 def _decode_completion(renderer: Any, tokens: list[int]) -> str:
@@ -881,11 +899,18 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
     sc = tinker.ServiceClient()
     if args.init_state:
-        tc = _rl_call_with_retry(
-            lambda: sc.create_training_client_from_state_with_optimizer(args.init_state),
-            timeout=600.0,
-            label="rl_resume_state",
-        )
+        if getattr(args, "fresh_optimizer", False):
+            tc = _rl_call_with_retry(
+                lambda: sc.create_training_client_from_state(args.init_state, base_model=args.model),
+                timeout=600.0,
+                label="rl_resume_state_fresh_opt",
+            )
+        else:
+            tc = _rl_call_with_retry(
+                lambda: sc.create_training_client_from_state_with_optimizer(args.init_state),
+                timeout=600.0,
+                label="rl_resume_state",
+            )
     else:
         tc = _rl_call_with_retry(
             lambda: sc.create_lora_training_client(base_model=args.model, rank=args.rank),
@@ -893,8 +918,27 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             label="rl_create_lora",
         )
 
+    # Optional frozen SFT reference policy for per-token KL regularization
+    ref_sampler: Any | None = None
+    kl_coef = float(getattr(args, "kl_coef", 0.0) or 0.0)
+    if kl_coef > 0.0:
+        if getattr(args, "ref_sampler", None):
+            ref_sampler = sc.create_sampling_client(model_path=args.ref_sampler)
+        else:
+            ref_sampler = _rl_call_with_retry(
+                lambda: tc.save_weights_and_get_sampling_client(),
+                timeout=600.0,
+                label="rl_ref_sampler_init",
+            )
+        print(json.dumps({"event": "kl_anchor_enabled", "kl_coef": kl_coef, "ref_sampler": getattr(args, "ref_sampler", None) or "step0_snapshot"}), flush=True)
+
     for idx, r in enumerate(rows):
         r.setdefault("id", f"{r.get('repo','r')}:{r.get('cluster_id','c')}:{idx}")
+    no_repeat = bool(getattr(args, "no_repeat", False))
+    stream_rows = list(rows)
+    if no_repeat:
+        random.Random(args.seed).shuffle(stream_rows)
+    stream_cursor = 0
     curriculum = FrontierCurriculum(rows, base_weight=lambda r: 1.4 if r.get("screenshot_path") else 1.0, seed=args.seed)
     rpc = get_rpc_pool(size=max(2, args.rpc_workers))
 
@@ -906,11 +950,19 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             timeout=600.0,
             label=f"step{step}_sampler",
         )
-        batch = curriculum.sample_batch(args.batch_size)
+        if no_repeat:
+            if stream_cursor >= len(stream_rows):
+                print(json.dumps({"event": "stream_exhausted", "step": step, "consumed": stream_cursor}), flush=True)
+                break
+            batch = stream_rows[stream_cursor : stream_cursor + args.batch_size]
+            stream_cursor += len(batch)
+        else:
+            batch = curriculum.sample_batch(args.batch_size)
 
         datums: list[Any] = []
         p1_rewards: list[float] = []
         p1_proven_tested: list[float] = []
+        p1_kls: list[float] = []
         p2_rewards: list[float] = []
         p2_resolved: list[float] = []
 
@@ -971,12 +1023,35 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             )
 
             if std_r > 1e-4:
-                for seq, s in zip(seqs, scored):
+                ref_futs: list[Any | None] = []
+                if ref_sampler is not None and kl_coef > 0.0:
+                    for seq in seqs:
+                        toks = list(seq.tokens)
+                        if toks:
+                            full_mi = types.ModelInput(chunks=list(pmi.chunks) + [types.EncodedTextChunk(tokens=toks)])
+                            ref_futs.append(ref_sampler.compute_logprobs(full_mi, prompt_logprobs_last_n=len(toks)))
+                        else:
+                            ref_futs.append(None)
+                else:
+                    ref_futs = [None] * len(seqs)
+
+                for seq, s, rf in zip(seqs, scored, ref_futs):
                     adv = (s["reward"] - mean_r) / (std_r + 1e-6)
                     lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
-                    d = _make_grpo_datum(pmi, list(seq.tokens), lps, adv, types)
+                    ref_lps: list[float | None] | None = None
+                    if rf is not None:
+                        try:
+                            ref_lps = list(rf.result(timeout=300.0))
+                        except Exception as exc:
+                            print(json.dumps({"event": "ref_lp_skip", "step": step, "error": f"{type(exc).__name__}: {exc}"}), flush=True)
+                            ref_lps = None
+                    d, mean_kl = _make_grpo_datum(
+                        pmi, list(seq.tokens), lps, adv, types, ref_logprobs=ref_lps, kl_coef=kl_coef
+                    )
                     if d is not None:
                         datums.append(d)
+                        if ref_lps is not None:
+                            p1_kls.append(mean_kl)
 
             # Queue Pass-2 Solver-Feedback Fixup GRPO in parallel on the first weak Pass-1 attempt
             if args.enable_fixup:
@@ -1027,7 +1102,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                 for seq, x in zip(rseqs, rsc):
                     adv = (x["reward"] - rmean) / (rstd + 1e-6)
                     lps = list(seq.logprobs) if seq.logprobs is not None else [0.0] * len(seq.tokens)
-                    d = _make_grpo_datum(rpmi, list(seq.tokens), lps, adv, types)
+                    d, _ = _make_grpo_datum(rpmi, list(seq.tokens), lps, adv, types)
                     if d is not None:
                         datums.append(d)
 
@@ -1062,6 +1137,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             "datums": len(datums),
             "p1_reward": round(sum(p1_rewards) / max(1, len(p1_rewards)), 4),
             "p1_proven_tested": round(sum(p1_proven_tested) / max(1, len(p1_proven_tested)), 4),
+            "p1_kl": round(sum(p1_kls) / len(p1_kls), 5) if p1_kls else None,
             "p2_count": len(p2_rewards),
             "p2_reward": round(sum(p2_rewards) / max(1, len(p2_rewards)), 4) if p2_rewards else None,
             "p2_resolved": round(sum(p2_resolved) / max(1, len(p2_resolved)), 4) if p2_resolved else None,
@@ -1108,6 +1184,10 @@ def main() -> None:
     ap.add_argument("--fixup-group-size", type=int, default=2)
     ap.add_argument("--lr", type=float, default=2e-5)
     ap.add_argument("--loss-fn", default="importance_sampling", choices=["importance_sampling", "ppo", "cispo", "gspo"], help="Tinker RL loss function")
+    ap.add_argument("--kl-coef", type=float, default=0.0, help="Per-token KL penalty coefficient against SFT reference policy (e.g. 0.04)")
+    ap.add_argument("--ref-sampler", default=None, help="Optional frozen reference sampler URI for KL regularization (defaults to step-0 snapshot)")
+    ap.add_argument("--no-repeat", action="store_true", help="Stream RL rows strictly without replacement (1.0 pass max, zero repeated prompts)")
+    ap.add_argument("--fresh-optimizer", action="store_true", help="Load init-state weights with a fresh Adam optimizer instead of SFT optimizer moments")
     ap.add_argument("--save-every", type=int, default=0, help="Optional intermediate sampler+state checkpoint cadence (steps)")
     ap.add_argument("--allow-paid", action="store_true", help="Explicit opt-in required to use any non-:free Tinker model")
     ap.add_argument("--temperature", type=float, default=0.7)
