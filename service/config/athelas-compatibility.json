@@ -3,11 +3,11 @@
   "status": "verified",
   "checkpoint": {
     "alias": "athelas-26b",
-    "tinker_uri": "tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b",
+    "tinker_uri": "tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b",
     "tinker_public": true,
     "huggingface_repo": "vitamin-browser/athelas-26b",
-    "huggingface_revision": "afab85e39e41e2c82dab797c23604163dac0698e",
-    "adapter_sha256": "7dc0b9a973db0f666a24697dda946cac2ce1fc22b1ab26492aa1daa5e47a29c6",
+    "huggingface_revision": "1e1752f5400a57487af39a6ee6e4bdfa39f6d15c",
+    "adapter_sha256": "8dc9978d63c1ff8a85afd874b09f2edc89563a7f14083830d34aa19c842dfd57",
     "base_model": "thinkingmachines/Inkling-2-Mini",
     "format": "peft-lora",
     "lora_rank": 32
@@ -22,19 +22,20 @@
   "verification": {
     "wide_bench_42_effort_0_0": {
       "strict_valid_maps": "42/42",
-      "vF1": 0.554,
-      "exact_match": 0.455,
-      "v0_prop_f1": 0.408,
-      "rename_coverage": 0.963,
+      "vF1": 0.555,
+      "exact_match": 0.453,
+      "overall_prop_f1": 0.375,
+      "v0_prop_f1": 0.480,
+      "rename_coverage": 0.967,
       "proven_tested_units": "550/553",
-      "mean_wall_s": 30.2
+      "mean_wall_s": 26.5
     },
     "chrome_24_apps": {
       "browser_parity": "24/24",
       "errors": 0,
-      "rename_coverage": 0.9623,
-      "exact_match": 0.4314,
-      "subtoken_f1": 0.4982
+      "rename_coverage": 0.9576,
+      "exact_match": 0.4225,
+      "subtoken_f1": 0.4908
     }
   }
 }
