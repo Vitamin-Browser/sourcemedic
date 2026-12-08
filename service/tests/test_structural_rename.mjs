@@ -365,14 +365,18 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   console.log('PASS analyzeRenamableProperties attaches UI usage snippets and links leading-dot float peers');
 }
 
-// `looksMangledProp` never treats standard DOM/record key `id` as minified, and `assessUnit` preserves readable top-level data globals.
+// `looksMangledProp` never treats standard DOM/record key `id` as minified, and both `assessUnit` and `applyUnitRenameManifest` preserve readable top-level data globals.
 {
-  const { assessUnit, looksMangledProp } = await import('../src/structural_rename.mjs');
+  const { applyUnitRenameManifest, assessUnit, looksMangledProp } = await import('../src/structural_rename.mjs');
   assert.equal(looksMangledProp('id'), false, 'standard property `id` must never be treated as mangled');
   const orig = 'const puzzles = [{ id: "small-change", title: "Small Change" }];';
   const cand = 'const PUZZLES = [{ slug: "small-change", title: "Small Change" }];';
   const a = assessUnit(orig, cand, { allowTested: false });
   assert.equal(a.own_renames.puzzles, undefined, `assessUnit must preserve readable top-level data global puzzles: ${JSON.stringify(a.own_renames)}`);
   assert.equal(a.prop_proposals.id, undefined, `assessUnit must not propose renaming id: ${JSON.stringify(a.prop_proposals)}`);
-  console.log('PASS looksMangledProp skips `id` and assessUnit preserves readable top-level data globals');
+  const dataUnit = 'const docket = { meetings: [{ id: "1", date: "2026-11-18" }] };';
+  const m = applyUnitRenameManifest(dataUnit, { restored_name: 'meetingDocket', renames: { docket: 'd' }, prop_renames: {} });
+  assert.equal(m.own_renames.docket, undefined, `applyUnitRenameManifest must preserve readable top-level data global docket: ${JSON.stringify(m.own_renames)}`);
+  assert.equal(m.rejected_names?.docket?.reason, 'readable_data_global', `expected readable_data_global rejection: ${JSON.stringify(m.rejected_names)}`);
+  console.log('PASS looksMangledProp skips `id` and both assessUnit & applyUnitRenameManifest preserve readable top-level data globals');
 }

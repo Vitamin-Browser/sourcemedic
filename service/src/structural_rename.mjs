@@ -1663,7 +1663,11 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
     } else if (freeRefs.has(orig)) {
       calleeProposals[orig] = to;
     } else if (progBindingNames.has(orig) && !ownRenames[orig]) {
-      ownRenames[orig] = to;
+      if (isReadableGlobalVar(orig)) {
+        rejectedNames[orig] = { proposed: to, reason: 'readable_data_global' };
+      } else {
+        ownRenames[orig] = to;
+      }
     }
   }
 
