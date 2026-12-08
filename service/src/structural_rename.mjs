@@ -512,13 +512,31 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
       else canonCheck = canon.check;
     }
   }
+function filterReadableDataGlobalOwnRenames(origCode, own) {
+  if (!own || !Object.keys(own).length) return own || {};
+  const ast = parse(origCode);
+  const firstStmt = ast?.program?.body?.[0];
+  const isNonFnTopVar = firstStmt?.type === 'VariableDeclaration' && !(
+    firstStmt.declarations?.length === 1 &&
+    (firstStmt.declarations[0].init?.type === 'ArrowFunctionExpression' || firstStmt.declarations[0].init?.type === 'FunctionExpression')
+  );
+  if (!isNonFnTopVar) return own;
+  const filtered = {};
+  for (const [k, v] of Object.entries(own)) {
+    const isReadable = typeof k === 'string' && k.length >= 4 && !/_0x[0-9a-f]{3,}/i.test(k) && !/^[$_][A-Za-z0-9]{0,2}\$?$/.test(k);
+    if (!isReadable) filtered[k] = v;
+  }
+  return filtered;
+}
+
   if (proven) {
     const rebound = rebindGlobals(candCode, proven.candToOrig);
     const co = canonicalizeJs(origCode);
     const cr = rebound && canonicalizeJs(rebound);
     const recheck = cr?.ok && checkJsFormalEquivalence(co.code, cr.code);
     if (recheck?.formally_equivalent) {
-      const { own, callee } = splitRenames(proven.origToCand, proven.kinds);
+      const { own: rawOwn, callee } = splitRenames(proven.origToCand, proven.kinds);
+      const own = filterReadableDataGlobalOwnRenames(origCode, rawOwn);
       // Extract exact local/param rename map so downstream repair, stats, and RL can see
       // every local renamed (or missed) on `proven` rewrites too.
       let provenLocals = {};
@@ -550,18 +568,19 @@ export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
 
   // Names from the rewrite, whatever its structure.
   const salvage = salvageNames(origCode, candCode);
+  const salvageOwn = filterReadableDataGlobalOwnRenames(origCode, salvage?.own || {});
   const named = salvage ? applyLocalRenames(origCode, salvage) : { code: origCode, applied: {}, rejected: {} };
   const hasSalvaged = Boolean(
     salvage && (
       Object.keys(named.applied).length ||
-      Object.keys(salvage.own).length ||
+      Object.keys(salvageOwn).length ||
       Object.keys(salvage.callee).length ||
       Object.keys(result.prop_proposals || {}).length
     )
   );
   Object.assign(result, {
     tier: hasSalvaged ? 'names_only' : 'original',
-    code: named.code, own_renames: salvage?.own || {}, callee_proposals: salvage?.callee || {},
+    code: named.code, own_renames: salvageOwn, callee_proposals: salvage?.callee || {},
     local_renames: named.applied, rejected_names: named.rejected,
   });
 
@@ -868,9 +887,10 @@ export function checkWholeFile(original, candidate, options = {}) {
 // pairs it implies become file-wide proposals, applied together and checked by the property-aware
 // checker (owners, escapes, reflection, wire formats); properties it objects to are dropped.
 
-/** Property keys a minifier produced: short, `_0x…`, `$a`, `a_`. Readable keys are never touched. */
+/** Property keys a minifier produced: short, `_0x…`, `$a`, `a_`. Readable keys and DOM `id` are never touched. */
+const UNMANGLED_SHORT_PROPS = new Set(['id']);
 export function looksMangledProp(name) {
-  return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name)
+  return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name) && !UNMANGLED_SHORT_PROPS.has(name)
     && (name.length <= 2 || /^_0x[0-9a-f]{3,}$/i.test(name) || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name) || /^[a-z]_$/i.test(name));
 }
 

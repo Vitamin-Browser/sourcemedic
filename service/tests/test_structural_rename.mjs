@@ -364,3 +364,15 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(surfaceFam, `expected UI-label usage snippet on property family t: ${JSON.stringify(analyzed.families)}`);
   console.log('PASS analyzeRenamableProperties attaches UI usage snippets and links leading-dot float peers');
 }
+
+// `looksMangledProp` never treats standard DOM/record key `id` as minified, and `assessUnit` preserves readable top-level data globals.
+{
+  const { assessUnit, looksMangledProp } = await import('../src/structural_rename.mjs');
+  assert.equal(looksMangledProp('id'), false, 'standard property `id` must never be treated as mangled');
+  const orig = 'const puzzles = [{ id: "small-change", title: "Small Change" }];';
+  const cand = 'const PUZZLES = [{ slug: "small-change", title: "Small Change" }];';
+  const a = assessUnit(orig, cand, { allowTested: false });
+  assert.equal(a.own_renames.puzzles, undefined, `assessUnit must preserve readable top-level data global puzzles: ${JSON.stringify(a.own_renames)}`);
+  assert.equal(a.prop_proposals.id, undefined, `assessUnit must not propose renaming id: ${JSON.stringify(a.prop_proposals)}`);
+  console.log('PASS looksMangledProp skips `id` and assessUnit preserves readable top-level data globals');
+}
