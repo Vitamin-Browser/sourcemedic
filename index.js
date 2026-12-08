@@ -87,9 +87,11 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, heade
         await wait(delay, combined);
         continue;
       }
-      throw new SourceMedicError(response.status === 422 ? 'rejected' : 'http',
-        typeof result?.error === 'string' ? result.error : 'HTTP ' + response.status, response.status, undefined,
-        response.headers?.get('x-request-id') ?? undefined);
+      // A gateway puts what went wrong (e.g. a limit, the size and the remedy) beside its error code.
+      const said = typeof result?.error === 'string' ? result.error : 'HTTP ' + response.status;
+      const more = [result?.message, result?.remedy].filter((v) => typeof v === 'string' && v && !said.includes(v)).join('. ');
+      throw new SourceMedicError(response.status === 422 ? 'rejected' : 'http', more ? `${said}: ${more}` : said,
+        response.status, undefined, response.headers?.get('x-request-id') ?? undefined);
     }
   }
 

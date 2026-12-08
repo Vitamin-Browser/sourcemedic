@@ -31,20 +31,38 @@ export function collectFromUrl(pageUrl: string, options?: {
   timeoutMs?: number; waitAfterLoadMs?: number;
 }): Promise<Collected>;
 export type PriorLookup = PriorOutput | ((path: string) => { code: string; source_map: Record<string, unknown> } | null | undefined);
+/**
+ * Why the assets were mapped one request each instead of in one whole-page request:
+ * `exceeds_max_app_bytes` (the page is larger than `maxAppBytes`), `payload_too_large` (the service
+ * answered 413), `whole_page_unsupported` (the service maps one asset per request: 404, 405, or a 400
+ * refusing `assets`).
+ */
+export type WholePageFallbackReason = 'exceeds_max_app_bytes' | 'payload_too_large' | 'whole_page_unsupported';
+/** Set on the returned array, and on every result of a fallback: the fallback is never silent. */
+export type WholePageReport =
+  | { wholePage: true; fallbackReason?: undefined; fallbackDetail?: undefined }
+  | { wholePage: false; fallbackReason?: WholePageFallbackReason; fallbackDetail?: string };
+export type AssetMapResult = (MapResult | { ok: false; filename: string; error: string; code?: string }) & Partial<WholePageReport>;
+/** The whole-page request size sent by default: the hosted gateway's limit (16 MiB). */
 export function mapAssets(client: ReturnType<typeof createClient>, assets: AppAsset[], options?: {
   concurrency?: number;
   options?: Omit<MapInput, 'code' | 'filename' | 'sourcemap'>;
   page?: PageContext;
   screenshotDataUrl?: string;
-  onResult?: (asset: AppAsset, result: MapResult | { ok: false; filename: string; error: string }, index: number) => void;
+  onResult?: (asset: AppAsset, result: AssetMapResult, index: number) => void;
   /** An earlier run (`loadPriorOutput`) or lookup function: each script it recovered is sent as `prior`. */
   prior?: PriorLookup;
-  /** Map the assets in one app request (default true; falls back per asset on HTTP 400/404/405/413 or > maxAppBytes). */
+  /**
+   * Map the assets in one whole-page request (default true). Falls back to one request per asset, and
+   * reports it (`wholePage: false`, `fallbackReason`), on HTTP 413, on a service without whole-page
+   * support (404/405 or a 400 refusing `assets`), or when the page is over `maxAppBytes`.
+   */
   app?: boolean;
   signal?: AbortSignal;
   headers?: Record<string, string>;
+  /** Optional client-side cap on the whole-page request (default: none; the service answers 413 when too large). */
   maxAppBytes?: number;
-}): Promise<(MapResult | { ok: false; filename: string; error: string })[]>;
+}): Promise<AssetMapResult[] & WholePageReport>;
 export type PriorOutput = { find(path: string): { code: string; source_map: Record<string, unknown> } | null; size: number };
 /** The recovered maps an earlier `writeMapOutput` run wrote, matched by path (content hashes in file names ignored). */
 export function loadPriorOutput(dir: string): Promise<PriorOutput>;

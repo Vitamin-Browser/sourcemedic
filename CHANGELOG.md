@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.0-alpha.3 (client) / service 0.1.0-alpha.1
+
+- Limits only guard against catastrophically large input, and fail loudly. The service maps any
+  number of scripts in one whole-page request (the 64-asset limit is gone), takes screenshots of any
+  size the body allows (Pillow's decompression-bomb guard is the only bound; the 1.5 MiB and
+  4096x4096 limits are gone) and takes bodies up to 256 MiB by default (`SOURCEMEDIC_MAX_BODY_BYTES`,
+  was 16 MiB). A 413 names the limit, the size and the remedy, and the refused body is drained so the
+  client reads the 413 instead of a reset connection. The unit index takes any number of fingerprints.
+- The service's JS normalizer no longer fails on every `obj["key"]` (an undefined reserved-word set
+  made it return `ok:false`, so the map pipeline silently used un-normalized code).
+- `mapAssets` reports every fallback to per-asset requests: the returned array and each result carry
+  `wholePage: false`, `fallbackReason` (`exceeds_max_app_bytes`, `payload_too_large`,
+  `whole_page_unsupported`) and `fallbackDetail`; a whole-page request that went through has
+  `wholePage: true`. It falls back only on 413, 404, 405 and a 400 that refuses `assets`; any other
+  400 is reported as the error it is. `maxAppBytes` no longer has a default (was 12 MiB): the whole
+  page is always sent and the service's 413 decides. The CLI prints the fallback and records it in the report.
+- Errors carry the gateway's `message` and `remedy` beside its error code.
+- Script discovery collects every script by default (`--max-assets` was 200 per URL, 500 per
+  directory; skipped scripts are now printed as warnings), and a discovered `screenshot.*` of any
+  size is used.
+
 ## 0.1.0-alpha.2
 
 - `extractSources(result, fallbackPath)` (also re-exported from `/app`) turns a map result

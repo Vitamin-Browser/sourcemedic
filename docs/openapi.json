@@ -151,7 +151,7 @@
             }
           },
           "413": {
-            "description": "Body over SOURCEMEDIC_MAX_BODY_BYTES (16 MiB by default) or screenshot over 1.5 MiB",
+            "description": "Body over SOURCEMEDIC_MAX_BODY_BYTES (256 MiB by default), or a screenshot Pillow refuses to decode as a decompression bomb. The response names the limit (limit_bytes or limit_pixels), the size (actual_bytes) and a remedy.",
             "content": {
               "application/json": {
                 "schema": {
@@ -239,7 +239,6 @@
                 "properties": {
                   "fingerprints": {
                     "type": "array",
-                    "maxItems": 20000,
                     "items": {
                       "oneOf": [
                         {
@@ -346,7 +345,6 @@
                   },
                   "entries": {
                     "type": "array",
-                    "maxItems": 20000,
                     "items": {
                       "$ref": "#/components/schemas/IndexEntry"
                     }
@@ -912,7 +910,6 @@
           "assets": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/AppAsset"
             }

@@ -211,3 +211,87 @@ test('supports custom headers, function prior, screenshotDataUrl, and 413 fallba
   assert.equal(seenBodies[0].assets[0].prior.code, 'oldA');
   assert.equal(seenBodies[1].prior.code, 'oldA');
 });
+
+test('mapAssets sends a large page whole and reports it', async () => {
+  const { mapAssets } = await import('./app.js');
+  // 600 scripts, 30 MiB in all: one request, as SourceMedic intends; no client-side cap by default.
+  const assets = Array.from({ length: 600 }, (_, i) => ({ path: `chunk-${i}.js`, code: `var c${i}=` + 'x'.repeat(50 * 1024) }));
+  let requests = 0;
+  const client = createClient({ fetch: async (url, init) => {
+    requests++;
+    const body = JSON.parse(init.body);
+    return Response.json({ ok: true, results: body.assets.map(() => mapped) });
+  } });
+  const results = await mapAssets(client, assets);
+  assert.equal(requests, 1);
+  assert.equal(results.length, 600);
+  assert.equal(results.wholePage, true);
+  assert.equal(results.fallbackReason, undefined);
+});
+
+test('mapAssets reports every fallback to per-asset requests, with its reason', async () => {
+  const { mapAssets } = await import('./app.js');
+  const assets = [{ path: 'a.js', code: 'a' }, { path: 'b.js', code: 'b' }];
+  const refusing = (status, error) => {
+    const sent = [];
+    return { sent, client: createClient({ retries: 0, fetch: async (url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      return body.assets ? Response.json({ ok: false, error }, { status }) : Response.json(mapped);
+    } }) };
+  };
+  for (const [status, error, reason] of [
+    [413, 'payload_too_large: Request body 99 exceeds 10 bytes', 'payload_too_large'],
+    [404, 'not_found', 'whole_page_unsupported'],
+    [405, 'method_not_allowed', 'whole_page_unsupported'],
+    [400, 'unknown map option: assets', 'whole_page_unsupported'],
+    [400, 'missing_source', 'whole_page_unsupported'],
+    [400, 'at most 64 assets per request', 'whole_page_unsupported'],
+  ]) {
+    const { sent, client } = refusing(status, error);
+    const results = await mapAssets(client, assets);
+    assert.equal(sent.length, 3, `${status} ${error}: one whole-page try, then one request per asset`);
+    assert.equal(results.wholePage, false);
+    assert.equal(results.fallbackReason, reason);
+    assert.match(results.fallbackDetail, new RegExp(`HTTP ${status}`));
+    for (const r of results) {
+      assert.equal(r.ok, true);
+      assert.equal(r.wholePage, false);
+      assert.equal(r.fallbackReason, reason);
+    }
+  }
+
+  // Over maxAppBytes: never sent whole, and the result says why.
+  const { sent, client } = refusing(500, 'unused');
+  const onResult = [];
+  const big = await mapAssets(client, assets, { maxAppBytes: 10, onResult: (asset, r) => onResult.push(r) });
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every((b) => !b.assets));
+  assert.equal(big.fallbackReason, 'exceeds_max_app_bytes');
+  assert.match(big.fallbackDetail, /over maxAppBytes \(10\)/);
+  assert.ok(onResult.every((r) => r.fallbackReason === 'exceeds_max_app_bytes'));
+});
+
+test('mapAssets does not hide a bad request behind a per-asset retry', async () => {
+  const { mapAssets } = await import('./app.js');
+  const sent = [];
+  const client = createClient({ retries: 0, fetch: async (url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({ ok: false, error: 'mode must be one of auto, native, recovered, normalized' }, { status: 400 });
+  } });
+  const results = await mapAssets(client, [{ path: 'a.js', code: 'a' }, { path: 'b.js', code: 'b' }], { options: { mode: 'bogus' } });
+  assert.equal(sent.length, 1);
+  assert.equal(results.wholePage, false);
+  assert.equal(results.fallbackReason, undefined);
+  assert.ok(results.every((r) => r.ok === false && /mode must be one of/.test(r.error)));
+});
+
+test('a refused request reports the limit, the size and the remedy the service gave', async () => {
+  const client = clientFor({ ok: false, error: 'payload_too_large', message: 'request body of 20 bytes exceeds the gateway limit of 10 bytes',
+    remedy: 'Map the page one script per request.', limit_bytes: 10, actual_bytes: 20 }, 413);
+  await assert.rejects(client.map({ code: 'a' }), (error) => {
+    assert.equal(error.status, 413);
+    assert.match(error.message, /^payload_too_large: request body of 20 bytes exceeds the gateway limit of 10 bytes\. Map the page/);
+    return true;
+  });
+});

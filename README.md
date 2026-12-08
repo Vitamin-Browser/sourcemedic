@@ -141,7 +141,7 @@ maps/
 | `--prior <dir>` | Reuse verified recoveries from an earlier output directory for unchanged functions |
 | `--verify-parity` | Require Bubblewrap runtime parity (`--probes <file.json>` or `--harness <file.js>`) |
 | `--concurrency <n>` | Parallel script mappings (default `2`) |
-| `--max-assets <n>` | Cap discovered scripts (default `200` for URLs, `500` for directories) |
+| `--max-assets <n>` | Cap discovered scripts (default: all of them; skipped scripts are reported) |
 | `sourcemedic health` | Check service reachability, active backend, and Bubblewrap isolation |
 
 Client env vars: `SOURCEMEDIC_URL` (`http://127.0.0.1:47822`), `SOURCEMEDIC_API_KEY`, `SOURCEMEDIC_TIMEOUT_MS` (`120000`).
@@ -231,8 +231,13 @@ const extracted = extractSources(results[0], 'app.js'); // { files: { 'src/App.j
 
 `createClient({ headers })` and per-call `{ signal, headers }` options forward extra request
 headers (for example, gateway routing headers). `mapAssets` accepts `signal`, `headers`,
-`screenshotDataUrl`, a `prior` lookup function, and `maxAppBytes`. Above that size an app request
-is split into per-asset requests, which also happens when the service answers 400, 404, 405 or 413.
+`screenshotDataUrl`, a `prior` lookup function, and an optional client-side `maxAppBytes` cap (none by
+default: the whole page is sent and the service's limit decides). A page above that cap, a 413, or a service without
+whole-page support (404, 405, or a 400 refusing `assets`) is mapped one request per asset instead, and
+that fallback is reported: the returned array and each of its results carry `wholePage: false`,
+`fallbackReason` (`exceeds_max_app_bytes`, `payload_too_large`, `whole_page_unsupported`) and
+`fallbackDetail`. Any other error fails the assets with that error. The CLI prints the fallback as a
+warning and records it in `sourcemedic-report.json` (`whole_page_fallback`).
 
 ### HTTP API
 
@@ -261,7 +266,7 @@ Full schemas and authentication details: [OpenAPI 3.1 spec](docs/openapi.json) �
 ## Limits & Security
 
 - **Static URL discovery:** `sourcemedic map <url>` follows `<script src>`, module preloads, and literal same-origin `import()` specifiers. Dynamically computed chunk URLs require a browser capture; inline `<script>` blocks are counted in the report but not mapped.
-- **Request limits:** Default HTTP body cap is **16 MiB** (`SOURCEMEDIC_MAX_BODY_BYTES`) and **1.5 MiB** for `screenshot_data_url` (resized to `<= 640×400`). CLI discovery defaults to 200 scripts per URL / 500 per directory (`--max-assets`).
+- **Request limits:** The HTTP body cap, **256 MiB** by default (`SOURCEMEDIC_MAX_BODY_BYTES`), only guards against exhausting memory; a whole page of real bundles is one request, with any number of scripts. `screenshot_data_url` takes any size the body allows (resized to `<= 640×400`; Pillow's decompression-bomb guard is the only bound). Over a limit the service answers 413 with the limit, the size and a remedy.
 - **Runtime isolation:** Differential testing and `--verify-parity` require Linux with Bubblewrap (`bwrap`) and unprivileged user namespaces. See [deployment](docs/deployment.md) for Ubuntu 24.04 AppArmor and Docker flags.
 - **Data handling:** Recovered sources are embedded in `sourcesContent`, and code/context snippets are sent to the configured inference backend.
 

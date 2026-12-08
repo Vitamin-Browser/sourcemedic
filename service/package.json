@@ -1,6 +1,6 @@
 {
   "name": "@vitamin-browser/sourcemedic-service",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "SourceMedic verification service engine: source-map, deobfuscation and equivalence/runtime-parity checks (Node) plus the Python map service and HTTP server",
   "license": "MIT",
   "repository": {
@@ -47,6 +47,6 @@
     "webcrack": "^2.16.0"
   },
   "scripts": {
-    "test": "node tests/test_source_maps.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_js_canonicalizer.mjs && node tests/test_formal_checker_feedback.mjs && node tests/test_structural_rename.mjs && node tests/test_unit_differential.mjs && node tests/test_dom_event_scope.mjs && node tests/test_bundle_explorer.mjs && node tests/test_dom_cluster_topdown.mjs && node tests/test_global_recovery.mjs && node tests/test_three_layer_pipeline.mjs && node tests/test_value_flow.mjs && node tests/test_unit_fingerprint.mjs"
+    "test": "node tests/test_js_normalizer_member_access.mjs && node tests/test_source_maps.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_js_canonicalizer.mjs && node tests/test_formal_checker_feedback.mjs && node tests/test_structural_rename.mjs && node tests/test_unit_differential.mjs && node tests/test_dom_event_scope.mjs && node tests/test_bundle_explorer.mjs && node tests/test_dom_cluster_topdown.mjs && node tests/test_global_recovery.mjs && node tests/test_three_layer_pipeline.mjs && node tests/test_value_flow.mjs && node tests/test_unit_fingerprint.mjs"
   }
 }

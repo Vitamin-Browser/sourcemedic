@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import server  # noqa: E402
-from map_service import BadRequestError, MapService  # noqa: E402
+from map_service import BadRequestError, MapService, PayloadTooLargeError, decode_http_screenshot  # noqa: E402
 
 
 class HttpHarness:
@@ -136,6 +136,52 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
         service = MapService(get_client=lambda: None, isolation={"available": False, "error": "bwrap missing"})
         out = service.map_asset({"code": "function a(){return 1}", "mode": "recovered", "verify_parity": True})
         self.assertEqual(out["error"], "runtime_isolation_unavailable: bwrap missing")
+
+
+class RequestSizeTests(HttpHarness, unittest.TestCase):
+    """Only catastrophically large input is refused, and then loudly; a whole page is one request."""
+
+    def test_a_page_with_many_scripts_is_mapped_in_one_request(self):
+        _, url = self.start()
+        assets = [{"code": f"function f{i}(a){{return a+{i}}}", "filename": f"chunk-{i}.js"} for i in range(100)]
+        status, _, text = self.call(url + "/v1/map", {"assets": assets, "page": {"html": "<p>"}})
+        self.assertEqual(status, 200, text[:300])
+        self.assertEqual(len(json.loads(text)["results"]), 100)
+
+    def test_body_over_the_limit_gets_a_413_with_limit_size_and_remedy(self):
+        _, url = self.start()
+        with patch.object(server, "MAX_BODY_BYTES", 1 << 20):
+            for _ in range(3):  # the refused body is drained, so the client reliably reads the 413
+                status, _, text = self.call(url + "/v1/map", {"code": "x" * (8 << 20)})
+                self.assertEqual(status, 413)
+                body = json.loads(text)
+                self.assertTrue(body["error"].startswith("payload_too_large: Request body of "))
+                self.assertEqual(body["limit_bytes"], 1 << 20)
+                self.assertGreater(body["actual_bytes"], 8 << 20)
+                self.assertIn("SOURCEMEDIC_MAX_BODY_BYTES", body["remedy"])
+        self.assertGreaterEqual(server.MAX_BODY_BYTES, 256 << 20)
+
+    def test_large_screenshots_are_accepted_and_only_a_decompression_bomb_is_refused(self):
+        import base64
+        import io
+        import os
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.frombytes("RGB", (1200, 900), os.urandom(1200 * 900 * 3)).save(buf, format="PNG")
+        data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        self.assertGreater(len(data_url), 2 << 20)  # over the old 1.5 MiB screenshot limit
+        path = decode_http_screenshot({"screenshot_data_url": data_url})
+        try:
+            with Image.open(path) as im:
+                self.assertLessEqual(im.size, (640, 400))
+        finally:
+            os.unlink(path)
+        with patch.object(Image, "MAX_IMAGE_PIXELS", 1000):
+            with self.assertRaises(PayloadTooLargeError) as caught:
+                decode_http_screenshot({"screenshot_data_url": data_url})
+        self.assertEqual(caught.exception.details()["limit_pixels"], 2000)
+        self.assertIn("remedy", caught.exception.details())
 
 
 class OpenApiParityTests(HttpHarness, unittest.TestCase):

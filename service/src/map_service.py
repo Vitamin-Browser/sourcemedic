@@ -30,8 +30,6 @@ HERE = Path(__file__).resolve().parent
 MAP_SCHEMA_VERSION = "sourcemedic.map.v1"
 MODEL_ALIAS = "athelas-26b"
 MAP_MODES = ("auto", "native", "recovered", "normalized")
-MAX_SCREENSHOT_DATA_URL_BYTES = int(1.5 * 1024 * 1024)
-MAX_SCREENSHOT_PIXELS = 4096 * 4096
 
 ALLOWED_MAP_FIELDS = frozenset({
     "code",
@@ -63,7 +61,23 @@ process.stdout.write(JSON.stringify({ node: process.version }));
 
 
 class PayloadTooLargeError(ValueError):
-    """Raised when an HTTP request body or embedded data URL exceeds size limits (HTTP 413)."""
+    """Raised when a request is too large to handle safely (HTTP 413). Carries the limit, the size seen
+    and the remedy, which the HTTP servers put in the response beside the message."""
+
+    def __init__(self, message: str, *, limit: int | None = None, actual: int | None = None,
+                 remedy: str | None = None, unit: str = "bytes") -> None:
+        super().__init__(message)
+        self.limit, self.actual, self.remedy, self.unit = limit, actual, remedy, unit
+
+    def details(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if self.limit is not None:
+            out[f"limit_{self.unit}"] = self.limit
+        if self.actual is not None:
+            out[f"actual_{self.unit}"] = self.actual
+        if self.remedy:
+            out["remedy"] = self.remedy
+        return out
 
 
 class BadRequestError(ValueError):
@@ -116,12 +130,24 @@ def decode_screenshot_data_url(data_url: str) -> str | None:
         import io
         from PIL import Image
 
-        with Image.open(io.BytesIO(img_bytes)) as im:
-            if im.width * im.height > MAX_SCREENSHOT_PIXELS:
-                raise ValueError("screenshot dimensions too large")
+        try:
+            im = Image.open(io.BytesIO(img_bytes))
+        except Image.DecompressionBombError as error:
+            # Pillow's own guard against images that would exhaust memory when decoded; the only bound.
+            raise PayloadTooLargeError(
+                f"screenshot_data_url is too large to decode: {error}",
+                limit=2 * int(Image.MAX_IMAGE_PIXELS or 0) or None, unit="pixels",
+                remedy="Send a viewport screenshot; it is reduced to 640x400 anyway.") from error
+        with im:
             im.thumbnail((640, 400))
             im.convert("RGB").save(tmp_path, format="PNG", optimize=True)
         return tmp_path
+    except PayloadTooLargeError:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
     except Exception:
         try:
             os.unlink(tmp_path)
@@ -131,15 +157,13 @@ def decode_screenshot_data_url(data_url: str) -> str | None:
 
 
 def decode_http_screenshot(body: dict[str, Any]) -> str | None:
-    """Reject raw `screenshot_path` over HTTP and decode a bounded `screenshot_data_url` (<= 1.5 MiB)."""
+    """Reject raw `screenshot_path` over HTTP and decode `screenshot_data_url` (any size the body limit allows)."""
     if body.get("screenshot_path"):
         raise BadRequestError("screenshot_path_forbidden: pass screenshot_data_url instead of local filesystem paths")
     raw_url = body.get("screenshot_data_url")
     if not raw_url:
         return None
     url_str = str(raw_url)
-    if len(url_str.encode("utf-8")) > MAX_SCREENSHOT_DATA_URL_BYTES:
-        raise PayloadTooLargeError(f"screenshot_data_url exceeds {MAX_SCREENSHOT_DATA_URL_BYTES} bytes limit")
     tmp_path = decode_screenshot_data_url(url_str)
     if tmp_path is None:
         raise BadRequestError("invalid_screenshot_data_url")
@@ -488,7 +512,6 @@ class MapService:
 
 
 APP_ASSET_FIELDS = frozenset({"code", "filename", "sourcemap", "prior", "verify_parity", "parity_harness", "function_probes"})
-MAX_APP_ASSETS = 64
 _INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 _NON_JS_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?(?!(?:module|text/javascript|application/javascript)\b)[^"'\s>]+""", re.IGNORECASE)
 
@@ -511,8 +534,6 @@ def validate_app_request(body: dict[str, Any]) -> list[dict[str, Any]]:
     assets = body.get("assets")
     if not isinstance(assets, list) or not assets:
         raise BadRequestError("assets must be a nonempty array")
-    if len(assets) > MAX_APP_ASSETS:
-        raise BadRequestError(f"at most {MAX_APP_ASSETS} assets per request")
     shared = {k: v for k, v in body.items() if k != "assets"}
     if set(shared) & APP_ASSET_FIELDS:
         raise BadRequestError("per-asset options belong in assets: " + ", ".join(sorted(set(shared) & APP_ASSET_FIELDS)))

@@ -157,7 +157,7 @@ Non-loopback POST requests require a key. Clients send the same key from
 | `SOURCEMEDIC_MAX_CONNECTIONS` | 64 | Connection threads (at least 4 × concurrent requests) |
 | `SOURCEMEDIC_REQUEST_TIMEOUT_S` | 30 | Socket read and write timeout |
 | `SOURCEMEDIC_DRAIN_TIMEOUT_S` | 60 | On SIGTERM or SIGINT, how long in-flight requests may finish |
-| `SOURCEMEDIC_MAX_BODY_BYTES` | 16777216 | Largest JSON body accepted (413 beyond it) |
+| `SOURCEMEDIC_MAX_BODY_BYTES` | 268435456 | Largest JSON body accepted (413 beyond it, naming the limit, the size and the remedy). Only a guard against exhausting memory: a whole page of real bundles is far below it |
 | `SOURCEMEDIC_CORS_ORIGINS` | unset | Comma-separated extra browser origins |
 | `SOURCEMEDIC_ACCESS_LOG` | 1 | Set to 0 to turn off access logs |
 
@@ -167,7 +167,7 @@ read when the `SOURCEMEDIC_` variable is unset.
 
 For network access, put the service behind a reverse proxy that terminates
 TLS and applies request budgets, per-client rate limits and timeouts for
-headers and bodies. The service caps JSON bodies at 16 MiB (`SOURCEMEDIC_MAX_BODY_BYTES`) and requires a
+headers and bodies. The service caps JSON bodies at 256 MiB (`SOURCEMEDIC_MAX_BODY_BYTES`) and requires a
 `Content-Length` header. The client defaults to a 120-second request timeout.
 A client timeout or disconnect does not stop a recovery that is already running
 on the service.

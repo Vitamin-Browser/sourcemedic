@@ -39,7 +39,7 @@ Options for map:
       --devtools-overrides <origin>  Emit devtools-overrides/<host>/<path> for a build dir (automatic for URLs)
       --no-devtools-overrides        Do not emit devtools-overrides/ even for URLs
       --concurrency <n>              Scripts mapped in parallel (default 2)
-      --max-assets <n>               Stop collecting after n scripts (default 200 for URLs, 500 for directories)
+      --max-assets <n>               Stop collecting after n scripts (default: all of them)
   -q, --quiet                        Do not print progress or errors
 
 Options for index:
@@ -196,6 +196,9 @@ async function mapCommand(client, target, flags) {
     collected = { assets: [{ path: basename(target), code: await readFile(target, 'utf8') }], skipped: [] };
   }
   if (!collected.assets.length) throw new UsageError(`No scripts found at ${target}`);
+  const skippedBy = {};
+  for (const s of collected.skipped || []) skippedBy[s.reason] = (skippedBy[s.reason] || 0) + 1;
+  for (const [reason, count] of Object.entries(skippedBy)) console.error(`warning: ${count} script(s) not collected (${reason}); see "skipped" in sourcemedic-report.json`);
 
   const mapOptions = {};
   if (flags.mode) mapOptions.mode = flags.mode;
@@ -236,12 +239,17 @@ async function mapCommand(client, target, flags) {
         : `${asset.path}: failed (${result.error})`);
     },
   });
+  if (results.wholePage === false && results.fallbackReason) {
+    console.error(`warning: not mapped as one page (${results.fallbackReason}): ${results.fallbackDetail}`);
+  }
   const devtoolsOverrides = flags['no-devtools-overrides']
     ? false
     : (flags['devtools-overrides'] || undefined);
   const report = await writeMapOutput(flags.output, collected.assets, results, {
     target,
     ...(collected.capture ? { capture: collected.capture } : {}),
+    whole_page: results.wholePage,
+    ...(results.fallbackReason ? { whole_page_fallback: { reason: results.fallbackReason, detail: results.fallbackDetail } } : {}),
     skipped: collected.skipped,
     ...(collected.inline_scripts ? { inline_scripts_not_mapped: collected.inline_scripts } : {}),
     ...(devtoolsOverrides !== undefined ? { devtoolsOverrides } : {}),

@@ -114,7 +114,6 @@ def index_specs(args: Any) -> list[dict[str, Any]]:
 
 
 INDEX_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-MAX_INDEX_ITEMS = 20000
 
 
 def _env_number(name: str, legacy: str | None, default: float) -> float:
@@ -125,8 +124,14 @@ def _env_number(name: str, legacy: str | None, default: float) -> float:
         raise SystemExit(f"SOURCEMEDIC_{name} must be a number, got {raw!r}") from error
 
 
-# Cap on HTTP JSON bodies (413 beyond it). A request with `prior` carries two builds and a map.
-MAX_BODY_BYTES = max(1 << 20, int(_env_number("MAX_BODY_BYTES", None, 16 * 1024 * 1024)))
+# Only a guard against a body that would exhaust the machine's memory, not a policy limit: a JSON body
+# is held about five times over while it is read, decoded and parsed (Python keeps non-ASCII text at
+# 2-4 bytes a character), so 256 MiB already costs over a gigabyte per request. A whole page of real
+# bundles (tens of MiB, twice over with `prior`) is far below it. Beyond it: a 413 with the limit, the
+# size and the remedy (SOURCEMEDIC_MAX_BODY_BYTES raises it).
+MAX_BODY_BYTES = max(1 << 20, int(_env_number("MAX_BODY_BYTES", None, 256 * 1024 * 1024)))
+BODY_TOO_LARGE_REMEDY = ("Map fewer scripts per request (the SourceMedic client falls back to one per request and reports it), "
+                         "or raise SOURCEMEDIC_MAX_BODY_BYTES on this server.")
 MAX_CONCURRENT_REQUESTS = max(2, int(_env_number("MAX_CONCURRENT_REQUESTS", "MAX_CONCURRENT_REQUESTS", 16)))
 # Connection threads are separate from request slots so idle keep-alive clients cannot starve health checks.
 MAX_CONNECTIONS = max(MAX_CONCURRENT_REQUESTS * 4, int(_env_number("MAX_CONNECTIONS", None, 64)))
@@ -398,8 +403,8 @@ class ModelServerRuntime:
             return {"ok": True, "files": out.get("files") or {}}
         if route == "/v1/index/lookup":
             fps = body.get("fingerprints")
-            if not isinstance(fps, list) or len(fps) > MAX_INDEX_ITEMS:
-                raise BadRequestError(f"fingerprints must be an array of at most {MAX_INDEX_ITEMS}")
+            if not isinstance(fps, list):
+                raise BadRequestError("fingerprints must be an array")
             namespaces = body.get("namespaces", ["public"])
             if not isinstance(namespaces, list) or not namespaces or len(namespaces) > 16:
                 raise BadRequestError("namespaces must be a nonempty array of at most 16")
@@ -410,8 +415,8 @@ class ModelServerRuntime:
         if ns in self.index_read_only:
             raise PermissionError(f"namespace_read_only:{ns}")
         entries = body.get("entries")
-        if not isinstance(entries, list) or len(entries) > MAX_INDEX_ITEMS:
-            raise BadRequestError(f"entries must be an array of at most {MAX_INDEX_ITEMS}")
+        if not isinstance(entries, list):
+            raise BadRequestError("entries must be an array")
         target = file_of(ns)
         root.mkdir(parents=True, exist_ok=True)
         out = get_rpc_pool().call("index-publish", {"file": str(target), "entries": entries})
@@ -508,6 +513,22 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self._send(status, raw, "application/json; charset=utf-8", route, close_conn, count)
 
+        def _drain_body(self, length: int) -> None:
+            """Read and discard a refused body, so the client gets the 413 instead of a reset connection."""
+            remaining = length
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+
+        def _payload_too_large(self, exc: PayloadTooLargeError, route: str) -> None:
+            details = exc.details() if hasattr(exc, "details") else {}
+            self._send_json(413, {"ok": False, "error": f"payload_too_large: {exc}", **details}, route, close_conn=True)
+
         def _read_json_body(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length")
             if raw_len is None:
@@ -520,7 +541,10 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if length < 0:
                 raise BadRequestError("negative_content_length")
             if length > MAX_BODY_BYTES:
-                raise PayloadTooLargeError(f"Request body {length} exceeds {MAX_BODY_BYTES} bytes")
+                self._drain_body(length)
+                raise PayloadTooLargeError(
+                    f"Request body of {length} bytes exceeds the server limit of {MAX_BODY_BYTES} bytes",
+                    limit=MAX_BODY_BYTES, actual=length, remedy=BODY_TOO_LARGE_REMEDY)
             raw = self.rfile.read(length) if length > 0 else b"{}"
             obj = json.loads(raw.decode("utf-8") or "{}")
             if not isinstance(obj, dict):
@@ -555,7 +579,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 body = self._read_json_body()
                 out = runtime.handle_index(route, body)
             except PayloadTooLargeError as exc:
-                self._send_json(413, {"ok": False, "error": f"payload_too_large: {exc}"}, route, close_conn=True)
+                self._payload_too_large(exc, route)
                 return
             except (BadRequestError, ValueError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)}, route)
@@ -589,7 +613,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             try:
                 body = self._read_json_body()
             except PayloadTooLargeError as exc:
-                self._send_json(413, {"ok": False, "error": f"payload_too_large: {exc}"}, route, close_conn=True)
+                self._payload_too_large(exc, route)
                 return
             except BadRequestError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)}, route, close_conn=True)
@@ -610,7 +634,7 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                     runtime.record_inference(succeeded)
                 self._send_json(200 if succeeded else 422, out, route)
             except PayloadTooLargeError as exc:
-                self._send_json(413, {"ok": False, "error": f"payload_too_large: {exc}"}, route, close_conn=True)
+                self._payload_too_large(exc, route)
             except BadRequestError as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)}, route)
             except (BrokenPipeError, ConnectionResetError):

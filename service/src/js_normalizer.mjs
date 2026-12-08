@@ -59,10 +59,11 @@ export function normalizeJs(code, { sourceMap = false, sourceFileName = 'origina
         }
       },
       MemberExpression(path) {
-        // Safe `obj["foo"] -> obj.foo` when key is a valid non-reserved JS identifier!
+        // `obj["foo"] -> obj.foo` when the key is an identifier name. Any IdentifierName is a valid
+        // dotted property since ES5, reserved words included (`o.class`, `o.default`).
         if (path.node.computed && t.isStringLiteral(path.node.property)) {
           const prop = path.node.property.value;
-          if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(prop) && !RESERVED_AND_BUILTINS.has(prop)) {
+          if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(prop)) {
             path.node.computed = false;
             path.node.property = t.identifier(prop);
           }

@@ -50,7 +50,7 @@ export function extractInlineScripts(html, { minChars = MIN_INLINE_SCRIPT_CHARS 
 }
 
 /** Scripts under a build directory, with the native map each one points to or sits next to. */
-export async function collectFromDirectory(root, { maxAssets = 500, includeInline = true } = {}) {
+export async function collectFromDirectory(root, { maxAssets = Infinity, includeInline = true } = {}) {
   const assets = [];
   const skipped = [];
   async function walk(dir) {
@@ -98,7 +98,7 @@ export async function collectFromDirectory(root, { maxAssets = 500, includeInlin
   for (const [name, mime] of [['screenshot.png', 'image/png'], ['screenshot.jpg', 'image/jpeg'], ['screenshot.jpeg', 'image/jpeg'], ['screenshot.webp', 'image/webp']]) {
     try {
       const buf = await readFile(path.join(root, name));
-      if (buf.length > 0 && buf.length <= 1_100_000) {
+      if (buf.length > 0) {
         screenshotDataUrl = `data:${mime};base64,${buf.toString('base64')}`;
         break;
       }
@@ -172,7 +172,7 @@ function summarizeJsonSchema(text) {
  */
 export async function collectFromUrlBrowser(pageUrl, {
   browserPath = findBrowserBinary(),
-  maxAssets = 200,
+  maxAssets = Infinity,
   includeInline = true,
   timeoutMs = 20_000,
   waitAfterLoadMs = 900,
@@ -432,7 +432,7 @@ export function moduleImports(code, base) {
  */
 export async function collectFromUrl(pageUrl, {
   fetch: customFetch,
-  maxAssets = 200,
+  maxAssets = Infinity,
   browser = 'auto',
   includeInline = true,
   timeoutMs,
@@ -551,13 +551,28 @@ export async function loadPriorOutput(dir) {
   return { find: (p) => byPath.get(p) || byPath.get(unhashed(p)) || null, size: byPath.size };
 }
 
+
+// A 400 is only "this service maps one asset per request" when it says so: an older service refuses the
+// `assets` field, an older gateway finds no `code`, and an older service capped the asset count. Any
+// other 400 is a real error in the request and is reported, not retried per asset.
+const WHOLE_PAGE_UNSUPPORTED_400 = /^(?:unknown map option: (?:.*, )?assets\b|missing_source\b|at most \d+ assets per request)/;
+
+/** Why a whole-page request should be retried one asset at a time, or null when it should not. */
+function wholePageFallback(error) {
+  if (error?.status === 413) return 'payload_too_large';
+  if (error?.status === 404 || error?.status === 405) return 'whole_page_unsupported';
+  if (error?.status === 400 && WHOLE_PAGE_UNSUPPORTED_400.test(String(error.message || ''))) return 'whole_page_unsupported';
+  return null;
+}
+
 /**
  * Map every asset. With a client that maps apps (`client.mapApp`) the assets go in one request, so
- * keys and exports shared between scripts are restored across them; a service that does not take
- * app requests (HTTP 400) gets one request per asset, `concurrency` at a time.
+ * keys and exports shared between scripts are restored across them. When that request cannot be made
+ * (larger than `maxAppBytes`, a 413, or a service without whole-page support) the assets are mapped one
+ * request each, `concurrency` at a time, and the fallback is reported: the returned array and every
+ * result carry `wholePage: false`, `fallbackReason` and `fallbackDetail`. A whole-page request that
+ * went through has `wholePage: true` on the array.
  */
-const APP_FALLBACK_STATUSES = new Set([400, 404, 405, 413]);
-
 export async function mapAssets(client, assets, {
   concurrency = 2,
   options = {},
@@ -568,11 +583,13 @@ export async function mapAssets(client, assets, {
   app = true,
   signal,
   headers,
-  maxAppBytes = 12 * 1024 * 1024,
+  // No client-side cap by default: the service knows its own limit and answers 413 (reported fallback).
+  maxAppBytes = Infinity,
 } = {}) {
   const findPrior = (assetPath) => (typeof prior === 'function' ? prior(assetPath) : prior?.find?.(assetPath)) || null;
   const reqOpts = { ...(signal ? { signal } : {}), ...(headers ? { headers } : {}) };
   const mergedOptions = { ...options, ...(screenshotDataUrl ? { screenshotDataUrl } : {}) };
+  let fallback = null;
 
   if (app && typeof client.mapApp === 'function' && assets.length > 1) {
     if (signal?.aborted) throw signal.reason;
@@ -586,22 +603,33 @@ export async function mapAssets(client, assets, {
     });
     const appPayload = { ...shared, ...(page ? { page } : {}), assets: request };
     const estBytes = Buffer.byteLength(JSON.stringify(appPayload), 'utf8');
-    if (estBytes <= maxAppBytes) {
+    if (estBytes > maxAppBytes) {
+      fallback = { reason: 'exceeds_max_app_bytes',
+        detail: `The whole page is ${estBytes} bytes, over maxAppBytes (${maxAppBytes}); mapped one asset per request instead. ` +
+          'Raise or drop maxAppBytes to send the whole page.' };
+    } else {
       try {
         const results = (await client.mapApp(appPayload, reqOpts))
           .map((r, i) => (r.ok ? r : { ...r, filename: r.filename ?? assets[i].path }));
         results.forEach((r, i) => onResult?.(assets[i], r, i));
-        return results;
+        return Object.assign(results, { wholePage: true });
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
-        if (!APP_FALLBACK_STATUSES.has(error.status)) return assets.map((asset, i) => {
-          const r = { ok: false, filename: asset.path, error: error.message, code: error.code };
-          onResult?.(asset, r, i);
-          return r;
-        });
+        const reason = wholePageFallback(error);
+        if (!reason) {
+          const failed = assets.map((asset, i) => {
+            const r = { ok: false, filename: asset.path, error: error.message, code: error.code };
+            onResult?.(asset, r, i);
+            return r;
+          });
+          return Object.assign(failed, { wholePage: false });
+        }
+        fallback = { reason, detail: `The service refused the whole-page request (HTTP ${error.status}: ${error.message}); ` +
+          'mapped one asset per request instead, without whole-page context.' };
       }
     }
   }
+  const surfaced = fallback ? { wholePage: false, fallbackReason: fallback.reason, fallbackDetail: fallback.detail } : null;
   const results = new Array(assets.length);
   let next = 0;
   async function worker() {
@@ -617,11 +645,12 @@ export async function mapAssets(client, assets, {
         if (signal?.aborted) throw signal.reason;
         results[index] = { ok: false, filename: asset.path, error: error.message, code: error.code };
       }
+      if (surfaced) results[index] = { ...results[index], ...surfaced };
       onResult?.(asset, results[index], index);
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, assets.length)) }, worker));
-  return results;
+  return Object.assign(results, surfaced || { wholePage: assets.length <= 1 });
 }
 
 function withMapComment(code, mapName) {
