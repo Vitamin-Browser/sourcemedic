@@ -1187,12 +1187,15 @@ class StructuralRestorer:
                         property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
                     known_prop_names[str(fid)] = pname
                     known_prop_rank[str(fid)] = 3
-                    # Propagate consistent naming across copy-through peer families (e.g. `{ i: b.i }` <-> `{ i: "PIER-A4" }`)
+                    # Propagate consistent naming across linked copy-through peer families (e.g. `{ i: b.i }` <-> `{ i: "PIER-A4" }`)
+                    # at rank 2 (so a direct rank-3 proposal on the peer still takes precedence).
                     for other_fid, other_info in family_info.items():
                         if other_fid == str(fid):
                             continue
-                        # Propagate ONLY one-way: concrete literal source family -> blind copy-through peer family
-                        is_peer = (other_info.get("peer_family") == str(fid))
+                        is_peer = (
+                            other_info.get("peer_family") == str(fid)
+                            or finfo.get("peer_family") == other_fid
+                        )
                         if is_peer and known_prop_rank.get(other_fid, 0) < 2 and other_info.get("key") == orig_k:
                             o_occs = other_info.get("unit_occs") or {}
                             if o_occs:

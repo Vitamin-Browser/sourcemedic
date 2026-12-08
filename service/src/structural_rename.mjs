@@ -136,12 +136,28 @@ function rebindGlobals(candCode, candToOrig) {
   return print(ast);
 }
 
-function splitRenames(origToCand, kinds) {
+function assignedFunctionUnitOwnName(ast) {
+  const first = ast?.program?.body?.[0];
+  if (
+    first?.type === 'ExpressionStatement' &&
+    first.expression?.type === 'AssignmentExpression' &&
+    first.expression.operator === '=' &&
+    first.expression.left?.type === 'Identifier' &&
+    (first.expression.right?.type === 'ArrowFunctionExpression' ||
+      first.expression.right?.type === 'FunctionExpression')
+  ) {
+    return first.expression.left.name;
+  }
+  return null;
+}
+
+function splitRenames(origToCand, kinds, origCode = null) {
   const own = {};
   const callee = {};
+  const assignedOwn = origCode ? assignedFunctionUnitOwnName(parse(origCode)) : null;
   for (const [from, to] of origToCand) {
     if (from === to) continue;
-    if (kinds.get(from) === 'program') own[from] = to;
+    if (kinds.get(from) === 'program' || (assignedOwn && from === assignedOwn)) own[from] = to;
     else if (kinds.get(from) === 'free') callee[from] = to;
   }
   return { own, callee };
@@ -157,13 +173,14 @@ function salvageNames(origCode, candCode) {
   const ot = lexJs(origCode);
   const ct = lexJs(candCode);
   if (!orig || !ot || !ct) return null;
+  const assignedOwn = assignedFunctionUnitOwnName(orig);
   const at = new Map();
   traverse(orig, {
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isReferencedIdentifier() || path.isBindingIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
       const binding = bindingOfIdentifier(path);
-      const kind = !binding ? 'free' : binding.scope.path.isProgram() ? 'program' : 'local';
+      const kind = !binding ? (assignedOwn && path.node.name === assignedOwn ? 'program' : 'free') : binding.scope.path.isProgram() ? 'program' : 'local';
       at.set(path.node.start, { key: binding || `free:${path.node.name}`, name: path.node.name, kind, binding });
     },
   });
@@ -535,7 +552,7 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
     const cr = rebound && canonicalizeJs(rebound);
     const recheck = cr?.ok && checkJsFormalEquivalence(co.code, cr.code);
     if (recheck?.formally_equivalent) {
-      const { own: rawOwn, callee } = splitRenames(proven.origToCand, proven.kinds);
+      const { own: rawOwn, callee } = splitRenames(proven.origToCand, proven.kinds, origCode);
       const own = filterReadableDataGlobalOwnRenames(origCode, rawOwn);
       // Extract exact local/param rename map so downstream repair, stats, and RL can see
       // every local renamed (or missed) on `proven` rewrites too.
@@ -1066,8 +1083,8 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     const escKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const copyPat = new RegExp(`\\b${escKey}\\s*:\\s*[A-Za-z_$][\\w$]*\\.${escKey}\\b`);
     const litValPat = new RegExp(`\\b${escKey}\\s*:\\s*(?:"[^"]*"|'[^']*'|-?(?:\\d|\\.\\d)|\\[|\\{|true\\b|false\\b)`);
-    const uiCluePat = /<dt>|<th\b|<label\b|<h[1-6]\b|aria-label|placeholder|class=|["'`][A-Za-z][A-Za-z0-9 _.:/-]{2,}["'`]/;
-    const methodCluePat = /\.(?:find|filter|map|includes|get|set|sort|join|toFixed|slice|replace|match|test|toLowerCase|split)\b/;
+    const uiCluePat = /<dt>|<th\b|<label\b|<h[1-6]\b|aria-label|placeholder|class=|innerHTML|textContent|["'`][A-Za-z][A-Za-z0-9 _.:/-]{2,}["'`]/;
+    const methodCluePat = /\.(?:find|filter|map|includes|get|set|sort|join|toFixed|slice|replace|match|test|toLowerCase|split|flat|reduce)\b|Math\.(?:round|floor|ceil|max|min)\b|"\+"\s*\+/;
     const opCluePat = /===|!==|[=!<>]=|\+=|-=|[*/]/;
     let bestText = '';
     let bestScore = -1;
@@ -1086,8 +1103,8 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
         else if (copyPat.test(text)) sc = 1;
         if (sc > bestScore) { bestScore = sc; bestText = text; }
       } else {
-        const st = Math.max(0, s.start - 56);
-        const en = Math.min(code.length, s.start + 44);
+        const st = Math.max(0, s.start - 48);
+        const en = Math.min(code.length, s.start + 48);
         text = code.slice(st, en).replace(/\s+/g, ' ').trim();
         let uSc = 0;
         if (uiCluePat.test(text)) uSc += 5;
@@ -1099,7 +1116,7 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     }
     if (bestScore < 2 && bestUsageText) {
       bestText = bestUsageText;
-    } else if (bestScore >= 2 && bestUsageScore >= 5 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
+    } else if (bestScore >= 2 && bestUsageScore >= 2 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
       bestText = `${bestText}  // used: ${bestUsageText}`;
     }
     return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
@@ -1488,7 +1505,7 @@ export function extractUnitIdentifiers(origCode) {
   traverse(ast, {
     Program(path) {
       const progEntries = Object.entries(path.scope.bindings || {});
-      own = progEntries[0]?.[0] || null;
+      own = progEntries[0]?.[0] || assignedFunctionUnitOwnName(ast);
       // Multi-declaration top-level `__top_*` chunks bind multiple module/script vars in one unit.
       // Expose all of them in `ordered_bindings` and `locals` so manifest mode names every one.
       if (progEntries.length > 1 || (progEntries.length === 1 && !rootFn && firstStmt?.type === 'VariableDeclaration')) {
@@ -1512,7 +1529,7 @@ export function extractUnitIdentifiers(origCode) {
       const name = path.node.name;
       const b = bindingOfIdentifier(path);
       if (!b) {
-        if (!COMMON_GLOBALS.has(name) && !outerSet.has(name)) {
+        if (!COMMON_GLOBALS.has(name) && name !== own && !outerSet.has(name)) {
           outerSet.add(name);
           outerRefs.push(name);
         }
@@ -1574,13 +1591,23 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
       const names = Object.keys(path.scope.bindings || {});
       ownName = names[0] || null;
       for (const n of names) progBindingNames.add(n);
+      if (!ownName && progBindingNames.size === 0) {
+        const assignedOwn = assignedFunctionUnitOwnName(ast);
+        if (assignedOwn) {
+          ownName = assignedOwn;
+          progBindingNames.add(assignedOwn);
+        }
+      }
     },
     'Identifier|JSXIdentifier'(path) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
       const name = path.node.name;
       const b = bindingOfIdentifier(path);
-      if (!b) { freeRefs.add(name); return; }
+      if (!b) {
+        if (!progBindingNames.has(name)) freeRefs.add(name);
+        return;
+      }
       if (!refsByBinding.has(b)) refsByBinding.set(b, []);
       refsByBinding.get(b).push(path);
       if (!b.scope.path.isProgram()) {

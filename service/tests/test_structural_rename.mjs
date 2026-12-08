@@ -380,3 +380,26 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(m.rejected_names?.docket?.reason, 'readable_data_global', `expected readable_data_global rejection: ${JSON.stringify(m.rejected_names)}`);
   console.log('PASS looksMangledProp skips `id` and both assessUnit & applyUnitRenameManifest preserve readable top-level data globals');
 }
+
+// Multi-declarator arrow-function assignment units (`r = x => ...`) populate `own_renames` in both manifest and rewrite modes.
+{
+  const { applyUnitRenameManifest, assessUnit, extractUnitIdentifiers, analyzeRenamableProperties } = await import('../src/structural_rename.mjs');
+  const arrowUnit = 'r = t_FdPwz => {\n  return document.getElementById(t_FdPwz);\n}';
+  const ids = extractUnitIdentifiers(arrowUnit);
+  assert.equal(ids.own, 'r', `expected extractUnitIdentifiers.own=r, got ${ids.own}`);
+  assert.ok(!ids.outer_refs.includes('r'), `own assignment target r must not be listed in outer_refs: ${JSON.stringify(ids.outer_refs)}`);
+  const m = applyUnitRenameManifest(arrowUnit, { restored_name: 'getElement', renames: { t_FdPwz: 'elementId' } });
+  assert.equal(m.own_renames.r, 'getElement', `manifest mode must populate own_renames.r: ${JSON.stringify(m)}`);
+  const a = assessUnit(arrowUnit, 'getElement = elementId => {\n  return document.getElementById(elementId);\n}', { allowTested: false });
+  assert.equal(a.own_renames.r, 'getElement', `rewrite mode must populate own_renames.r: ${JSON.stringify(a)}`);
+  assert.equal(a.callee_proposals.r, undefined, `rewrite mode must not misclassify own assignment target as callee: ${JSON.stringify(a)}`);
+  // Method/formatting clues (`toFixed`, `"+"+`) attach `// used:` usage snippets even without HTML tags.
+  const recipeCode = [
+    'const glazes = [{ p: [["Silica", 20]], h: [["Rutile", 3]] }];',
+    'function show(e) { return [...e.p.map(([m, v]) => [m, v.toFixed(1)]), ...e.h.map(([m, v]) => [m, "+" + v.toFixed(1)])]; }',
+    'console.log(show(glazes[0]));',
+  ].join('\n');
+  const props = analyzeRenamableProperties(recipeCode);
+  assert.ok(props.families.find((f) => f.key === 'h' && f.sample.includes('used:') && f.sample.includes('toFixed')), `expected formatting usage snippet on h: ${JSON.stringify(props.families)}`);
+  console.log('PASS assigned arrow-function units populate own_renames and method-clue property snippets attach');
+}

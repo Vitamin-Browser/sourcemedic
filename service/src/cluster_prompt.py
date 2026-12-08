@@ -138,14 +138,14 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
     renamable_props = cluster_pack.get("renamable_properties") or []
     if renamable_props:
         compact_props = [
-            {k: v for k, v in p.items() if k in ("family", "key", "sites", "alias_hint", "sample")}
+            {k: v for k, v in p.items() if k in ("family", "key", "sites", "peer_family", "alias_hint", "sample")}
             for p in renamable_props[:24]
             if isinstance(p, dict) and p.get("key")
         ]
         if compact_props:
             sections.append(
                 "## Safe Renamable Property Keys (internal to this bundle; rename consistently in code or map family IDs in `property_names`, keep all other keys exact)\n"
-                + _compact_json(compact_props, 3600)
+                + _compact_json(compact_props, 4800)
             )
 
     connected = cluster_pack.get("connected_names") or {}
