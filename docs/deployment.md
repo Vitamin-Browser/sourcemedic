@@ -37,11 +37,11 @@ For **zero-GPU hosted Athelas-26B inference on Tinker** (recommended), install `
 ```sh
 .venv/bin/python -m pip install -r requirements-tinker.txt
 TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
-# Or enable hybrid reasoning effort for maximum accuracy on obfuscated / Closure bundles:
+# Optional: enable inspectable chain-of-thought reasoning traces (--effort 0.5):
 TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
 ```
 
-`--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
+`--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
 
 For a local GPU **vLLM** or **SGLang** server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically:
 
@@ -119,14 +119,14 @@ The fine-tuned **Athelas-26B** model (rank-32 PEFT LoRA on [`thinkingmachines/In
 
 | Distribution | Location | Best For |
 | --- | --- | --- |
-| **Tinker (public checkpoint)** | `tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b` | Zero-GPU hosted serving via `serve.py --backend tinker` or direct `tinker.ServiceClient` sampling (verified production runtime) |
-| **Hugging Face (PEFT LoRA)** | [vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b) (`revision: c8130c74b164e300751ca2b57c0e175fda46da05`) | Downloading `adapter_config.json` + `adapter_model.safetensors` (1.48 GB) for inspection, downstream training, or local serving |
+| **Tinker (public checkpoint)** | `tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b` | Zero-GPU hosted serving via `serve.py --backend tinker` or direct `tinker.ServiceClient` sampling (verified production runtime) |
+| **Hugging Face (PEFT LoRA)** | [vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b) (`revision: afab85e39e41e2c82dab797c23604163dac0698e`) | Downloading `adapter_config.json` + `adapter_model.safetensors` (1.48 GB) for inspection, downstream training, or local serving |
 
 ### Hybrid reasoning effort (`--effort`)
 
 Athelas-26B is trained across both effort modes:
-- `--effort 0.0` (default): direct JSON generation with the lowest latency and token cost.
-- `--effort 0.5` (`SOURCEMEDIC_EFFORT=0.5`): short verifier-aligned chain-of-thought reasoning for maximum recovery accuracy on heavily obfuscated, Closure `ADVANCED`, or mangled-property bundles.
+- `--effort 0.0` (default): direct JSON generation delivering both the highest verified accuracy (`55.4%` vF1, `45.5%` exact) and lowest latency.
+- `--effort 0.5` (`SOURCEMEDIC_EFFORT=0.5`): concise inspectable chain-of-thought reasoning traces alongside recovered names.
 
 ### Direct Tinker Python SDK usage
 
@@ -134,7 +134,7 @@ Athelas-26B is trained across both effort modes:
 import tinker
 
 sampling_client = tinker.ServiceClient().create_sampling_client(
-    model_path="tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b"
+    model_path="tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b"
 )
 ```
 

@@ -4,7 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
-- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`).
+- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b`).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -17,20 +17,22 @@ Every output `.map` targets the exact shipped bytes for drop-in browser DevTools
 
 ### Athelas-26B vs. Base `Inkling-2-Mini` and Tooled Agents
 
-Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, and obfuscator profiles (272 assets total; 42 stratified assets—3 per profile, 2,589 grounded bindings, 215 mangled properties—for the LLM comparison, `effort=0.5`, 300 s per-asset cap, no caches or library indexes). Both `opencode` and `pi` ran the same unadapted base model (`thinkingmachines/Inkling-2-Mini`) with a dedicated CLI toolkit (`inspect-bundle`, `deobfuscate` via `webcrack`, scope-safe `emit-map`, and `verify-map`).
+Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, and obfuscator profiles (272 assets total; 42 stratified assets—3 per profile, 2,589 grounded bindings, 215 mangled properties—for the LLM comparison, default `effort=0.0` for Athelas-26B and `effort=0.5` for base `Inkling-2-Mini`, 300 s per-asset cap, no caches or library indexes). Both `opencode` and `pi` ran the same unadapted base model (`thinkingmachines/Inkling-2-Mini`) with a dedicated CLI toolkit (`inspect-bundle`, `deobfuscate` via `webcrack`, scope-safe `emit-map`, and `verify-map`).
 
 | Metric (42 stratified assets) | **SourceMedic + Athelas-26B** | **SourceMedic** *(base `Inkling-2-Mini`)* | **`opencode`** *(tooled, base)* | **`pi`** *(tooled, base)* | **SourceMedic `normalized`** *(272 assets, 0 LLM)* |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
-| **Grounded Bindings Renamed** | **95.6%** | 93.7% | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **53.9%** *(+7.9 vs base)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **42.4%** *(+10.1 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
-| **Proven + Tested Units** | **99.6%** *(551 / 553)* | 90.5% | — | — | — |
-| **Repair Turns Required** | **59** *(2.8× fewer)* | 164 | — | — | 0 |
-| **Mean Wall Time / Timeouts** | **24.7s** *(2.8× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
+| **Grounded Bindings Renamed** | **96.3%** | 93.7% | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **55.4%** *(+9.4 vs base)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **45.5%** *(+13.2 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Proven + Tested Units** | **99.5%** *(550 / 553)* | 90.5% | — | — | — |
+| **Repair Turns Required** | **74** *(2.2× fewer)* | 164 | — | — | 0 |
+| **Mean Wall Time / Timeouts** | **30.2s** *(2.3× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
-- **Strictly unseen `dev-unseen` split (13 apps, zero training overlap):** Athelas-26B beats the base model on every metric—**23.7% vF1** (+1.8), **13.2% exact** (+2.5), **22.6% prop F1** (+0.1), **100.0% proven (99/99)**, and **12.1s** mean wall time (**2.9× faster**), including `closure_advanced` (**11.1% → 19.2% vF1**, 100% proven), `js-confuser` (**6.9% → 23.3% vF1**, 100% proven), `swc_es5` (**44.3% → 68.7% vF1**), `terser_mangle` (**20.3% → 23.6%**), and `webpack5_mangle_exports` (**21.7% → 23.1%**).
-- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **95.6%** renamed (`2,256 / 2,360`), **39.0%** exact match, **0.487** strict F1 / **0.552** soft F1 (**97.8%** coverage / **47.0%** exact / **0.543** F1 on obfuscated apps).
+- **Strictly unseen splits (zero training overlap):**
+  - **`v0` (17 apps):** **52.1% vF1**, **44.7% exact** (+3.6 vs base), **40.8% prop F1** (+5.1 vs base `35.7%` on `terser --mangle-props`), **97.1% renamed**, **99.4% proven + tested**, and **34.2s** mean wall time (**2.6× faster** than base `90.0s`).
+  - **`dev-unseen` (13 apps):** **25.5% vF1** (+3.6 vs base), **14.6% exact** (+3.9 vs base), **97.0% renamed**, **100.0% proven (99/99)**, and **12.0s** mean wall time (**2.9× faster**), with major gains on hard profiles including `js-confuser` (**6.9% → 41.9% vF1**, 100% proven), `closure_advanced` (**11.1% → 18.6% vF1**, 100% proven), `swc_es5` (**44.3% → 69.9% vF1**), and `esbuild_es2015` (**44.6% → 58.4% vF1**).
+- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **96.2%** renamed (`2,271 / 2,360`), **43.1%** exact identifier match, **49.8%** strict subtoken F1 (**98.1%** coverage / **49.4%** exact / **54.2%** F1 on obfuscated apps).
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 
@@ -40,7 +42,7 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 - **Obfuscated bundles:** Deterministic deobfuscation chained back to shipped bytes yields `50–57%` vF1 across `javascript-obfuscator` profiles (vs `6–29%` for general agents) and `100%` valid maps on `js-confuser` (vs `0%`).
 - **Mangled properties & compilers:** Reaches `64.4%` vF1 on Closure `SIMPLE`, `44.6%` on `esbuild`, `44.3%` on SWC ES5, and `42.5%` vF1 / `35.7%` prop F1 on `terser --mangle-props` (vs `14.8%` / `0%` valid).
 - **UI-grounded apps:** On the 12 screenshot-equipped apps, HTML/DOM and screenshot grounding reaches `48.3%` vF1 at `47.1k` prompt tokens vs `21.4%` (`183.7k`) for `opencode` and `20.6%` (`154.1k`) for `pi`.
-- **Cost & speed:** Small graph-indexed clusters cut prompt tokens `4.6×–6.0×` vs agent loops (45.9k vs 274.9k/212.6k), and fine-tuning Athelas-26B cuts end-to-end wall time another `2.8×` (68.8s → 24.7s).
+- **Cost & speed:** Small graph-indexed clusters cut prompt tokens `4.6×–6.0×` vs agent loops (45.9k vs 274.9k/212.6k), and fine-tuning Athelas-26B cuts end-to-end wall time another `2.3×` (68.8s → 30.2s).
 
 > Corpus builder, baseline agent tools, grader, chart script, and aggregate JSON results live in [benchmarks/wide_bench/](benchmarks/wide_bench/), [wide-bench-v1-base-inkling-mini.json](benchmarks/results/wide-bench-v1-base-inkling-mini.json), [wide-bench-normalized-272.json](benchmarks/results/wide-bench-normalized-272.json), and [athelas_26b_launch_results.json](research/experiments/athelas_26b_launch_results.json).
 
@@ -54,17 +56,17 @@ SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by th
 
 **Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
 
-Athelas-26B is publicly published on Tinker (`tinker://c9bd0ce7-3881-506f-82d6-e2c94759297c:train:0/sampler_weights/athelas-26b`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+Athelas-26B is publicly published on Tinker (`tinker://3cd1f062-8d0e-5efa-b4f9-70f3b8050142:train:0/sampler_weights/athelas-26b`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
 
 ```sh
 cd service && npm ci
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt -r requirements-tinker.txt
 
-# Start SourceMedic with the public Athelas-26B checkpoint (fast direct mode: --effort 0.0):
+# Start SourceMedic with the public Athelas-26B checkpoint (default --effort 0.0: highest accuracy & speed):
 TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
 
-# Highest accuracy on obfuscated or Closure/mangled-property bundles (--effort 0.5):
+# Optional: enable inspectable chain-of-thought reasoning traces (--effort 0.5):
 TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
 ```
 
