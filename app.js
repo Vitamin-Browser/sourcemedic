@@ -1,7 +1,8 @@
 // Map a whole web app: collect its shipped scripts (from a build directory or a live URL), ask the
 // service for a source map per script, and write the maps, annotated copies and recovered sources.
 import { spawn } from 'node:child_process';
-import { accessSync, constants as fsConstants } from 'node:fs';
+import { accessSync, constants as fsConstants, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 export { extractSources } from './index.js';
@@ -179,8 +180,14 @@ export async function collectFromUrlBrowser(pageUrl, {
   if (!browserPath) throw new Error('No Chromium/Chrome binary found (set SOURCEMEDIC_BROWSER or pass --no-browser)');
   if (typeof globalThis.WebSocket !== 'function') throw new Error('WebSocket global unavailable (requires Node.js 22+)');
 
+  // A throwaway profile: Chrome 136+ refuses remote debugging on the default profile, and a fresh
+  // one avoids first-run work and lock contention with the user's own browser.
+  const profileDir = mkdtempSync(path.join(tmpdir(), 'sourcemedic-browser-'));
   const child = spawn(browserPath, [
     '--headless=new',
+    `--user-data-dir=${profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
     '--disable-gpu',
     '--no-sandbox',
     '--disable-dev-shm-usage',
@@ -194,7 +201,8 @@ export async function collectFromUrlBrowser(pageUrl, {
   try {
     const wsBase = await new Promise((resolve, reject) => {
       let buf = '';
-      const timer = setTimeout(() => reject(new Error('Headless browser startup timed out')), Math.min(timeoutMs, 10_000));
+      // Cold starts on CI runners can take well over 10s; allow the whole capture budget.
+      const timer = setTimeout(() => reject(new Error(`Headless browser startup timed out after ${timeoutMs}ms`)), timeoutMs);
       const onData = (chunk) => {
         buf += chunk.toString('utf8');
         const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
@@ -391,6 +399,10 @@ export async function collectFromUrlBrowser(pageUrl, {
   } finally {
     try { ws?.close(); } catch { /* ignore */ }
     try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise((resolve) => { child.once('exit', resolve); setTimeout(resolve, 3000).unref?.(); });
+    }
+    try { rmSync(profileDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
@@ -427,6 +439,7 @@ export async function collectFromUrl(pageUrl, {
   waitAfterLoadMs,
 } = {}) {
   const isDirectScript = SCRIPT_FILE.test(new URL(pageUrl).pathname);
+  let browserError = null;
   if (!customFetch && !isDirectScript && browser !== false) {
     const browserPath = typeof browser === 'string' && browser !== 'auto' ? browser : findBrowserBinary();
     if (browser === true || browserPath) {
@@ -440,7 +453,8 @@ export async function collectFromUrl(pageUrl, {
         });
       } catch (err) {
         if (browser === true) throw err;
-        // Fall back cleanly to static HTTP fetch in `auto` mode
+        // Fall back cleanly to static HTTP fetch in `auto` mode, but say why.
+        browserError = String(err?.message || err);
       }
     }
   }
@@ -505,6 +519,7 @@ export async function collectFromUrl(pageUrl, {
     assets,
     skipped,
     capture: 'fetch',
+    ...(browserError ? { browser_error: browserError } : {}),
     ...(inlineNotMapped ? { inline_scripts: inlineNotMapped } : {}),
     ...(pageContext ? { page: pageContext } : {}),
   };

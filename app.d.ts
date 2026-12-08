@@ -6,6 +6,8 @@ export type Collected = {
   assets: AppAsset[];
   skipped: { path?: string; url?: string; reason: string }[];
   capture?: 'browser' | 'fetch';
+  /** Why browser capture fell back to a static fetch (`capture: 'fetch'` in auto mode). */
+  browser_error?: string;
   inline_scripts?: number;
   /** The page shell: the fetched/rendered HTML, URL, and optional live browser telemetry (`ref_dom`). */
   page?: PageContext;

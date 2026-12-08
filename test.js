@@ -155,7 +155,7 @@ test('browser capture collects dynamic chunks, rendered DOM, API schemas and scr
   t.after(() => site.close());
   const url = `http://127.0.0.1:${site.address().port}/`;
   const collected = await collectFromUrl(url, { waitAfterLoadMs: 600 });
-  assert.equal(collected.capture, 'browser');
+  assert.equal(collected.capture, 'browser', `fell back to fetch: ${collected.browser_error}`);
   assert.ok(collected.assets.some((a) => a.path === 'chunks/dynamic.js'), 'captured dynamically injected chunk');
   assert.ok(collected.assets.some((a) => a.inline && a.path === '__inline_0.js'), 'captured inline script');
   assert.ok(collected.page?.html?.includes('ORD-42'), 'captured rendered DOM after fetch');
