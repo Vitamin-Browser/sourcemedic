@@ -635,10 +635,19 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
       if (shadowsOuter) {
         result.issues.push({ kind: 'binding', message: 'A local or parameter in your code has the same name as something defined outside this unit; rename the local.' });
       } else if (rebound) {
-        const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
-        if (diff.ok) return { ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) };
-        const message = describeCounterexample(diff);
-        if (message) result.counterexample = { message, detail: diff.functions?.find((f) => !f.ok)?.counterexample || diff.detail || null };
+        // Soundness guard: never allow differential fuzzing to certify a rewrite that silently
+        // kept an un-reverted property rename (`incident.severity` when original read `e.t`).
+        const origPropSet = new Set(propertySites(parse(origCode)).names);
+        const rebPropSet = reboundAst ? new Set(propertySites(reboundAst).names) : new Set();
+        const extraProps = [...rebPropSet].filter((k) => !origPropSet.has(k));
+        if (extraProps.length) {
+          result.issues.push({ kind: 'property', message: `Kept un-reverted property key(s) ${extraProps.slice(0, 5).map((k) => `\`${k}\``).join(', ')} not present in the original unit.` });
+        } else {
+          const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
+          if (diff.ok) return { ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) };
+          const message = describeCounterexample(diff);
+          if (message) result.counterexample = { message, detail: diff.functions?.find((f) => !f.ok)?.counterexample || diff.detail || null };
+        }
       }
     }
   }
@@ -961,16 +970,34 @@ function propertyPairs(origCode, candCode) {
   if (!orig || !cand || !ot || !ct) return { pairs: {}, code: candCode };
   const os = propertySites(orig);
   const cs = propertySites(cand);
-  const oAt = new Map(os.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
-  const cAt = new Map(cs.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
+  const addVotesFromCodes = (oSrc, cSrc) => {
+    const oAst = parse(oSrc);
+    const cAst = parse(cSrc);
+    const oToks = lexJs(oSrc);
+    const cToks = lexJs(cSrc);
+    if (!oAst || !cAst || !oToks || !cToks) return;
+    const oSites = propertySites(oAst);
+    const cSites = propertySites(cAst);
+    const oAt = new Map(oSites.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
+    const cAt = new Map(cSites.sites.map((s) => [s.quoted ? s.start - 1 : s.start, s]));
+    for (const [ci, oi] of alignTokens(cToks, oToks)) {
+      const o = oAt.get(oToks[oi].start);
+      const c = cAt.get(cToks[ci].start);
+      if (!o || !c) continue;
+      if (!votes.has(o.name)) votes.set(o.name, new Map());
+      const v = votes.get(o.name);
+      v.set(c.name, (v.get(c.name) || 0) + 1);
+    }
+  };
   const votes = new Map();
-  for (const [ci, oi] of alignTokens(ct, ot)) {
-    const o = oAt.get(ot[oi].start);
-    const c = cAt.get(ct[ci].start);
-    if (!o || !c) continue;
-    if (!votes.has(o.name)) votes.set(o.name, new Map());
-    const v = votes.get(o.name);
-    v.set(c.name, (v.get(c.name) || 0) + 1);
+  addVotesFromCodes(origCode, candCode);
+  // Canonicalized fallback: aligns property renames across Yoda-condition flips (`1 === e.t` vs `incident.severity === 1`)
+  // and ternary/if/else restructurings that raw token alignment misses.
+  const hasUnmatchedNovelProp = [...cs.names].some((k) => !os.names.has(k));
+  if (hasUnmatchedNovelProp) {
+    const co = canonicalizeJs(origCode);
+    const cc = canonicalizeJs(candCode);
+    if (co.ok && cc.ok) addVotesFromCodes(co.code, cc.code);
   }
   const pairs = {};
   const taken = new Set();

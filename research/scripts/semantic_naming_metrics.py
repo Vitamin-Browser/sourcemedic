@@ -77,16 +77,16 @@ def _light_stem(tok: str) -> str:
     w = tok.lower()
     if len(w) <= 3:
         return w
-    for suf, repl in (
-        ("ies", "y"),
-        ("ing", ""),
-        ("ed", ""),
-        ("es", ""),
-        ("s", ""),
-    ):
-        if w.endswith(suf) and len(w) - len(suf) >= 3:
-            w = w[: -len(suf)] + repl
-            break
+    if w.endswith("ies") and len(w) >= 5:
+        return w[:-3] + "y"
+    if re.search(r"(?:ss|sh|ch|x|z)es$", w) and len(w) >= 5:
+        return w[:-2]
+    if w.endswith("ing") and len(w) >= 6:
+        return w[:-3]
+    if w.endswith("ed") and len(w) >= 5:
+        return w[:-2]
+    if w.endswith("s") and not w.endswith("ss") and len(w) >= 4:
+        return w[:-1]
     return w
 
 

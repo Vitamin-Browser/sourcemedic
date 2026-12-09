@@ -1155,17 +1155,34 @@ export class BundleContextEngine {
   }
 
   _seedAnchors() {
-    // Seed exact ground-truth names from imports (`import { useState as W } from "react"`)
+    const isReadableAnchor = (name) =>
+      typeof name === 'string' &&
+      name.length >= 3 &&
+      !/^[$_]?[a-zA-Z0-9]{1,2}$/.test(name) &&
+      !/^_0x[0-9a-f]+$/i.test(name) &&
+      /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
+
+    // Seed exact ground-truth names from readable imports (`import { useState as W } from "react"`).
+    // NEVER seed minified 1-2 char Rollup/Vite chunk keys (`import { t as W } from "./UserActivity-CXCs0aS1.js"`).
     for (const [local, info] of this.imports.entries()) {
-      if (info.imported && info.imported !== '*' && info.imported !== 'default') {
+      if (info.imported && info.imported !== '*' && info.imported !== 'default' && isReadableAnchor(info.imported)) {
         this.symbolTable.seedAnchor(local, info.imported, {source: 'import', moduleSource: info.source});
       }
     }
-    // Seed exact exported names when minified local differs from exported public API name (`export { ct as produce }`)
+    // Seed exact exported names when minified local differs from readable exported API name (`export { ct as produce }`)
     for (const [local, exps] of this.exports.entries()) {
-      const named = [...exps].filter(e => e !== 'default');
+      const named = [...exps].filter(e => e !== 'default' && isReadableAnchor(e));
       if (named.length === 1 && named[0] !== local) {
         this.symbolTable.seedAnchor(local, named[0], {source: 'export'});
+      }
+    }
+    // Seed readable Webpack export keys (`r.d(t, { computeRate: () => n })`) when local unit name is unique
+    for (const modMap of this.webpackExports.values()) {
+      for (const [expKey, target] of modMap.entries()) {
+        if (!isReadableAnchor(expKey) || !target?.name || target.name === expKey) continue;
+        if ((this.byName.get(target.name) || []).length === 1 && !this.symbolTable.has(target.name)) {
+          this.symbolTable.seedAnchor(target.name, expKey, {source: 'webpack_export'});
+        }
       }
     }
   }
@@ -1227,6 +1244,7 @@ export class BundleContextEngine {
       return {
         kind: cs.kind || 'direct_call',
         caller: cs.callerName,
+        ...(cs.callerId ? {caller_id: cs.callerId} : {}),
         ...(callerRestored ? {caller_restored_name: callerRestored} : {}),
         snippet: cs.snippet,
         ...(cs.assignedTo ? {assigned_to: cs.assignedTo} : {}),
@@ -1236,6 +1254,33 @@ export class BundleContextEngine {
         ...(cs.event ? {event: cs.event} : {}),
       };
     });
+
+    // 2-hop consumer call context for leaf helpers whose direct callers are minified/short wrappers
+    const callerContext2Hop = [];
+    if (u.callers.size > 0 && callerSites.length <= 4) {
+      const seen2 = new Set();
+      for (const cid of u.callers) {
+        const cu = this.units.get(cid);
+        if (!cu) continue;
+        const cStrings = (cu.strings || []).slice(0, 3);
+        const gpSites = (this.callSitesByUnit.get(cu.id) || this.callSites.get(cu.name) || [])
+          .filter(cs => cs.callerId !== cu.id && cs.callerId !== u.id)
+          .slice(0, 2);
+        if (cStrings.length || gpSites.length) {
+          const recKey = `${cu.id}:${gpSites.map(g => g.snippet).join('|')}`;
+          if (!seen2.has(recKey)) {
+            seen2.add(recKey);
+            callerContext2Hop.push({
+              via_caller: cu.name,
+              via_caller_id: cu.id,
+              ...(cStrings.length ? {via_strings: cStrings} : {}),
+              ...(gpSites.length ? {outer_calls: gpSites.map(g => g.snippet)} : {}),
+            });
+          }
+        }
+        if (callerContext2Hop.length >= 3) break;
+      }
+    }
 
     // Direct DOM/HTML/JSX event triggers + up to 2-hop inherited triggers from callers!
     const directDomTriggers = this.domEventGraph ? this.domEventGraph.triggersForSymbol(u.name) : [];
@@ -1328,16 +1373,38 @@ export class BundleContextEngine {
       u.params.includes(e.u) || u.params.includes(e.v) || e.u === u.name || e.v === u.name
     ).slice(0, 12);
 
-    // Enclosing non-unit state/module bindings referenced by this unit (same scope or file top-level)
+    // Enclosing non-unit state/module bindings referenced by this unit (same scope or file top-level),
+    // plus Vite/Rollup hashed-chunk filename hints (`import { t as W } from "./UserActivity-CXCs0aS1.js"`).
     const enclosingBindings = {};
     const scopeMaps = [this.enclosingBindings.get(u.scopeKey), this.enclosingBindings.get(`${u.file}::0`)].filter(Boolean);
     for (const sm of scopeMaps) {
       for (const [bname, brec] of sm.entries()) {
-        if (Object.keys(enclosingBindings).length >= 12) break;
+        if (Object.keys(enclosingBindings).length >= 14) break;
         if (enclosingBindings[bname] || bname === u.name) continue;
         if (u.references.has(bname) || new RegExp(`\\b${bname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(u.code)) {
           enclosingBindings[bname] = brec.snippet;
         }
+      }
+    }
+    const importCountBySource = new Map();
+    for (const [, info] of this.imports.entries()) {
+      if (info?.source) importCountBySource.set(info.source, (importCountBySource.get(info.source) || 0) + 1);
+    }
+    for (const [local, info] of this.imports.entries()) {
+      if (Object.keys(enclosingBindings).length >= 18) break;
+      if (enclosingBindings[local] || !info?.source) continue;
+      if (!u.references.has(local) && !u.callees.has(local) && !new RegExp(`\\b${local.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(u.code)) continue;
+      if (info.imported && info.imported.length >= 3 && info.imported !== 'default' && info.imported !== '*') continue;
+      const base = info.source.split('/').pop() || '';
+      const cleanStem = base
+        .replace(/\.[cm]?[jt]sx?$/i, '')
+        .replace(/[-.][A-Za-z0-9_]{6,12}$/, '')
+        .replace(/[^A-Za-z0-9_$]/g, '');
+      const singleFromChunk = (importCountBySource.get(info.source) || 0) === 1;
+      if (cleanStem.length >= 3 && !/^(?:index|chunk|vendor|web|main|app|common|shared)$/i.test(cleanStem)) {
+        enclosingBindings[local] = singleFromChunk
+          ? `import ${local} from "${info.source}" (chunk hint: ${cleanStem})`
+          : `import { ${info.imported} as ${local} } from "${info.source}" (module: ${cleanStem})`;
       }
     }
 
@@ -1350,6 +1417,7 @@ export class BundleContextEngine {
       connected_names: connectedNames,
       ...(Object.keys(enclosingBindings).length ? {enclosing_bindings: enclosingBindings} : {}),
       caller_sites: callerSites,
+      ...(callerContext2Hop.length ? {caller_context_2hop: callerContext2Hop} : {}),
       total_call_contexts: filteredCallers.length,
       caller_arg_shapes: argShapes,
       return_value_props: returnValueProps,

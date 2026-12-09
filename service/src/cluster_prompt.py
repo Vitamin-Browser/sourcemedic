@@ -133,7 +133,7 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
 
     enclosing = cluster_pack.get("enclosing_bindings") or {}
     if enclosing:
-        sections.append("## Enclosing State & Module Bindings (non-function declarations referenced by this cluster)\n" + _compact_json(enclosing, 2000))
+        sections.append("## Enclosing State & Module Bindings (non-function declarations referenced by this cluster)\n" + _compact_json(enclosing, 2600))
 
     renamable_props = cluster_pack.get("renamable_properties") or []
     if renamable_props:
@@ -183,6 +183,8 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
             ]
         if u.get("caller_sites"):
             meta["caller_sites"] = u["caller_sites"][:10]
+        if u.get("caller_context_2hop"):
+            meta["caller_context_2hop"] = u["caller_context_2hop"][:3]
         if u.get("caller_arg_shapes"):
             meta["caller_arg_shapes"] = u["caller_arg_shapes"]
         if u.get("return_value_props"):

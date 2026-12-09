@@ -403,3 +403,43 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(props.families.find((f) => f.key === 'h' && f.sample.includes('used:') && f.sample.includes('toFixed')), `expected formatting usage snippet on h: ${JSON.stringify(props.families)}`);
   console.log('PASS assigned arrow-function units populate own_renames and method-clue property snippets attach');
 }
+
+// Canonicalized `propertyPairs` aligns Yoda-flipped property accesses (`1 === e.t` vs `incident.severity === 1`)
+// and reverts the property key back to `t` so whole-file `renameAppProperties` never suffers split-brain renames.
+{
+  const { assessUnit } = await import('../src/structural_rename.mjs');
+  const orig = 'function o(e) { const n = 1 === e.t ? 3 : 2 === e.t ? 1.8 : 1; return Number((n * (e.o / Math.max(1, e.i))).toFixed(1)); }';
+  const cand = 'function computeRisk(incident) { const weight = incident.severity === 1 ? 3 : incident.severity === 2 ? 1.8 : 1; return Number((weight * (incident.elapsed / Math.max(1, incident.budget))).toFixed(1)); }';
+  const a = assessUnit(orig, cand, { allowTested: true });
+  assert.equal(a.tier, 'proven', `expected Yoda-flipped property rename to be proven, got ${a.tier}`);
+  assert.equal(a.prop_proposals.t, 'severity', `expected prop_proposals.t=severity, got ${JSON.stringify(a.prop_proposals)}`);
+  assert.ok(!a.code.includes('.severity'), `reverted unit code must not bake in un-unified .severity: ${a.code}`);
+  // Soundness guard: a split-brain un-reverted novel property key (`severity` + `sev` for `t`) must NEVER pass differential `tested` verification.
+  const brokenCand = 'function computeRisk(incident) { const weight = incident.severity === 1 ? 3 : incident.sev === 2 ? 1.8 : 1; return weight * 0 + (incident.elapsed / Math.max(1, incident.budget)) * 0; }';
+  const b = assessUnit(orig, brokenCand, { allowTested: true });
+  assert.notEqual(b.tier, 'tested', `soundness guard must never certify un-reverted property key via differential fuzzing: ${JSON.stringify(b)}`);
+  console.log('PASS canonicalized propertyPairs handles Yoda-flipped properties and differential soundness guard blocks un-reverted keys');
+}
+
+// Vite/Rollup `_seedAnchors` never seeds mangled 1-2 char import keys (`import { t as W }`), emits chunk filename hints, and attaches 2-hop caller context.
+{
+  const { BundleContextEngine } = await import('../src/bundle_explorer.mjs');
+  const viteChunk = [
+    'import { t as W } from "./UserActivity-CXCs0aS1.js";',
+    'import { useState as S } from "react";',
+    'function leaf(a) { return a * 2; }',
+    'function mid(x) { const lbl = "Invoice Total"; return leaf(x + 1); }',
+    'export function renderCard(v) { const [s] = S(v); return W({ amount: mid(s) }); }',
+  ].join('\n');
+  const eng = new BundleContextEngine(viteChunk);
+  assert.equal(eng.symbolTable.get('W'), null, 'must never seed mangled Rollup import key `t` for W');
+  assert.equal(eng.symbolTable.get('S')?.restoredName, 'useState', 'must still seed readable import key `useState`');
+  const renderUid = (eng.byName.get('renderCard') || [])[0];
+  const rCtx = eng.buildRichUnitContext(renderUid);
+  assert.ok(String(rCtx.enclosing_bindings?.W || '').includes('UserActivity'), `expected Vite chunk hint for W, got ${JSON.stringify(rCtx.enclosing_bindings)}`);
+  const leafUid = (eng.byName.get('leaf') || [])[0];
+  const lCtx = eng.buildRichUnitContext(leafUid);
+  assert.ok(lCtx.caller_sites?.[0]?.caller_id, `expected caller_id on caller_sites: ${JSON.stringify(lCtx.caller_sites)}`);
+  assert.ok(lCtx.caller_context_2hop?.length >= 1, `expected 2-hop caller context on leaf helper: ${JSON.stringify(lCtx.caller_context_2hop)}`);
+  console.log('PASS Vite/Rollup _seedAnchors, chunk hints, and 2-hop caller context verified');
+}

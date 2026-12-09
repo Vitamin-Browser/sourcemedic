@@ -17,10 +17,11 @@ import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { buildOracle, gradeMap } from './grade.mjs';
+import { checkChromeParity, launchParityBrowser } from './chrome_parity.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const REPO = resolve(HERE, '../..');
-const CORPUS = resolve(REPO, '.local/wide-bench-corpus');
+const DEFAULT_CORPUS = resolve(REPO, '.local/wide-bench-corpus');
 const TOOLS_SRC = resolve(HERE, 'agent_tools');
 const TOOLS_BIN = '/tmp/harness-eval-tools/node_modules/.bin';
 const SERVICE_NODE_MODULES = resolve(REPO, 'service/node_modules');
@@ -132,50 +133,97 @@ function parseOpenCodeJsonUsage(stdout) {
   return { calls, prompt_tokens: promptTokens, completion_tokens: completionTokens };
 }
 
-async function runSourceMedic({ smUrl, item, mode = 'recovered', clusterMode = '', timeoutMs = 300000 }) {
+async function runSourceMedic({ smUrl, item, mode = 'recovered', clusterMode = '', timeoutMs = 300000, browser = null }) {
   const t0 = Date.now();
   try {
+    const isMultiAsset = Array.isArray(item.multiAssets) && item.multiAssets.length > 1;
+    const payload = isMultiAsset
+      ? {
+          assets: item.multiAssets.map((a) => ({ code: a.shippedCode, filename: a.asset })),
+          page: { html: item.html },
+          ...(item.screenshotDataUrl ? { screenshot_data_url: item.screenshotDataUrl } : {}),
+          ...(clusterMode ? { cluster_mode: clusterMode } : {}),
+          mode,
+        }
+      : {
+          code: item.shippedCode,
+          filename: item.asset,
+          page: { html: item.html },
+          ...(item.screenshotDataUrl ? { screenshot_data_url: item.screenshotDataUrl } : {}),
+          ...(clusterMode ? { cluster_mode: clusterMode } : {}),
+          mode,
+        };
     const resp = await fetch(`${smUrl}/v1/map`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: item.shippedCode,
-        filename: item.asset,
-        page: { html: item.html },
-        ...(item.screenshotDataUrl ? { screenshot_data_url: item.screenshotDataUrl } : {}),
-        ...(clusterMode ? { cluster_mode: clusterMode } : {}),
-        mode,
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(timeoutMs),
     });
     const wall_ms = Date.now() - t0;
     const data = await resp.json();
-    const outputMap = resp.ok && data?.ok ? data.source_map : null;
+    let outputMap = null;
+    let recoveredMapsByAsset = null;
+    let matchedResult = data;
+    if (resp.ok && data) {
+      const appList = Array.isArray(data.results) ? data.results : (Array.isArray(data.assets) ? data.assets : null);
+      if (isMultiAsset && appList) {
+        recoveredMapsByAsset = {};
+        for (const a of appList) {
+          if (a?.filename && a?.source_map) recoveredMapsByAsset[a.filename] = a.source_map;
+        }
+        matchedResult = appList.find((a) => a?.filename === item.asset) || appList[0] || data;
+        outputMap = recoveredMapsByAsset[item.asset] || matchedResult?.source_map || null;
+      } else if (data.ok) {
+        outputMap = data.source_map || null;
+      }
+    }
     const grade = gradeMap({ shippedCode: item.shippedCode, oracle: item.oracle, outputMap });
-    const promptToks = data?.stats?.prompt_tokens ?? 0;
-    const compToks = data?.stats?.tokens ?? 0;
+    let chromeParity = null;
+    if (browser && outputMap && item.chromeTestable !== false) {
+      chromeParity = await checkChromeParity(
+        isMultiAsset && recoveredMapsByAsset
+          ? {
+              browser,
+              html: item.html,
+              shippedAssets: Object.fromEntries(item.multiAssets.map((a) => [a.asset, a.shippedCode])),
+              recoveredMaps: recoveredMapsByAsset,
+            }
+          : {
+              browser,
+              html: item.html,
+              assetName: item.asset,
+              shippedCode: item.shippedCode,
+              outputMap,
+            },
+      );
+    }
+    const stats = matchedResult?.stats || data?.stats || {};
+    const promptToks = stats.prompt_tokens ?? data?.stats?.prompt_tokens ?? 0;
+    const compToks = stats.tokens ?? data?.stats?.tokens ?? 0;
     return {
       harness: mode === 'normalized' ? 'sourcemedic-normalized' : 'sourcemedic',
       case_id: item.caseId,
       family: item.family,
       split: item.split,
+      framework: item.framework || null,
       profile: item.profile,
       asset: item.asset,
       bytes: item.shippedCode.length,
       wall_ms,
       exit_code: resp.ok ? 0 : resp.status,
       timed_out: false,
-      error: resp.ok ? null : (data?.error || `http_${resp.status}`),
-      origin: data?.origin || null,
-      model_calls: data?.stats?.model_calls ?? 0,
-      repair_calls: data?.stats?.repair_calls ?? 0,
+      error: (resp.ok && outputMap) ? null : (matchedResult?.error || data?.error || `http_${resp.status}`),
+      origin: matchedResult?.origin || data?.origin || null,
+      model_calls: stats.model_calls ?? data?.stats?.model_calls ?? 0,
+      repair_calls: stats.repair_calls ?? data?.stats?.repair_calls ?? 0,
       prompt_tokens: promptToks,
       completion_tokens: compToks,
       total_tokens: promptToks + compToks,
-      verification: data?.verification || null,
-      properties_renamed: data?.stats?.properties_renamed ?? 0,
-      dom_triggers: data?.stats?.dom_triggers ?? 0,
-      deobfuscated: Boolean(data?.stats?.deobfuscated ?? data?.deobfuscated),
+      verification: matchedResult?.verification || data?.verification || null,
+      properties_renamed: stats.properties_renamed ?? 0,
+      dom_triggers: stats.dom_triggers ?? 0,
+      deobfuscated: Boolean(stats.deobfuscated ?? data?.deobfuscated),
+      chrome_parity: chromeParity,
       grade,
     };
   } catch (err) {
@@ -185,6 +233,7 @@ async function runSourceMedic({ smUrl, item, mode = 'recovered', clusterMode = '
       case_id: item.caseId,
       family: item.family,
       split: item.split,
+      framework: item.framework || null,
       profile: item.profile,
       asset: item.asset,
       bytes: item.shippedCode.length,
@@ -202,6 +251,7 @@ async function runSourceMedic({ smUrl, item, mode = 'recovered', clusterMode = '
       properties_renamed: 0,
       dom_triggers: 0,
       deobfuscated: false,
+      chrome_parity: null,
       grade,
     };
   }
@@ -448,9 +498,20 @@ function summarize(rows, profileList) {
     const totalExact = sum((r) => r.grade.exact);
     const totalProps = sum((r) => r.grade.grounded_props || 0);
     const totalPropsRenamed = sum((r) => r.grade.renamed_props || 0);
+    const totalUniqProps = sum((r) => r.grade.unique_prop_families || 0);
     const microF1 = totalGrounded ? sum((r) => r.grade.subtoken_f1 * r.grade.grounded) / totalGrounded : 0;
     const microVerifiedF1 = totalGrounded ? sum((r) => r.grade.verified_subtoken_f1 * r.grade.grounded) / totalGrounded : 0;
+    const microVerifiedSoftF1 = totalGrounded
+      ? sum((r) => (r.grade.verified_soft_subtoken_f1 ?? r.grade.verified_subtoken_f1) * r.grade.grounded) / totalGrounded
+      : 0;
     const microPropF1 = totalProps ? sum((r) => (r.grade.prop_subtoken_f1 || 0) * (r.grade.grounded_props || 0)) / totalProps : 0;
+    const microSoftPropF1 = totalProps
+      ? sum((r) => (r.grade.verified_soft_prop_subtoken_f1 ?? r.grade.prop_subtoken_f1 ?? 0) * (r.grade.grounded_props || 0)) / totalProps
+      : 0;
+    const microUniqPropF1 = totalUniqProps
+      ? sum((r) => (r.grade.unique_prop_subtoken_f1 || 0) * (r.grade.unique_prop_families || 0)) / totalUniqProps
+      : 0;
+    const chromeTested = list.filter((r) => r.chrome_parity && typeof r.chrome_parity.ok === 'boolean');
     return {
       assets: n,
       produced_map_rate: avg((r) => (r.grade.produced_map ? 1 : 0)),
@@ -458,6 +519,9 @@ function summarize(rows, profileList) {
       structural_valid_rate: avg((r) => (r.grade.structural_valid ? 1 : 0)),
       sources_parseable_rate: avg((r) => (r.grade.sources_parseable ? 1 : 0)),
       runtime_load_ok_rate: avg((r) => (r.grade.runtime_load_ok ? 1 : 0)),
+      runtime_load_parity_rate: avg((r) => ((r.grade.runtime_load_parity ?? r.grade.runtime_load_ok) ? 1 : 0)),
+      chrome_parity_tested: chromeTested.length,
+      chrome_parity_rate: chromeTested.length ? chromeTested.filter((r) => r.chrome_parity.ok).length / chromeTested.length : null,
       mean_token_coverage: avg((r) => r.grade.token_coverage),
       mean_identifier_coverage: avg((r) => r.grade.identifier_coverage),
       grounded_bindings: totalGrounded,
@@ -466,9 +530,14 @@ function summarize(rows, profileList) {
       exact_match: totalGrounded ? totalExact / totalGrounded : 0,
       micro_subtoken_f1: microF1,
       micro_verified_subtoken_f1: microVerifiedF1,
+      micro_verified_soft_subtoken_f1: microVerifiedSoftF1,
       grounded_props: totalProps,
       prop_rename_coverage: totalProps ? totalPropsRenamed / totalProps : 0,
       micro_prop_subtoken_f1: microPropF1,
+      micro_soft_prop_subtoken_f1: microSoftPropF1,
+      unique_prop_families: totalUniqProps,
+      micro_unique_prop_subtoken_f1: microUniqPropF1,
+      collision_count: sum((r) => r.grade.collision_count || 0),
       mean_wall_s: avg((r) => r.wall_ms / 1000),
       mean_model_calls: avg((r) => r.model_calls || 0),
       mean_prompt_tokens: avg((r) => r.prompt_tokens || 0),
@@ -498,13 +567,24 @@ function summarize(rows, profileList) {
       const sRows = hRows.filter((r) => r.split === s);
       if (sRows.length) splits[s] = byGroup(sRows);
     }
-    out[h] = { overall: byGroup(hRows), by_profile: profiles, by_split: splits };
+    const frameworks = {};
+    for (const fw of [...new Set(hRows.map((r) => r.framework).filter(Boolean))]) {
+      const fRows = hRows.filter((r) => r.framework === fw);
+      if (fRows.length) frameworks[fw] = byGroup(fRows);
+    }
+    out[h] = {
+      overall: byGroup(hRows),
+      by_profile: profiles,
+      by_split: splits,
+      ...(Object.keys(frameworks).length ? { by_framework: frameworks } : {}),
+    };
   }
   return out;
 }
 
 const { values: flags } = parseArgs({
   options: {
+    corpus: { type: 'string', default: DEFAULT_CORPUS },
     out: { type: 'string', default: '/tmp/wide-bench-run' },
     'sm-url': { type: 'string', default: 'http://127.0.0.1:47823' },
     'proxy-url': { type: 'string', default: 'http://127.0.0.1:47999' },
@@ -516,9 +596,11 @@ const { values: flags } = parseArgs({
     concurrency: { type: 'string', default: '3' },
     'timeout-s': { type: 'string', default: '300' },
     'cluster-mode': { type: 'string', default: '' },
+    'chrome-parity': { type: 'boolean', default: false },
   },
 });
 
+const CORPUS = resolve(flags.corpus);
 const outDir = resolve(flags.out);
 const workRoot = join(outDir, 'work');
 const jsonlPath = join(outDir, 'results.jsonl');
@@ -537,24 +619,34 @@ const sliceSet = explicitCases
 const selectedCases = sliceSet ? manifest.cases.filter((c) => sliceSet.has(c.id)) : manifest.cases;
 const items = [];
 for (const c of selectedCases) {
-  const html = await readFile(join(CORPUS, 'inputs', c.id, 'index.html'), 'utf8');
+  const htmlPath = join(CORPUS, 'inputs', c.id, 'index.html');
+  const html = existsSync(htmlPath) ? await readFile(htmlPath, 'utf8') : '';
   const shotPath = join(CORPUS, 'inputs', c.id, 'screenshot.png');
   const screenshotDataUrl = existsSync(shotPath)
     ? `data:image/png;base64,${(await readFile(shotPath)).toString('base64')}`
     : null;
+  const loadedAssets = [];
   for (const asset of c.assets) {
     const shippedCode = await readFile(join(CORPUS, 'inputs', c.id, asset), 'utf8');
-    const oracle = JSON.parse(await readFile(join(CORPUS, 'grader', c.family, c.profile, `${asset}.oracle.json`), 'utf8'));
+    const oraclePath = join(CORPUS, 'grader', c.family, c.profile, `${asset}.oracle.json`);
+    const oracle = JSON.parse(await readFile(oraclePath, 'utf8'));
+    loadedAssets.push({ asset, shippedCode, oracle });
+  }
+  const multiAssets = loadedAssets.length > 1 ? loadedAssets : null;
+  for (const la of loadedAssets) {
     items.push({
       caseId: c.id,
       family: c.family,
       split: c.split,
+      framework: c.framework || null,
       profile: c.profile,
-      asset,
-      shippedCode,
+      asset: la.asset,
+      shippedCode: la.shippedCode,
+      multiAssets,
+      chromeTestable: c.chromeTestable !== false && Boolean(html.trim()),
       html,
       screenshotDataUrl,
-      oracle,
+      oracle: la.oracle,
     });
   }
 }
@@ -582,14 +674,16 @@ for (const item of items) {
   }
 }
 
-console.error(`Wide Bench: ${items.length} cases (slice=${flags.slice}), harnesses=[${harnesses.join(',')}], provider=${flags.provider}/${flags.model}, remaining=${jobs.length}, cached=${completed.size}, conc=${concurrency}`);
+console.error(`Wide Bench: ${items.length} cases (slice=${flags.slice}, corpus=${CORPUS}), harnesses=[${harnesses.join(',')}], provider=${flags.provider}/${flags.model}, chromeParity=${flags['chrome-parity']}, remaining=${jobs.length}, cached=${completed.size}, conc=${concurrency}`);
 
+const parityBrowser = flags['chrome-parity'] ? await launchParityBrowser() : null;
+try {
 await runPool(jobs, concurrency, async ({ harness, item, key }) => {
   let row;
   if (harness === 'sourcemedic') {
-    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'recovered', clusterMode: flags['cluster-mode'], timeoutMs: Math.max(timeoutMs, 360000) });
+    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'recovered', clusterMode: flags['cluster-mode'], timeoutMs: Math.max(timeoutMs, 360000), browser: parityBrowser });
   } else if (harness === 'sourcemedic-normalized') {
-    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'normalized', timeoutMs: 60000 });
+    row = await runSourceMedic({ smUrl: flags['sm-url'], item, mode: 'normalized', timeoutMs: 60000, browser: parityBrowser });
   } else if (harness === 'pi') {
     row = await runPi({ modelProvider: flags.provider, modelId: flags.model, proxyUrl: flags['proxy-url'], workRoot, item, timeoutMs });
   } else if (harness === 'opencode') {
@@ -600,16 +694,20 @@ await runPool(jobs, concurrency, async ({ harness, item, key }) => {
   completed.set(key, row);
   await appendFile(jsonlPath, JSON.stringify(row) + '\n');
   const g = row.grade;
+  const cp = row.chrome_parity ? ` chrome=${row.chrome_parity.ok ? 'OK' : 'FAIL'}` : '';
   console.error(
     `[${harness.padEnd(20)}] ${item.caseId.padEnd(48)} | ${(row.wall_ms / 1000).toFixed(1)}s | ` +
     `${g.produced_map ? (g.strict_valid ? 'STRICT_OK' : 'INVALID  ') : 'NO_MAP   '} | ` +
     `tok=${(g.token_coverage * 100).toFixed(1)}% id=${(g.identifier_coverage * 100).toFixed(1)}% | ` +
-    `ren=${(g.rename_coverage * 100).toFixed(1)}% F1=${(g.subtoken_f1 * 100).toFixed(1)}% vF1=${(g.verified_subtoken_f1 * 100).toFixed(1)}% ` +
-    `${g.grounded_props ? `propF1=${(g.prop_subtoken_f1 * 100).toFixed(1)}%` : ''} | ` +
+    `ren=${(g.rename_coverage * 100).toFixed(1)}% vF1=${(g.verified_subtoken_f1 * 100).toFixed(1)}% sF1=${((g.verified_soft_subtoken_f1 ?? g.verified_subtoken_f1) * 100).toFixed(1)}% ` +
+    `${g.grounded_props ? `propF1=${(g.prop_subtoken_f1 * 100).toFixed(1)}% uPropF1=${((g.unique_prop_subtoken_f1 ?? 0) * 100).toFixed(1)}%` : ''}${cp} | ` +
     `calls=${row.model_calls} pTok=${row.prompt_tokens} cTok=${row.completion_tokens}${row.error ? ` err=${row.error.slice(0, 60)}` : ''}`,
   );
   return row;
 });
+} finally {
+  if (parityBrowser) await parityBrowser.close().catch(() => {});
+}
 
 const allRows = [...completed.values()].filter(
   (r) => harnesses.includes(r.harness) && items.some((it) => it.caseId === r.case_id && it.asset === r.asset),

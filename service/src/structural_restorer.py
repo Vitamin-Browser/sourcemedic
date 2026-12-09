@@ -98,6 +98,25 @@ def prompt_pack(pack: dict[str, Any], *, rewritten: dict[str, str] | None = None
             u_copy["code"] = rewritten[u["unit_id"]]
             u_copy.pop("elided_code", None)
             u_copy.pop("literal_previews", None)
+        if unit_known:
+            if u_copy.get("caller_sites"):
+                enriched_sites = []
+                for cs in u_copy["caller_sites"]:
+                    if isinstance(cs, dict) and cs.get("caller_id") in unit_known and not cs.get("caller_restored_name"):
+                        rn = (unit_known.get(cs["caller_id"]) or {}).get("restored_name")
+                        if rn:
+                            cs = {**cs, "caller_restored_name": rn}
+                    enriched_sites.append(cs)
+                u_copy["caller_sites"] = enriched_sites
+            if u_copy.get("caller_context_2hop"):
+                enriched_2hop = []
+                for h2 in u_copy["caller_context_2hop"]:
+                    if isinstance(h2, dict) and h2.get("via_caller_id") in unit_known and not h2.get("via_caller_restored"):
+                        rn = (unit_known.get(h2["via_caller_id"]) or {}).get("restored_name")
+                        if rn:
+                            h2 = {**h2, "via_caller_restored": rn}
+                    enriched_2hop.append(h2)
+                u_copy["caller_context_2hop"] = enriched_2hop
         votes = (callee_votes_by_uid or {}).get(u["unit_id"]) or (callee_votes or {}).get(u.get("emitted_name") or "")
         if votes:
             name, count = Counter(v["name"] for v in votes).most_common(1)[0]

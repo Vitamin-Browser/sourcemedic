@@ -10,12 +10,16 @@
  *      `prop_subtoken_f1`, `verified_prop_subtoken_f1`) across single-file and multi-file maps.
  */
 import { createRequire } from 'node:module';
+import fsSync from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 
 const require = createRequire(new URL('../../service/package.json', import.meta.url));
 const { parse } = require('@babel/parser');
 const traverseMod = require('@babel/traverse');
 const traverse = traverseMod.default || traverseMod;
+const esbuild = require('esbuild');
 const { TraceMap, traceSegment, decodedMappings } = require('@jridgewell/trace-mapping');
 
 const { validateShippedMap, checkNativeMap, lexJs } = await import(
@@ -46,6 +50,99 @@ export function subtokenF1(left, right) {
   let common = 0;
   for (const part of a) if (b.has(part)) common++;
   return (2 * common) / (a.size + b.size);
+}
+
+const SOFT_SYNONYM_GROUPS = [
+  ['term', 'token', 'word', 'keyword'],
+  ['platform', 'os', 'operating', 'system'],
+  ['loader', 'spinner', 'loading', 'indicator'],
+  ['body', 'content', 'payload', 'text', 'passage'],
+  ['footer', 'bottom'],
+  ['header', 'top', 'heading', 'title'],
+  ['meta', 'metadata', 'field', 'attr', 'attribute', 'prop', 'property'],
+  ['pos', 'position', 'time', 'timestamp', 'offset', 'cursor'],
+  ['route', 'runway', 'path', 'url', 'href', 'link', 'uri'],
+  ['score', 'rank', 'rating', 'metric', 'weight', 'priority'],
+  ['user', 'person', 'account', 'member', 'author', 'profile'],
+  ['item', 'entry', 'record', 'row', 'elem', 'element', 'node', 'el'],
+  ['search', 'searchable', 'haystack', 'corpus', 'query', 'find', 'lookup'],
+  ['calc', 'compute', 'calculate', 'eval', 'evaluate', 'estimate'],
+  ['render', 'draw', 'paint', 'display', 'show', 'view', 'format', 'fmt'],
+  ['get', 'fetch', 'load', 'read', 'retrieve', 'extract', 'parse', 'decode'],
+  ['set', 'put', 'write', 'save', 'store', 'assign', 'update', 'apply'],
+  ['del', 'delete', 'remove', 'drop', 'clear', 'reset', 'revoke', 'dispose'],
+  ['handler', 'listener', 'callback', 'cb', 'hook'],
+  ['err', 'error', 'exception', 'fault', 'fail', 'failure'],
+  ['cfg', 'config', 'configuration', 'opt', 'option', 'opts', 'setting', 'param', 'spec'],
+  ['idx', 'index', 'key', 'id', 'ident', 'identifier', 'code', 'slug', 'label', 'name'],
+  ['len', 'length', 'count', 'size', 'total', 'num', 'number', 'qty', 'quantity', 'amount'],
+  ['str', 'string', 'text', 'msg', 'message', 'note', 'desc', 'description', 'summary'],
+  ['btn', 'button', 'ctrl', 'control', 'action', 'trigger'],
+  ['prev', 'previous', 'old', 'prior', 'before'],
+  ['curr', 'current', 'active', 'now', 'selected'],
+  ['dest', 'destination', 'target', 'dst', 'out', 'output', 'res', 'result', 'resp', 'response'],
+  ['src', 'source', 'in', 'input', 'orig', 'original', 'raw', 'req', 'request'],
+  ['ctx', 'context', 'env', 'state', 'scope', 'store'],
+  ['fn', 'func', 'function', 'method', 'proc', 'helper', 'util'],
+  ['seg', 'segment', 'chunk', 'part', 'slice', 'section', 'block', 'span', 'range'],
+  ['img', 'image', 'pic', 'photo', 'media', 'thumb', 'thumbnail', 'avatar', 'icon'],
+  ['list', 'arr', 'array', 'items', 'entries', 'rows', 'collection', 'batch', 'group', 'set'],
+  ['map', 'dict', 'table', 'registry', 'cache', 'index', 'lookup'],
+  ['check', 'is', 'has', 'can', 'valid', 'validate', 'verify', 'test', 'match', 'detect'],
+  ['close', 'closing', 'end', 'finish', 'finalize', 'complete', 'done', 'stop', 'shutdown'],
+  ['open', 'opening', 'start', 'begin', 'init', 'boot', 'setup', 'create', 'build', 'make'],
+  ['visible', 'shown', 'inside', 'present', 'active'],
+  ['sec', 'second', 'seconds', 'ms', 'duration', 'elapsed', 'whole'],
+  ['fuel', 'burn', 'consumption', 'rate'],
+  ['power', 'kw', 'kvar', 'watt', 'voltage', 'load', 'solar', 'battery', 'grid', 'inverter'],
+  ['claim', 'jwt', 'auth', 'token', 'session', 'cred', 'credential'],
+  ['dialog', 'modal', 'popup', 'sheet', 'panel', 'drawer', 'overlay', 'ghost'],
+  ['berth', 'dock', 'slip', 'mooring', 'pier'],
+  ['dispatch', 'schedule', 'assign', 'route', 'allocate'],
+];
+
+const SOFT_SYNONYM_CANON = new Map();
+for (const grp of SOFT_SYNONYM_GROUPS) {
+  const head = grp[0];
+  for (const w of grp) {
+    if (!SOFT_SYNONYM_CANON.has(w)) SOFT_SYNONYM_CANON.set(w, head);
+  }
+}
+
+function lightStem(tok) {
+  let w = String(tok || '').toLowerCase();
+  if (w.length <= 3) return w;
+  if (w.endsWith('ies') && w.length >= 5) return `${w.slice(0, -3)}y`;
+  if (/(?:ss|sh|ch|x|z)es$/.test(w) && w.length >= 5) return w.slice(0, -2);
+  if (w.endsWith('ing') && w.length >= 6) return w.slice(0, -3);
+  if (w.endsWith('ed') && w.length >= 5) return w.slice(0, -2);
+  if (w.endsWith('s') && !w.endsWith('ss') && w.length >= 4) return w.slice(0, -1);
+  return w;
+}
+
+export function softIdentF1(left, right) {
+  if (!left || !right) return 0;
+  if (left === right || String(left).toLowerCase() === String(right).toLowerCase()) return 1;
+  const rawToks = (name) => String(name || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2);
+  const toSoft = (name) => {
+    const out = new Set();
+    for (const tok of rawToks(name)) {
+      const st = lightStem(tok);
+      out.add(SOFT_SYNONYM_CANON.get(tok) || SOFT_SYNONYM_CANON.get(st) || st);
+    }
+    return out;
+  };
+  const a = toSoft(left);
+  const b = toSoft(right);
+  if (!a.size || !b.size) return subtokenF1(left, right);
+  let common = 0;
+  for (const part of a) if (b.has(part)) common++;
+  return common ? (2 * common) / (a.size + b.size) : 0;
 }
 
 function isStrictParseable(code) {
@@ -107,9 +204,17 @@ function extractBindingsAndProps(code) {
   return { bindings, props };
 }
 
+function extractSfcScriptPreservingLines(srcText) {
+  const m = String(srcText || '').match(/<script\b[^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) return null;
+  const prefix = srcText.slice(0, m.index + m[0].indexOf('>') + 1);
+  const blankPrefix = prefix.replace(/[^\n]/g, ' ');
+  return blankPrefix + m[1];
+}
+
 /**
  * Build ground-truth oracle pairs from shipped code, original authored source(s), and build Source Map v3.
- * Supports both single-source strings and multi-file maps via `buildMapObj.sourcesContent`.
+ * Supports both single-source strings and multi-file maps via `buildMapObj.sourcesContent` (including TS/JSX/Vue/Svelte SFCs).
  */
 export function buildOracle(shippedCode, originalCodeOrNull, buildMapObj) {
   const { bindings: shipBindings, props: shipProps } = extractBindingsAndProps(shippedCode);
@@ -124,18 +229,27 @@ export function buildOracle(shippedCode, originalCodeOrNull, buildMapObj) {
   const origTokenMaps = []; // srcIdx -> Map(`${line}:${col}` -> identifier)
 
   for (let sIdx = 0; sIdx < sourceTexts.length; sIdx++) {
-    const srcText = sourceTexts[sIdx];
+    let srcText = sourceTexts[sIdx];
     if (typeof srcText !== 'string' || !srcText.trim()) {
       origTokenMaps.push(new Map());
       continue;
     }
-    const { bindings } = extractBindingsAndProps(srcText);
-    for (const b of bindings) {
-      for (const [line, col] of b.positions) {
-        const key = `${sIdx}:${line}:${col}`;
-        if (!origPosIndex.has(key)) origPosIndex.set(key, new Set());
-        origPosIndex.get(key).add({ ...b, srcIdx: sIdx });
+    const srcName = String(buildMapObj.sources?.[sIdx] || '');
+    if (/\.(?:vue|svelte)$/i.test(srcName) || /^\s*<(?:template|script|style)\b/i.test(srcText)) {
+      const sfcJs = extractSfcScriptPreservingLines(srcText);
+      if (sfcJs) srcText = sfcJs;
+    }
+    try {
+      const { bindings } = extractBindingsAndProps(srcText);
+      for (const b of bindings) {
+        for (const [line, col] of b.positions) {
+          const key = `${sIdx}:${line}:${col}`;
+          if (!origPosIndex.has(key)) origPosIndex.set(key, new Set());
+          origPosIndex.get(key).add({ ...b, srcIdx: sIdx });
+        }
       }
+    } catch {
+      // Fallback to source-map names[] / token map if authored source uses non-Babel template syntax
     }
     const toks = lexJs(srcText) || [];
     const idMap = new Map();
@@ -150,11 +264,16 @@ export function buildOracle(shippedCode, originalCodeOrNull, buildMapObj) {
   let aligned = 0;
   for (const binding of shipBindings) {
     const candidates = new Set();
+    const mapNames = new Set();
     for (const [line, col] of binding.positions) {
       const seg = traceSegment(trace, line, col);
       if (seg && seg.length >= 4 && seg[0] === col && seg[1] >= 0 && seg[1] < sourceTexts.length) {
-        for (const orig of origPosIndex.get(`${seg[1]}:${seg[2]}:${seg[3]}`) ?? []) {
-          candidates.add(orig);
+        const hits = origPosIndex.get(`${seg[1]}:${seg[2]}:${seg[3]}`);
+        if (hits && hits.size) {
+          for (const orig of hits) candidates.add(orig);
+        } else if (typeof seg[4] === 'number' && buildMapObj.names?.[seg[4]]) {
+          const nm = buildMapObj.names[seg[4]];
+          if (/^[A-Za-z_$][\w$]*$/.test(nm)) mapNames.add(nm);
         }
       }
     }
@@ -167,6 +286,17 @@ export function buildOracle(shippedCode, originalCodeOrNull, buildMapObj) {
           id: binding.id,
           input: binding.name,
           reference: target.name,
+          positions: binding.positions,
+        });
+      }
+    } else if (uniq.size === 0 && mapNames.size === 1) {
+      aligned++;
+      const refName = [...mapNames][0];
+      if (binding.name !== refName) {
+        labels.push({
+          id: binding.id,
+          input: binding.name,
+          reference: refName,
           positions: binding.positions,
         });
       }
@@ -193,54 +323,151 @@ export function buildOracle(shippedCode, originalCodeOrNull, buildMapObj) {
   return { inputBindings: shipBindings.length, aligned, labels, propLabels };
 }
 
-/**
- * Lightweight browser-stubbed load check: tests whether recovered code throws a SyntaxError or ReferenceError at top-level load.
- */
-export function checkLoadableInStubDom(code, isModule = false) {
-  if (!code || !isStrictParseable(code)) return false;
+function bundleEsmSources(sources, contents) {
+  const norm = (p) => String(p || '').replace(/^webpack:\/\/[^/]*\//, '').replace(/^\.\//, '').replace(/^\/+/, '');
+  const tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'sm-esm-'));
   try {
-    let testCode = code;
-    if (/\b(?:import|export)\b/.test(code) || isModule) {
-      // Syntax check only for ESM modules unless bundled
-      return true;
+    const written = [];
+    for (let i = 0; i < contents.length; i++) {
+      const c = contents[i];
+      if (typeof c !== 'string' || !c.trim()) continue;
+      let rel = norm(sources?.[i] || `src/file_${i}.js`).replace(/\.\.\//g, '');
+      if (!/\.[cm]?[jt]sx?$/i.test(rel)) rel += '.js';
+      const full = path.join(tmpDir, rel);
+      fsSync.mkdirSync(path.dirname(full), { recursive: true });
+      fsSync.writeFileSync(full, c, 'utf8');
+      written.push({ rel, full });
+    }
+    if (!written.length) return null;
+    const entry = written.find((w) => /(?:^|\/)(?:main|index|app|entry)\.[cm]?[jt]sx?$/i.test(w.rel)) || written[0];
+    const res = esbuild.buildSync({
+      entryPoints: [entry.full],
+      bundle: true,
+      format: 'iife',
+      platform: 'browser',
+      write: false,
+      logLevel: 'silent',
+    });
+    return res.outputFiles?.[0]?.text || null;
+  } catch {
+    return null;
+  } finally {
+    fsSync.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Browser-stubbed load check: tests whether recovered code (single-file, ESM, or multi-file bundle)
+ * loads without throwing a SyntaxError/ReferenceError/TypeError at top-level evaluation.
+ */
+export function checkLoadableInStubDom(codeOrContents, opts = {}) {
+  const isMulti = Array.isArray(codeOrContents);
+  const contents = isMulti ? codeOrContents.filter((c) => typeof c === 'string' && c.trim()) : [codeOrContents];
+  if (!contents.length || !contents.every((c) => isStrictParseable(c))) return false;
+  try {
+    let testCode = '';
+    const hasEsm = contents.some((c) => /^\s*(?:import|export)\b/m.test(c)) || Boolean(opts.isModule);
+    if (hasEsm) {
+      const bundled = bundleEsmSources(opts.sources || [], contents);
+      if (!bundled || !isStrictParseable(bundled)) return false;
+      testCode = bundled;
+    } else if (contents.length > 1) {
+      // Multi-file non-ESM (e.g., split classic scripts or webpack virtual modules): execute concatenated in order
+      testCode = contents.join('\n;\n');
+    } else {
+      testCode = contents[0];
     }
     const noop = () => {};
+    const makeStyle = () => new Proxy({
+      setProperty: noop,
+      removeProperty: noop,
+      getPropertyValue: () => '',
+      cssText: '',
+    }, {
+      get: (t, prop) => (prop in t ? t[prop] : ''),
+      set: (t, prop, v) => { t[prop] = v; return true; },
+    });
+    const makeDataset = () => new Proxy({}, {
+      get: (t, prop) => (prop in t ? t[prop] : ''),
+      set: (t, prop, v) => { t[prop] = String(v); return true; },
+    });
     const makeEl = () => {
-      const el = {
+      const base = {
+        tagName: 'DIV',
+        nodeName: 'DIV',
+        nodeType: 1,
+        id: '',
+        name: '',
+        type: '',
+        href: '',
+        src: '',
         value: '',
+        valueAsNumber: 0,
         textContent: '',
         innerHTML: '',
         innerText: '',
         checked: false,
         disabled: false,
-        style: { setProperty: noop, removeProperty: noop, getPropertyValue: () => '' },
+        hidden: false,
+        open: false,
+        selected: false,
+        selectedIndex: 0,
+        tabIndex: 0,
+        width: 300,
+        height: 150,
+        clientWidth: 300,
+        clientHeight: 150,
+        offsetWidth: 300,
+        offsetHeight: 150,
+        scrollTop: 0,
+        scrollLeft: 0,
+        scrollHeight: 150,
+        style: makeStyle(),
         elements: [],
         rows: [],
         cells: [],
         options: [],
-        classList: { add: noop, remove: noop, toggle: noop, contains: () => false },
-        dataset: {},
+        files: [],
+        validity: { valid: true },
+        className: '',
+        classList: { add: noop, remove: noop, toggle: () => false, contains: () => false, replace: noop },
+        dataset: makeDataset(),
         children: [],
         childNodes: [],
+        attributes: [],
         addEventListener: noop,
         removeEventListener: noop,
+        dispatchEvent: () => true,
         setAttribute: noop,
+        setAttributeNS: noop,
         removeAttribute: noop,
         getAttribute: () => null,
         hasAttribute: () => false,
         add: noop,
-        insertBefore: noop,
-        appendChild: noop,
+        insertBefore: (n) => n,
+        insertAdjacentHTML: noop,
+        insertAdjacentElement: noop,
+        appendChild: (n) => n,
+        removeChild: (n) => n,
+        replaceChild: (n) => n,
         append: noop,
         prepend: noop,
         replaceChildren: noop,
+        replaceWith: noop,
         remove: noop,
         closest: () => null,
         matches: () => false,
+        contains: () => false,
         focus: noop,
         blur: noop,
+        select: noop,
         click: noop,
+        reset: noop,
+        submit: noop,
+        reportValidity: () => true,
+        setCustomValidity: noop,
         showModal: noop,
+        show: noop,
         close: noop,
         scrollTo: noop,
         scrollIntoView: noop,
@@ -248,63 +475,132 @@ export function checkLoadableInStubDom(code, isModule = false) {
         querySelector: () => makeEl(),
         querySelectorAll: () => [],
         getElementsByTagName: () => [],
-        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 }),
-        getContext: () => new Proxy({}, { get: () => noop, set: () => true }),
+        getElementsByClassName: () => [],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0 }),
+        getContext: () => new Proxy({
+          canvas: { width: 300, height: 150 },
+          measureText: (s) => ({ width: String(s || '').length * 8 }),
+          createLinearGradient: () => ({ addColorStop: noop }),
+          createRadialGradient: () => ({ addColorStop: noop }),
+          getImageData: () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }),
+        }, { get: (t, p) => (p in t ? t[p] : noop), set: () => true }),
+        toDataURL: () => 'data:image/png;base64,',
       };
-      el.content = { cloneNode: () => makeEl(), firstElementChild: el, querySelector: () => makeEl(), querySelectorAll: () => [] };
-      el.firstElementChild = el;
-      el.lastElementChild = el;
-      el.firstChild = el;
-      el.lastChild = el;
-      el.parentElement = el;
-      el.parentNode = el;
-      return el;
+      base.content = { cloneNode: () => makeEl(), firstElementChild: base, querySelector: () => makeEl(), querySelectorAll: () => [] };
+      base.firstElementChild = base;
+      base.lastElementChild = base;
+      base.firstChild = base;
+      base.lastChild = base;
+      base.nextElementSibling = null;
+      base.previousElementSibling = null;
+      base.parentElement = base;
+      base.parentNode = base;
+      return base;
     };
     const fakeDoc = {
+      readyState: 'complete',
+      title: '',
+      cookie: '',
+      referrer: '',
+      location: { href: 'http://localhost/', search: '', hash: '', pathname: '/', origin: 'http://localhost', host: 'localhost' },
       getElementById: () => makeEl(),
       querySelector: () => makeEl(),
       querySelectorAll: () => [],
       getElementsByTagName: () => [],
+      getElementsByClassName: () => [],
       createElement: () => makeEl(),
       createElementNS: () => makeEl(),
-      createTextNode: () => ({}),
+      createTextNode: (t = '') => ({ nodeType: 3, textContent: String(t) }),
+      createComment: (t = '') => ({ nodeType: 8, textContent: String(t) }),
       createDocumentFragment: () => makeEl(),
       addEventListener: noop,
+      removeEventListener: noop,
+      dispatchEvent: () => true,
+      head: makeEl(),
       body: makeEl(),
       documentElement: makeEl(),
       activeElement: makeEl(),
+      fonts: { ready: Promise.resolve() },
+    };
+    const store = () => {
+      const m = new Map();
+      return {
+        getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null),
+        setItem: (k, v) => { m.set(String(k), String(v)); },
+        removeItem: (k) => { m.delete(String(k)); },
+        clear: () => { m.clear(); },
+        key: (i) => [...m.keys()][i] ?? null,
+        get length() { return m.size; },
+      };
     };
     const sandbox = {
-      console: { log: noop, warn: noop, error: noop, info: noop },
+      console: { log: noop, warn: noop, error: noop, info: noop, debug: noop, trace: noop, table: noop },
       document: fakeDoc,
-      localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-      sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-      location: { href: 'http://localhost/', search: '', hash: '' },
-      history: { replaceState: noop, pushState: noop },
-      navigator: { clipboard: { writeText: async () => {} } },
+      localStorage: store(),
+      sessionStorage: store(),
+      location: fakeDoc.location,
+      history: { replaceState: noop, pushState: noop, back: noop, forward: noop, state: null },
+      navigator: { userAgent: 'Mozilla/5.0', language: 'en-US', languages: ['en-US'], clipboard: { writeText: async () => {}, readText: async () => '' } },
+      performance: globalThis.performance || { now: () => Date.now() },
+      crypto: globalThis.crypto,
+      Intl: globalThis.Intl,
+      TextEncoder: globalThis.TextEncoder,
+      TextDecoder: globalThis.TextDecoder,
+      atob: globalThis.atob,
+      btoa: globalThis.btoa,
+      structuredClone: globalThis.structuredClone,
+      queueMicrotask: noop,
       URL,
       URLSearchParams,
+      AbortController: globalThis.AbortController,
+      Headers: globalThis.Headers,
+      Request: globalThis.Request,
+      Response: globalThis.Response,
+      FormData: globalThis.FormData || class { append() {} get() { return null; } entries() { return [][Symbol.iterator](); } },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '' }),
+      DOMParser: class { parseFromString() { return fakeDoc; } },
+      XMLSerializer: class { serializeToString() { return ''; } },
+      Image: class { constructor() { this.src = ''; } },
+      Audio: class { play() { return Promise.resolve(); } pause() {} },
+      FileReader: class { readAsText() {} readAsDataURL() {} },
+      Worker: class { postMessage() {} terminate() {} addEventListener() {} },
+      HTMLElement: class {},
+      Element: class {},
+      SVGElement: class {},
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+      DocumentFragment: class {},
+      EventTarget: class { addEventListener() {} removeEventListener() {} dispatchEvent() { return true; } },
+      CSS: { escape: (s) => String(s), supports: () => false },
       Option: class { constructor(text = '', value = '') { this.text = text; this.value = value; } },
       ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
       IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
       MutationObserver: class { observe() {} disconnect() {} },
-      Blob: class {},
+      Blob: globalThis.Blob || class {},
+      File: globalThis.File || class {},
       setTimeout: () => 0,
       clearTimeout: noop,
       setInterval: () => 0,
       clearInterval: noop,
       requestAnimationFrame: () => 0,
       cancelAnimationFrame: noop,
-      CustomEvent: class {},
-      Event: class {},
+      CustomEvent: class { constructor(t, init = {}) { this.type = t; this.detail = init.detail; } },
+      Event: class { constructor(t) { this.type = t; } preventDefault() {} stopPropagation() {} },
+      MouseEvent: class { constructor(t) { this.type = t; } },
+      KeyboardEvent: class { constructor(t) { this.type = t; } },
       addEventListener: noop,
       removeEventListener: noop,
-      matchMedia: () => ({ matches: false, addEventListener: noop }),
+      getComputedStyle: () => makeStyle(),
+      devicePixelRatio: 1,
+      innerWidth: 1280,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }),
     };
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
     sandbox.self = sandbox;
-    vm.runInNewContext(testCode, sandbox, { timeout: 150 });
+    sandbox.top = sandbox;
+    sandbox.parent = sandbox;
+    vm.runInNewContext(testCode, sandbox, { timeout: 200 });
     return true;
   } catch {
     return false;
@@ -331,6 +627,8 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
     exact_match: 0,
     subtoken_f1: 0,
     verified_subtoken_f1: 0,
+    soft_subtoken_f1: 0,
+    verified_soft_subtoken_f1: 0,
     grounded_props: propLabels.length,
     mapped_props: 0,
     renamed_props: 0,
@@ -339,7 +637,20 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
     prop_exact_match: 0,
     prop_subtoken_f1: 0,
     verified_prop_subtoken_f1: 0,
+    soft_prop_subtoken_f1: 0,
+    verified_soft_prop_subtoken_f1: 0,
+    unique_prop_families: 0,
+    unique_prop_renamed: 0,
+    unique_prop_exact_match: 0,
+    unique_prop_subtoken_f1: 0,
+    unique_prop_soft_f1: 0,
+    unmapped_grounded: oracle.labels.length,
+    unrenamed_grounded: oracle.labels.length,
+    collision_count: 0,
+    shipped_load_ok: false,
+    recovered_load_ok: false,
     runtime_load_ok: false,
+    runtime_load_parity: false,
   });
 
   if (!outputMap || typeof outputMap !== 'object') return empty('no_map');
@@ -387,11 +698,14 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
     }
   });
 
-  const scoreGroup = (grp) => {
+  const scoreGroup = (grp, dedupeByFamily = false) => {
     let mapped = 0;
     let renamed = 0;
     let exact = 0;
     let f1Sum = 0;
+    let softSum = 0;
+    const byFamily = new Map(); // `${input}=>${reference}` -> { renamed, exact, f1, soft, votes: Map }
+    const outNameToOriginals = new Map(); // `${scopePrefix}:${bestName}` -> Set(input)
     for (const label of grp) {
       const foundNames = new Map();
       for (const [line, col] of label.positions) {
@@ -400,13 +714,48 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
         const recName = sourceIdMaps[seg[1]]?.get(`${seg[2]}:${seg[3]}`);
         if (recName) foundNames.set(recName, (foundNames.get(recName) || 0) + 1);
       }
+      const famKey = `${label.input}=>${label.reference}`;
+      if (dedupeByFamily && !byFamily.has(famKey)) {
+        byFamily.set(famKey, { input: label.input, reference: label.reference, votes: new Map() });
+      }
       if (!foundNames.size) continue;
       const bestName = [...foundNames.entries()].sort((a, b) => b[1] - a[1])[0][0];
       mapped++;
+      if (dedupeByFamily) {
+        const fv = byFamily.get(famKey).votes;
+        fv.set(bestName, (fv.get(bestName) || 0) + 1);
+      }
+      const scopePrefix = String(label.id || '').split(':')[0] || 'g';
+      const colKey = `${scopePrefix}:${bestName}`;
+      if (!outNameToOriginals.has(colKey)) outNameToOriginals.set(colKey, new Set());
+      outNameToOriginals.get(colKey).add(label.input);
       if (bestName !== label.input) {
         renamed++;
         if (bestName === label.reference) exact++;
         f1Sum += subtokenF1(bestName, label.reference);
+        softSum += softIdentF1(bestName, label.reference);
+      }
+    }
+    let collisions = 0;
+    for (const origSet of outNameToOriginals.values()) {
+      if (origSet.size > 1) collisions += origSet.size - 1;
+    }
+    let uniqTotal = 0;
+    let uniqRenamed = 0;
+    let uniqExact = 0;
+    let uniqF1Sum = 0;
+    let uniqSoftSum = 0;
+    if (dedupeByFamily) {
+      uniqTotal = byFamily.size;
+      for (const fam of byFamily.values()) {
+        if (!fam.votes.size) continue;
+        const bestName = [...fam.votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
+        if (bestName !== fam.input) {
+          uniqRenamed++;
+          if (bestName === fam.reference) uniqExact++;
+          uniqF1Sum += subtokenF1(bestName, fam.reference);
+          uniqSoftSum += softIdentF1(bestName, fam.reference);
+        }
       }
     }
     const n = grp.length;
@@ -415,21 +764,29 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
       mapped,
       renamed,
       exact,
+      collisions,
       rename_coverage: n ? renamed / n : 0,
       exact_match: n ? exact / n : 0,
       subtoken_f1: n ? f1Sum / n : 0,
+      soft_subtoken_f1: n ? softSum / n : 0,
+      unique_total: uniqTotal,
+      unique_renamed: uniqRenamed,
+      unique_exact_match: uniqTotal ? uniqExact / uniqTotal : 0,
+      unique_subtoken_f1: uniqTotal ? uniqF1Sum / uniqTotal : 0,
+      unique_soft_f1: uniqTotal ? uniqSoftSum / uniqTotal : 0,
     };
   };
 
-  const bScore = scoreGroup(oracle.labels);
-  const pScore = scoreGroup(propLabels);
+  const bScore = scoreGroup(oracle.labels, false);
+  const pScore = scoreGroup(propLabels, true);
 
   const strict_valid = Boolean(strict.ok && strict.mapped > 0 && (strict.unchecked_without_content || 0) === 0);
   const structural_valid = Boolean(structural.ok);
   const verifiedOk = strict_valid && sources_parseable;
-  const runtime_load_ok = sources_parseable && (nonEmptyContents.length === 1
-    ? checkLoadableInStubDom(nonEmptyContents[0])
-    : nonEmptyContents.every((c) => isStrictParseable(c)));
+  const shipped_load_ok = checkLoadableInStubDom(shippedCode);
+  const recovered_load_ok = sources_parseable && checkLoadableInStubDom(nonEmptyContents, { sources: outputMap.sources });
+  const runtime_load_ok = recovered_load_ok;
+  const runtime_load_parity = Boolean(sources_parseable && (recovered_load_ok || !shipped_load_ok));
 
   return {
     produced_map: true,
@@ -449,6 +806,8 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
     exact_match: bScore.exact_match,
     subtoken_f1: bScore.subtoken_f1,
     verified_subtoken_f1: verifiedOk ? bScore.subtoken_f1 : 0,
+    soft_subtoken_f1: bScore.soft_subtoken_f1,
+    verified_soft_subtoken_f1: verifiedOk ? bScore.soft_subtoken_f1 : 0,
     grounded_props: pScore.total,
     mapped_props: pScore.mapped,
     renamed_props: pScore.renamed,
@@ -457,6 +816,19 @@ export function gradeMap({ shippedCode, oracle, outputMap }) {
     prop_exact_match: pScore.exact_match,
     prop_subtoken_f1: pScore.subtoken_f1,
     verified_prop_subtoken_f1: verifiedOk ? pScore.subtoken_f1 : 0,
+    soft_prop_subtoken_f1: pScore.soft_subtoken_f1,
+    verified_soft_prop_subtoken_f1: verifiedOk ? pScore.soft_subtoken_f1 : 0,
+    unique_prop_families: pScore.unique_total,
+    unique_prop_renamed: pScore.unique_renamed,
+    unique_prop_exact_match: pScore.unique_exact_match,
+    unique_prop_subtoken_f1: verifiedOk ? pScore.unique_subtoken_f1 : 0,
+    unique_prop_soft_f1: verifiedOk ? pScore.unique_soft_f1 : 0,
+    unmapped_grounded: Math.max(0, bScore.total - bScore.mapped),
+    unrenamed_grounded: Math.max(0, bScore.total - bScore.renamed),
+    collision_count: bScore.collisions,
+    shipped_load_ok,
+    recovered_load_ok,
     runtime_load_ok,
+    runtime_load_parity,
   };
 }

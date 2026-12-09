@@ -385,7 +385,7 @@ export class GlobalBeliefPropagator {
         if (!latentTypeMap.has(lt.id)) latentTypeMap.set(lt.id, lt);
       }
       for (const [bk, bv] of Object.entries(ctx.enclosing_bindings || {})) {
-        if (Object.keys(enclosingBindings).length < 16 && !enclosingBindings[bk]) {
+        if (Object.keys(enclosingBindings).length < 20 && !enclosingBindings[bk]) {
           enclosingBindings[bk] = bv;
         }
       }
@@ -416,6 +416,7 @@ export class GlobalBeliefPropagator {
         dom_event_triggers: ctx.dom_event_triggers,
         inherited_dom_triggers: ctx.inherited_dom_triggers,
         caller_sites: ctx.caller_sites,
+        ...(ctx.caller_context_2hop?.length ? {caller_context_2hop: ctx.caller_context_2hop} : {}),
         caller_arg_shapes: ctx.caller_arg_shapes,
         return_value_props: ctx.return_value_props,
         incoming_top_down_hints: ctx.incoming_top_down_hints,
