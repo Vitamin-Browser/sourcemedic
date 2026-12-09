@@ -374,6 +374,8 @@ def score_cluster_rollout(
     rpc: Any = None,
     allow_tested: bool = True,
     return_assessments: bool = False,
+    soft_reward_weight: float = 0.50,
+    exact_reward_weight: float = 0.45,
 ) -> dict[str, Any]:
     """Compute a dense, verifier-grounded reward in `[-1.0, +2.0]` using production `structural-verify-unit`."""
     parsed, ok = parse_cluster_json(raw_text)
@@ -632,9 +634,10 @@ def score_cluster_rollout(
         type_f1 = sum(scores) / len(target_types)
 
     path_score = _ident_f1(str(parsed.get("module_path") or ""), str(target.get("module_path") or ""))
-    blended_name_f1 = 0.5 * mean_name_f1 + 0.5 * mean_soft_name_f1
-    blended_local_f1 = 0.5 * mean_local_f1 + 0.5 * mean_local_soft_f1
-    blended_prop_f1 = 0.5 * mean_prop_f1 + 0.5 * mean_soft_prop_f1
+    sw = max(0.0, min(1.0, float(soft_reward_weight)))
+    blended_name_f1 = (1.0 - sw) * mean_name_f1 + sw * mean_soft_name_f1
+    blended_local_f1 = (1.0 - sw) * mean_local_f1 + sw * mean_local_soft_f1
+    blended_prop_f1 = (1.0 - sw) * mean_prop_f1 + sw * mean_soft_prop_f1
 
     has_any_pred_props = bool(pred_family_props) or any(bool((a.get("prop_proposals") or {})) for a in assessments.values())
     empty_prop_penalty = 0.45 if (has_gold_props and not has_any_pred_props) else 0.0
@@ -646,7 +649,7 @@ def score_cluster_rollout(
     reward = (
         1.10 * mean_tier
         + 0.55 * blended_name_f1
-        + 0.45 * exact_match_rate
+        + float(exact_reward_weight) * exact_match_rate
         + (0.75 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
         + (1.25 * blended_prop_f1 if has_gold_props else 0.0)
         + bare_str_prop_bonus
@@ -770,6 +773,38 @@ def score_fixup_rollout(
         "name_f1": round(mean_name_f1, 4),
         "copy_rate": round(copy_rate, 4),
     }
+
+
+_RL_NOISY_SECTION_RE = re.compile(
+    r"(\n\n## (?:Connected Known Symbols|Already-Restored Property Keys \(reuse these exact names\)|Recent Global Discoveries)\n)([\s\S]*?)(?=\n\n## |\Z)"
+)
+
+
+def _apply_rl_context_dropout(messages: list[dict[str, Any]], prob: float, rng: random.Random) -> list[dict[str, Any]]:
+    if prob <= 0.0:
+        return messages
+    out = [dict(m) for m in messages]
+    for m in out:
+        if m.get("role") != "user" or not isinstance(m.get("content"), str) or "## " not in m["content"]:
+            continue
+
+        def _drop(match: re.Match[str]) -> str:
+            header, body = match.group(1), match.group(2)
+            if rng.random() < prob:
+                return ""
+            stripped = body.strip()
+            if stripped.startswith("{") and stripped.endswith("}"):
+                try:
+                    obj = json.loads(stripped)
+                    if isinstance(obj, dict) and len(obj) >= 2:
+                        kept = {k: v for k, v in obj.items() if rng.random() >= prob}
+                        return (header + json.dumps(kept, ensure_ascii=False, separators=(",", ":"))) if kept else ""
+                except Exception:
+                    pass
+            return match.group(0)
+
+        m["content"] = _RL_NOISY_SECTION_RE.sub(_drop, m["content"])
+    return out
 
 
 def _attach_screenshot(messages: list[dict[str, Any]], shot: str | None) -> list[dict[str, Any]]:
@@ -970,8 +1005,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
 
         # Submit all Pass-1 sampling futures in parallel across the batch
         p1_jobs: list[tuple[dict[str, Any], list[dict[str, Any]], Any, Any]] = []
+        ctx_drop = float(getattr(args, "context_dropout", 0.0) or 0.0)
+        drop_rng = random.Random(args.seed + step * 997)
         for b_idx, row in enumerate(batch):
-            base_msgs = _attach_screenshot(row["messages"], row.get("screenshot_path"))
+            raw_msgs = _apply_rl_context_dropout(row["messages"], ctx_drop, drop_rng) if ctx_drop > 0.0 else row["messages"]
+            base_msgs = _attach_screenshot(raw_msgs, row.get("screenshot_path"))
             if getattr(args, "hybrid_effort", False):
                 row_eff = float(row["train_effort"]) if row.get("train_effort") is not None else (0.5 if (b_idx % 2 == 0) else 0.0)
             else:
@@ -1002,7 +1040,13 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
             scored = [
                 score_cluster_rollout(
-                    txt, row, rpc=rpc, allow_tested=args.allow_tested, return_assessments=args.enable_fixup
+                    txt,
+                    row,
+                    rpc=rpc,
+                    allow_tested=args.allow_tested,
+                    return_assessments=args.enable_fixup,
+                    soft_reward_weight=float(getattr(args, "soft_reward_weight", 0.50)),
+                    exact_reward_weight=float(getattr(args, "exact_reward_weight", 0.45)),
                 )
                 for txt in raws
             ]
@@ -1203,6 +1247,9 @@ def main() -> None:
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--seed", type=int, default=20261222)
     ap.add_argument("--enable-fixup", action="store_true", help="Run Pass-2 solver-feedback Fixup GRPO on weak Pass-1 units")
+    ap.add_argument("--context-dropout", type=float, default=0.0, help="Stochastic upstream symbol/property hint dropout prob during RL rollouts")
+    ap.add_argument("--soft-reward-weight", type=float, default=0.50, help="Weight of softIdentF1 vs strict identF1 in semantic reward blend")
+    ap.add_argument("--exact-reward-weight", type=float, default=0.45, help="Weight of exact_match_rate in RL reward")
     ap.add_argument("--static-only", action="store_true", help="Disable Bubblewrap differential `tested` tier during scoring (faster)")
     ap.add_argument("--score-targets", action="store_true", help="Self-check 5-tier reward scorer on ground-truth targets (0 model calls)")
     ap.add_argument("--dry-run", action="store_true", help="Audit dataset & curriculum setup without network calls")

@@ -22,8 +22,46 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import time
 from typing import Any
+
+_NOISY_SECTION_RE = re.compile(
+    r"(\n\n## (?:Connected Known Symbols|Already-Restored Property Keys \(reuse these exact names\)|Recent Global Discoveries)\n)([\s\S]*?)(?=\n\n## |\Z)"
+)
+
+
+def apply_context_dropout(messages: list[dict[str, Any]], prob: float, rng: random.Random) -> list[dict[str, Any]]:
+    """Stochastically drop upstream symbol/property hints during training to combat bottom-up exposure bias."""
+    if prob <= 0.0:
+        return messages
+    out = [dict(m) for m in messages]
+    for m in out:
+        if m.get("role") != "user":
+            continue
+        content = m.get("content")
+        if not isinstance(content, str) or "## " not in content:
+            continue
+
+        def _drop_sec(match: re.Match[str]) -> str:
+            header, body = match.group(1), match.group(2)
+            if rng.random() < prob:
+                return ""
+            stripped = body.strip()
+            if stripped.startswith("{") and stripped.endswith("}"):
+                try:
+                    obj = json.loads(stripped)
+                    if isinstance(obj, dict) and len(obj) >= 2:
+                        kept = {k: v for k, v in obj.items() if rng.random() >= prob}
+                        if not kept:
+                            return ""
+                        return header + json.dumps(kept, ensure_ascii=False, separators=(",", ":"))
+                except Exception:
+                    pass
+            return match.group(0)
+
+        m["content"] = _NOISY_SECTION_RE.sub(_drop_sec, content)
+    return out
 
 DEFAULT_MODEL = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 
@@ -134,9 +172,16 @@ def load_and_filter_rows(
     return kept, stats
 
 
-def build_multimodal_messages(row: dict[str, Any]) -> list[dict[str, Any]]:
+def build_multimodal_messages(
+    row: dict[str, Any],
+    *,
+    context_dropout: float = 0.0,
+    rng: random.Random | None = None,
+) -> list[dict[str, Any]]:
     """Convert a dataset row into chat messages, attaching PIL screenshot to the first user turn."""
     msgs = [dict(m) for m in row["messages"]]
+    if context_dropout > 0.0 and rng is not None:
+        msgs = apply_context_dropout(msgs, context_dropout, rng)
     shot = row.get("screenshot_path")
     if shot and Path(shot).is_file():
         from PIL import Image
@@ -173,10 +218,12 @@ def _build_datum(
     effort: float,
     max_seq_tokens: int,
     train_on_what: Any,
+    context_dropout: float = 0.0,
+    rng: random.Random | None = None,
 ) -> Any | None:
     from tinker_cookbook.supervised.common import datum_from_model_input_weights
 
-    msgs = build_multimodal_messages(row)
+    msgs = build_multimodal_messages(row, context_dropout=context_dropout, rng=rng)
     row_effort = (
         float(row["train_effort"])
         if row.get("train_effort") is not None
@@ -325,6 +372,8 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
                     effort=args.effort,
                     max_seq_tokens=args.max_seq_tokens,
                     train_on_what=train_on_what,
+                    context_dropout=float(getattr(args, "context_dropout", 0.0) or 0.0),
+                    rng=rng,
                 )
                 if d is not None:
                     datums.append(d)
@@ -464,6 +513,7 @@ def main() -> None:
     ap.add_argument("--max-prompt-chars", type=int, default=24000)
     ap.add_argument("--max-target-chars", type=int, default=18000)
     ap.add_argument("--multimodal-target-share", type=float, default=0.30, help="Effective gradient share for multimodal track")
+    ap.add_argument("--context-dropout", type=float, default=0.0, help="Stochastic upstream symbol/property hint dropout prob (e.g. 0.20) to reduce exposure bias")
     ap.add_argument("--dry-run", action="store_true", help="Audit dataset, weights, and screenshots with 0 network calls")
     ap.add_argument("--run", action="store_true", help="Launch live Tinker SFT")
     args = ap.parse_args()
