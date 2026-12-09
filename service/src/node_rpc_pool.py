@@ -8,6 +8,7 @@ from __future__ import annotations
 import atexit
 from collections import deque
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -19,14 +20,35 @@ ROOT = Path(__file__).resolve().parents[1]
 DAEMON_SCRIPT = ROOT / "src" / "ast_rpc_daemon.mjs"
 
 
+def _node_max_old_space_mb() -> int:
+    raw = os.environ.get("SOURCEMEDIC_NODE_MAX_MB", "").strip()
+    if raw:
+        try:
+            return max(128, int(raw))
+        except ValueError:
+            pass
+    return 512
+
+
+def _default_pool_size(requested: int | None = None) -> int:
+    raw = os.environ.get("SOURCEMEDIC_RPC_WORKERS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, int(requested)) if requested is not None else 3
+
+
 class _RpcWorker:
     def __init__(self) -> None:
         self._next_id = 1
         self._proc = None
 
     def _spawn(self) -> None:
+        cmd = ["node", f"--max-old-space-size={_node_max_old_space_mb()}", str(DAEMON_SCRIPT)]
         proc = subprocess.Popen(
-            ["node", str(DAEMON_SCRIPT)],
+            cmd,
             cwd=str(ROOT),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -143,9 +165,9 @@ _GLOBAL_POOL: NodeRpcPool | None = None
 _GLOBAL_LOCK = threading.Lock()
 
 
-def get_rpc_pool(size: int = 6) -> NodeRpcPool:
+def get_rpc_pool(size: int | None = None) -> NodeRpcPool:
     global _GLOBAL_POOL
     with _GLOBAL_LOCK:
         if _GLOBAL_POOL is None:
-            _GLOBAL_POOL = NodeRpcPool(size=size)
+            _GLOBAL_POOL = NodeRpcPool(size=_default_pool_size(size))
         return _GLOBAL_POOL
