@@ -502,6 +502,12 @@ class MapTests(unittest.TestCase):
         id_cov = body["report"]["identifier_coverage"]
         self.assertGreaterEqual(cov, 0.90, f"expected >=90% token coverage, got {cov}")
         self.assertGreaterEqual(id_cov, 0.95, f"expected >=95% identifier coverage, got {id_cov}")
+        # Recovered sourcesContent must preserve enclosing Webpack IIFE/module closures and run identically.
+        run_check = subprocess.run(
+            ["node", "-e", "const w={}; const fn=new Function('window', process.argv[1]); fn(w); process.stdout.write(String(w.runApp()));", all_sources],
+            check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(run_check.stdout, "13.2#7")
 
     def test_rename_manifest_mode_and_family_property_names(self):
         code = "function f(w,h){var x={a:w};var y={a:h};return x.a+y.a;}console.log(f(3,4));"

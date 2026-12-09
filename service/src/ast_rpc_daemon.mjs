@@ -729,7 +729,13 @@ function finishAssembly(params, prepared, propertyEdits, props) {
     const ast = safeParseAst(code);
     return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : code;
   };
-  const finalCode = pretty(displayCode);
+  const displayAst = safeParseAst(displayCode);
+  const finalCode = displayAst ? babelGenerate(displayAst, { retainLines: false, compact: false }).code : displayCode;
+  const topLevelSpans = new Set(
+    (displayAst?.program?.body || [])
+      .filter((stmt) => Number.isInteger(stmt.start) && Number.isInteger(stmt.end))
+      .map((stmt) => `${stmt.start}:${stmt.end}`),
+  );
   const wholeFile = {
     ...prepared.whole_file,
     properties_renamed: propertyEdits.length ? props.applied : {},
@@ -745,6 +751,7 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   } else {
     const slice = (start, end) => displayCode.slice(at(start), at(end));
     const owned = new Set();
+    let slicedNestedUnit = false;
     // Library modules whose every unit was settled from one file of the package are that file, as
     // the package wrote it (often its TypeScript source), mapped token by token through the index
     // entries' positions.
@@ -784,6 +791,19 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         owned.add(uid);
         const rawStart = at(w.start);
         const rawEnd = at(w.end);
+        if (topLevelSpans.size && !topLevelSpans.has(`${rawStart}:${rawEnd}`)) {
+          // Check trimmed bounds (whitespace/semicolons) before flagging a lexical-scope hoist.
+          const trimmed = displayCode.slice(rawStart, rawEnd).trim();
+          const lead = displayCode.slice(rawStart, rawEnd).indexOf(trimmed);
+          const ts = rawStart + Math.max(0, lead);
+          const te = ts + trimmed.length;
+          const matchesTopLevel = (displayAst?.program?.body || []).some(
+            (stmt) => Number.isInteger(stmt.start) && Number.isInteger(stmt.end)
+              && stmt.start <= ts && stmt.end >= te
+              && (ts - stmt.start) <= 2 && (stmt.end - te) <= 2,
+          );
+          if (!matchesTopLevel) slicedNestedUnit = true;
+        }
         const piece = displayCode.slice(rawStart, rawEnd);
         if (piece.trim()) pushPart(pretty(piece), rawStart, rawEnd);
       }
@@ -829,9 +849,12 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         outModules.push({ id: 'mod_entry', path: fallbackPath, code: eCode, _slices: eSlices });
       }
     }
-    // If slicing units out of compound statements or wrappers left any unparseable module,
-    // keep the clean, parseable single-file view so DevTools and map alignment cover 100% of code.
-    if (outModules.some(m => !m.library && !safeParseAst(m.code))) {
+    // If slicing units out of compound statements or enclosing wrappers (IIFEs, Webpack module tables)
+    // left any unparseable module or hoisted nested closures out of their lexical scope (when no
+    // original library files need separate display), keep the intact single-file view so closures,
+    // runtime execution, and source map coverage all stay 100% sound.
+    const hasLibrary = outModules.some((m) => m.library);
+    if (outModules.some(m => !m.library && !safeParseAst(m.code)) || (slicedNestedUnit && !hasLibrary)) {
       outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
     } else if (outModules.length > 1) {
       for (const m of outModules) {
