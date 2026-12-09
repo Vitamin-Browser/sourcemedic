@@ -1,0 +1,243 @@
+#!/usr/bin/env node
+/**
+ * Extract ground-truth unit `pairs.jsonl` across all 1,076 verified compiled variants in
+ * `.local/sourcemedic-wave8-oss/` and write `hard_v8_manifest.json` for `build_oss_v7_clusters.py`.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const esbuild = require('../../service/node_modules/esbuild');
+const { parse: babelParse } = require('../../service/node_modules/@babel/parser');
+const { VISITOR_KEYS } = require('../../service/node_modules/@babel/types');
+const { TraceMap, decodedMappings } = require('../../service/node_modules/@jridgewell/trace-mapping');
+
+const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const ROOT_DIR = path.join(REPO_ROOT, '.local/sourcemedic-wave8-oss');
+
+const PURE_JS_PARSE_OPTS = {
+  sourceType: 'unambiguous',
+  allowReturnOutsideFunction: true,
+  allowAwaitOutsideFunction: true,
+  errorRecovery: false,
+  plugins: [
+    'jsx', 'classProperties', 'classPrivateProperties', 'classPrivateMethods',
+    'topLevelAwait', 'decorators-legacy', 'importAttributes',
+  ],
+};
+
+function stripTsToJs(code) {
+  try {
+    const out = esbuild.transformSync(String(code || ''), { loader: 'tsx', jsx: 'preserve', target: 'esnext' }).code.trim();
+    if (out) { babelParse(out, PURE_JS_PARSE_OPTS); return out; }
+  } catch {}
+  return null;
+}
+
+function walkAst(node, fn) {
+  if (!node || typeof node !== 'object') return;
+  fn(node);
+  for (const k of (VISITOR_KEYS[node.type] || [])) {
+    const val = node[k];
+    if (Array.isArray(val)) for (const c of val) walkAst(c, fn);
+    else if (val && typeof val === 'object') walkAst(val, fn);
+  }
+}
+
+function collectNamedFunctions(code) {
+  let ast;
+  try {
+    ast = babelParse(code, {
+      sourceType: 'unambiguous', allowReturnOutsideFunction: true, allowAwaitOutsideFunction: true,
+      errorRecovery: true, plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'classPrivateMethods', 'topLevelAwait', 'decorators-legacy'],
+    });
+  } catch { return []; }
+  const out = [];
+  walkAst(ast.program, (node) => {
+    if (node.type === 'FunctionDeclaration' && node.id?.name && node.start != null && node.end != null) {
+      out.push({
+        name: node.id.name, start: node.start, end: node.end,
+        line: node.loc?.start?.line || 1, startCol: node.loc?.start?.column || 0,
+        endLine: node.loc?.end?.line || 1, endCol: node.loc?.end?.column || 0,
+        code: code.slice(node.start, node.end),
+      });
+    } else if (node.type === 'VariableDeclaration') {
+      for (const d of node.declarations || []) {
+        if (d.id?.type === 'Identifier' && d.init && (d.init.type === 'FunctionExpression' || d.init.type === 'ArrowFunctionExpression')) {
+          const spanNode = node.declarations.length === 1 ? node : d;
+          if (spanNode.start != null && spanNode.end != null) {
+            out.push({
+              name: d.id.name, start: spanNode.start, end: spanNode.end,
+              line: spanNode.loc?.start?.line || 1, startCol: spanNode.loc?.start?.column || 0,
+              endLine: spanNode.loc?.end?.line || 1, endCol: spanNode.loc?.end?.column || 0,
+              code: code.slice(spanNode.start, spanNode.end),
+            });
+          }
+        }
+      }
+    }
+  });
+  return out;
+}
+
+function indexSourceFunctions(map) {
+  const byFile = new Map();
+  const sources = map.sources || [];
+  const contents = map.sourcesContent || [];
+  for (let i = 0; i < sources.length; i++) {
+    const txt = contents[i];
+    if (typeof txt !== 'string' || txt.length < 30) continue;
+    const rawPath = String(sources[i] || `src/file_${i}.js`)
+      .replace(/^(\.\.\/)+/, '')
+      .replace(/^pkg\/package\//, '')
+      .replace(/^package\//, '')
+      .replace(/^reconstructed\//, '')
+      .replace(/^__map_src__\/m\d+\//, '')
+      .replace(/^webpack:\/\/[^/]*\//, '');
+    if (rawPath.includes('__sm_barrel__') || rawPath.includes('node_modules')) continue;
+    let ast;
+    try {
+      ast = babelParse(txt, {
+        sourceType: 'unambiguous', allowReturnOutsideFunction: true, errorRecovery: true,
+        plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'classPrivateMethods', 'topLevelAwait', 'decorators-legacy'],
+      });
+    } catch { continue; }
+    const fns = [];
+    walkAst(ast.program, (node) => {
+      if (node.type === 'FunctionDeclaration' && node.id?.name && node.start != null && node.end != null) {
+        const name = node.id.name;
+        if (name.length < 2) return;
+        const rawCode = txt.slice(node.start, node.end);
+        if (rawCode.length < 25 || rawCode.length > 9000) return;
+        const cleanJs = stripTsToJs(rawCode);
+        if (!cleanJs) return;
+        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath });
+      } else if (node.type === 'VariableDeclaration') {
+        for (const d of node.declarations || []) {
+          if (d.id?.type === 'Identifier' && d.init && (d.init.type === 'FunctionExpression' || d.init.type === 'ArrowFunctionExpression')) {
+            const name = d.id.name;
+            const spanNode = node.declarations.length === 1 ? node : d;
+            if (!name || name.length < 2 || spanNode.start == null || spanNode.end == null) continue;
+            let rawCode = txt.slice(spanNode.start, spanNode.end);
+            if (node.declarations.length > 1) rawCode = `const ${rawCode};`;
+            if (rawCode.length < 25 || rawCode.length > 9000) continue;
+            const cleanJs = stripTsToJs(rawCode);
+            if (!cleanJs) continue;
+            fns.push({ name, startLine: spanNode.loc?.start?.line, endLine: spanNode.loc?.end?.line, code: cleanJs, path: rawPath });
+          }
+        }
+      }
+    });
+    if (fns.length) byFile.set(i, fns);
+  }
+  return byFile;
+}
+
+function extractPairsFromMap({ code, map, assetName, repo, profile, isObfuscated = false }) {
+  const byFile = indexSourceFunctions(map);
+  if (!byFile.size) return [];
+  const trace = new TraceMap(map);
+  const decoded = decodedMappings(trace);
+  const compiledFns = collectNamedFunctions(code);
+  const pairs = [];
+  const seenKey = new Set();
+
+  for (const cf of compiledFns) {
+    if (cf.code.length < 18 || cf.code.length > 12000) continue;
+    const votes = new Map();
+    for (let ln = cf.line - 1; ln < Math.min(decoded.length, cf.endLine); ln++) {
+      for (const seg of (decoded[ln] || [])) {
+        if (seg.length < 4) continue;
+        const col = seg[0];
+        if (ln === cf.line - 1 && col < cf.startCol) continue;
+        if (ln === cf.endLine - 1 && col > cf.endCol) continue;
+        const srcIdx = seg[1];
+        const srcLine = seg[2] + 1;
+        const fns = byFile.get(srcIdx);
+        if (!fns) continue;
+        for (const sf of fns) {
+          if (srcLine >= sf.startLine && srcLine <= sf.endLine) {
+            const k = `${srcIdx}:${sf.name}:${sf.startLine}`;
+            votes.set(k, (votes.get(k) || 0) + 1);
+            break;
+          }
+        }
+      }
+    }
+    if (!votes.size) continue;
+    const sorted = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+    const [bestKey, bestVotes] = sorted[0];
+    const totalVotes = sorted.reduce((s, [, v]) => s + v, 0);
+    if (bestVotes < 2 || bestVotes / Math.max(1, totalVotes) < 0.55) continue;
+    const [srcIdxStr, sfName, sfLineStr] = bestKey.split(':');
+    const sf = byFile.get(Number(srcIdxStr))?.find(x => x.name === sfName && String(x.startLine) === sfLineStr);
+    if (!sf) continue;
+    const dedup = `${cf.name}@${cf.start}`;
+    if (seenKey.has(dedup)) continue;
+    seenKey.add(dedup);
+    pairs.push({
+      split: 'train',
+      repo,
+      profile,
+      is_obfuscated: isObfuscated,
+      source: sf.code,
+      authoredPath: sf.path,
+      authored_path: sf.path,
+      suggestedName: sf.name,
+      suggested_name: sf.name,
+      unit_kind: 'function',
+      compiled: [{ asset: assetName, name: cf.name, start: cf.start, end: cf.end, code: cf.code }],
+    });
+  }
+  return pairs;
+}
+
+const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
+const items = [];
+let totalPairs = 0;
+let totalVariants = 0;
+const byProfile = {};
+const t0 = Date.now();
+
+for (let i = 0; i < (manifest.packages || []).length; i++) {
+  const pkg = manifest.packages[i];
+  const pkgDir = path.join(ROOT_DIR, pkg.slug);
+  const outVariants = {};
+  for (const [prof, vinfo] of Object.entries(pkg.variants || {})) {
+    const assetFull = path.join(pkgDir, vinfo.asset);
+    const mapFull = path.join(pkgDir, vinfo.map);
+    if (!fs.existsSync(assetFull) || !fs.existsSync(mapFull)) continue;
+    try {
+      const code = fs.readFileSync(assetFull, 'utf8');
+      const map = JSON.parse(fs.readFileSync(mapFull, 'utf8'));
+      const assetBase = path.basename(assetFull);
+      const isObf = prof === 'mixed_terser_props_obf' || prof === 'js_confuser';
+      const pairs = extractPairsFromMap({ code, map, assetName: assetBase, repo: pkg.repo, profile: prof, isObfuscated: isObf });
+      if (!pairs.length) continue;
+      const vDir = path.dirname(assetFull);
+      fs.writeFileSync(path.join(vDir, 'pairs.jsonl'), pairs.map(p => JSON.stringify(p)).join('\n') + '\n', 'utf8');
+      outVariants[prof] = { asset: assetBase, pairs: pairs.length };
+      totalPairs += pairs.length;
+      totalVariants++;
+      byProfile[prof] = (byProfile[prof] || 0) + 1;
+    } catch {}
+  }
+  if (Object.keys(outVariants).length) {
+    items.push({ slug: pkg.slug, repo: pkg.repo, domain: pkg.domain, variants: outVariants });
+  }
+  if ((i + 1) % 35 === 0 || i + 1 === manifest.packages.length) {
+    console.log(`[${i + 1}/${manifest.packages.length} ${((Date.now() - t0) / 1000).toFixed(0)}s] items=${items.length} variants=${totalVariants} pairs=${totalPairs}`);
+  }
+}
+
+const outManifest = {
+  schema: 'sourcemedic.hard-v8-manifest.v1',
+  items_count: items.length,
+  total_variants: totalVariants,
+  total_pairs: totalPairs,
+  by_profile: byProfile,
+  items,
+};
+fs.writeFileSync(path.join(ROOT_DIR, 'hard_v8_manifest.json'), JSON.stringify(outManifest, null, 2) + '\n', 'utf8');
+console.log('DONE:', JSON.stringify({ items: items.length, totalVariants, totalPairs, byProfile }, null, 2));

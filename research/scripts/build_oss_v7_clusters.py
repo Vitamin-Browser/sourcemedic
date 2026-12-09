@@ -85,6 +85,7 @@ def worker_loop(
     shard_dir: Path,
     max_bundle_bytes: int,
     result_q: Queue,
+    track_prefix: str = "oss_v7",
 ) -> None:
     # Ensure PATH points to supported Node v24.15.0
     if NODE_DIR not in os.environ.get("PATH", ""):
@@ -153,12 +154,12 @@ def worker_loop(
                         stats=stats,
                     )
                     for r in rw_rows:
-                        r["source_track"] = f"oss_v7_{prof}"
-                        r["source_bucket"] = f"oss_v7_{prof}"
+                        r["source_track"] = f"{track_prefix}_{prof}"
+                        r["source_bucket"] = f"{track_prefix}_{prof}"
                         frw.write(json.dumps(r, ensure_ascii=False) + "\n")
                     for r in mn_rows:
-                        r["source_track"] = f"oss_v7_{prof}"
-                        r["source_bucket"] = f"oss_v7_{prof}_manifest"
+                        r["source_track"] = f"{track_prefix}_{prof}"
+                        r["source_bucket"] = f"{track_prefix}_{prof}_manifest"
                         fmn.write(json.dumps(r, ensure_ascii=False) + "\n")
                     frw.flush()
                     fmn.flush()
@@ -187,6 +188,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / ".local/sourcemedic-oss-v7-clusters")
     ap.add_argument("--existing-repos-file", type=Path, default=REPO_ROOT / ".local/v7_existing_repos.txt")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--track-prefix", type=str, default="oss_v7")
     ap.add_argument("--max-clusters-per-variant", type=int, default=10)
     ap.add_argument("--max-bundle-bytes", type=int, default=320_000)
     args = ap.parse_args()
@@ -196,9 +198,11 @@ def main() -> None:
     shard_dir.mkdir(parents=True, exist_ok=True)
 
     existing_set = load_existing_set(args.existing_repos_file)
-    hard_manifest = args.hard_dir / "hard_v5_manifest.json"
+    hard_manifest = args.hard_dir / "hard_v8_manifest.json"
     if not hard_manifest.is_file():
         hard_manifest = args.hard_dir / "hard_v7_manifest.json"
+    if not hard_manifest.is_file():
+        hard_manifest = args.hard_dir / "hard_v5_manifest.json"
     if not hard_manifest.is_file():
         raise FileNotFoundError(f"Missing manifest in {args.hard_dir}")
 
@@ -245,7 +249,7 @@ def main() -> None:
     for wid in range(num_workers):
         p = Process(
             target=worker_loop,
-            args=(wid, shards[wid], shard_dir, args.max_bundle_bytes, result_q),
+            args=(wid, shards[wid], shard_dir, args.max_bundle_bytes, result_q, args.track_prefix),
         )
         p.start()
         procs.append(p)

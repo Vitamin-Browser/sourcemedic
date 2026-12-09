@@ -415,7 +415,9 @@ def main() -> None:
 
     manifest_path = args.apps_dir / "v7_webapps_manifest.json"
     if not manifest_path.is_file():
-        raise SystemExit(f"Missing manifest: {manifest_path}")
+        manifest_path = args.apps_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise SystemExit(f"Missing manifest in {args.apps_dir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     apps = manifest.get("apps") or []
 
