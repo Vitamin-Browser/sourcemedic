@@ -269,7 +269,7 @@ export class GlobalBeliefPropagator {
   /**
    * Partition target units into cohesive, token-bounded translation clusters within each module.
    */
-  buildTranslationClusters({maxClusterUnits = 8, maxClusterChars = 15000} = {}) {
+  buildTranslationClusters({maxClusterUnits = 6, maxClusterChars = 12000} = {}) {
     const orderedUnits = this.engine
       .getBottomUpUnits({functionsOnly: this.functionsOnly})
       .filter(u => !isObfuscatorScaffoldingUnit(u) && !identifyCompilerHelper(u.code));
@@ -282,8 +282,8 @@ export class GlobalBeliefPropagator {
       const members = mod.unitIds.filter(uid => targetIds.has(uid));
       if (!members.length) continue;
       const modChars = members.reduce((s, uid) => s + (this.engine.units.get(uid)?.code?.length || 0), 0);
-      // Keep small single-module apps (<=12 units, <=12KB) together in one cohesive cluster.
-      const effMaxUnits = (members.length <= 12 && modChars <= 12000) ? Math.max(maxClusterUnits, members.length) : maxClusterUnits;
+      // Keep small single-module apps (<=10 units, <=10KB) together in one cohesive cluster.
+      const effMaxUnits = (members.length <= 10 && modChars <= 10000) ? Math.max(maxClusterUnits, members.length) : maxClusterUnits;
 
       // Sort members by anchorPriority descending so roots/DOM-listeners lead each cluster!
       const ranked = [...members].sort((a, b) => {
@@ -329,9 +329,9 @@ export class GlobalBeliefPropagator {
             queue.push(nid);
           }
         }
-        // For compact modules (<=12 units, <=12KB), include remaining disconnected module siblings
+        // For compact modules (<=10 units, <=10KB), include remaining disconnected module siblings
         // so helper + entry units share full context in one joint pass.
-        if (members.length <= 12 && modChars <= 12000 && picked.length < effMaxUnits) {
+        if (members.length <= 10 && modChars <= 10000 && picked.length < effMaxUnits) {
           for (const remId of ranked) {
             if (!unassigned.has(remId) || picked.length >= effMaxUnits) continue;
             const ru = this.engine.units.get(remId);
