@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { normalizeJs } from '../src/js_normalizer.mjs';
+import { normalizeJs as normalizeShared } from '@vitamin-browser/js-ast';
 import { applyProgramRenames } from '../src/structural_rename.mjs';
 import { checkJsFormalEquivalence } from '../src/formal_equivalence_checker.mjs';
 import { checkRuntimeParity, executeInParitySandbox } from '../src/runtime_parity_verifier.mjs';
@@ -32,6 +32,8 @@ assert.equal(observed.has({ identifier: { type: 'Identifier', name: 'a' } }), fa
 const dynamic = 'function a(b){this.h=b;}a.prototype.c=function(){var k="h";return this[k];};console.log(new a(3).c());';
 assert.equal(checkJsFormalEquivalence(dynamic, dynamic.replace('this.h=b', 'this.value=b'), { propRenames: { h: 'value' } }).formally_equivalent, false);
 const reflectiveSource = 'function a( b ){return b+1}console.log(a.toString())';
+// The service's normalization (the daemon's `normalized-map`): source-reflection hazards, held regions.
+const normalizeJs = (code) => normalizeShared(code, { hazards: protectedRenameBindings, holdSourceRegions: true });
 // The stringified function keeps its exact text; the code around it is still normalized.
 assert.equal(normalizeJs(reflectiveSource).code, 'function a( b ){return b+1}\nconsole.log(a.toString());');
 assert.equal(normalizeJs('var z=1e3;' + reflectiveSource).code, 'var z = 1000;\nfunction a( b ){return b+1}\nconsole.log(a.toString());');
@@ -81,8 +83,8 @@ try {
   assert.throws(() => runIsolated('runtime', { code: 'while(true){}', options: { timeoutMs: 60000 } }, { timeoutMs: 200 }));
   assert.ok(Date.now() - start < 3000, 'Parent wall-clock deadline must terminate the isolated process tree');
   // Embedders run their own checks behind the same boundary, but only modules of the runtime.
-  assert.equal(runIsolated('module', { module: 'js_normalizer.mjs', export: 'normalizeJs', args: ['var a=1'] }).code.trim(), 'var a = 1;');
-  for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'js_normalizer.mjs', export: 'a.b' }]) {
+  assert.equal(runIsolated('module', { module: 'deterministic_lifter.mjs', export: 'liftDeterministic', args: ['var a=!0'] }).code, 'var a = true;');
+  for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'deterministic_lifter.mjs', export: 'a.b' }]) {
     assert.throws(() => runIsolated('module', { ...bad, args: [] }), /invalid_module_call/);
   }
   // An embedder's own module runs from the directory it binds; nothing beside that directory is visible.

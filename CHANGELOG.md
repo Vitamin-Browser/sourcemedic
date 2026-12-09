@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (service) / js-ast 0.1.0-alpha.0
+
+- The service's JS normalizer (`service/src/js_normalizer.mjs`) is gone. The `normalized-map` path now uses the new shared package `@vitamin-browser/js-ast` (`js-ast/`), the engine Sliverback and Vitamin run on, with `protectedRenameBindings` and `holdSourceRegions: true`. Stringified functions are still printed exactly as shipped. The normalized text now follows that engine:
+  - Reserved words and builtins keep bracket form (`o["default"]`).
+  - Error recovery is on when parsing.
+  - Input that cannot be parsed is returned as shipped rather than beautified.
+- The service declares `devLinks` and has `npm run dev:link` / `dev:unlink` / `dev:status`, like Sliverback and Vitamin, so it can run against the in-repo `js-ast/`. CI links the in-repo `js-ast/` before the service tests.
+
 ## 0.1.0-alpha.3 (client) / service 0.1.0-alpha.1
 
 - Limits only guard against catastrophically large input, and fail loudly. The service maps any

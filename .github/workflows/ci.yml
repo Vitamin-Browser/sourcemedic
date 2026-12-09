@@ -74,6 +74,10 @@ jobs:
         run: |
           npm ci
           python -m pip install -r requirements.txt pytest
+      - name: Test against the in-repo js-ast
+        run: |
+          npm ci --prefix js-ast
+          cd service && npm run dev:link
       - name: Node runtime tests
         working-directory: service
         run: npm test

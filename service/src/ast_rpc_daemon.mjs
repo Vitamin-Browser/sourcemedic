@@ -5,7 +5,8 @@
  * per line on stdout. Methods are the `case` labels of `handle` below.
  */
 import readline from 'node:readline';
-import { normalizeJs } from './js_normalizer.mjs';
+import { normalizeJs } from '@vitamin-browser/js-ast';
+import { protectedRenameBindings } from './rename_hazards.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
 import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, serveFiles, makeEntry, fingerprint, FINGERPRINT_VERSION, nestedFunctions, adoptNames, fileKey } from './unit_fingerprint.mjs';
@@ -174,7 +175,10 @@ async function dispatch(method, params = {}) {
       }
       const lifted = liftDeterministic(code, { simplify: true, normalizeCf: true, liftJsx: true });
       const workCode = lifted.ok && lifted.changed ? lifted.code : code;
-      const norm = normalizeJs(workCode, { sourceMap: true, sourceFileName: params.file || 'shipped.js' });
+      // Source text the program reads (a stringified function) is printed exactly as shipped; the rest
+      // is normalized around it.
+      const norm = normalizeJs(workCode, { sourceMap: true, sourceFileName: params.file || 'shipped.js',
+        hazards: protectedRenameBindings, holdSourceRegions: true });
       const finalCode = norm.ok ? norm.code : workCode;
       const vpath = params.virtual_path || 'src/app.js';
       const normChain = deobfMap && deobfuscated ? [{ code, map: deobfMap }] : null;
