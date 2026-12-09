@@ -257,6 +257,7 @@ Full schemas and authentication details: [OpenAPI 3.1 spec](docs/openapi.json) Â
 | Path | Contents |
 | --- | --- |
 | `index.js`, `app.js`, `cli.js` | `@vitamin-browser/sourcemedic` npm package (typed HTTP client, app collector/writer, CLI) |
+| `js-ast/` | `@vitamin-browser/js-ast` npm package: the JavaScript normalizer, scope-safe renamer and shipped-map builder shared by SourceMedic, Sliverback and Vitamin |
 | `service/` | Python + Node.js restoration service, Layer-1 lifters, static/differential verifiers, Bubblewrap sandbox, Dockerfile, Compose |
 | `benchmarks/` | Wide Bench corpus builder, baseline agent toolkit, grader, chart script, and aggregate results |
 | `research/` | Athelas training pipelines, dataset builders, and evaluations sharing `service/src/` |

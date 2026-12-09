@@ -1,0 +1,108 @@
+name: npm publish (js-ast)
+
+# Publishes js-ast/ as @vitamin-browser/js-ast on a js-ast-v<version> tag via npm Trusted Publishing
+# (configure once on npmjs.com: package settings -> Trusted Publisher -> GitHub Actions,
+# organization Vitamin-Browser, repository sourcemedic, workflow npm-publish-js-ast.yml).
+# Prerelease versions go to `next`.
+on:
+  push:
+    branches: [main]
+    tags: ['js-ast-v*']
+    paths:
+      - '.github/workflows/npm-publish-js-ast.yml'
+      - 'js-ast/**'
+  workflow_dispatch:
+    inputs:
+      dist_tag_version:
+        description: 'Move a dist-tag instead of verifying: the published version to point it at (e.g. 0.1.0-alpha.0)'
+        required: false
+        default: ''
+      dist_tag:
+        description: 'The dist-tag to move'
+        required: false
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.event_name != 'workflow_dispatch' || inputs.dist_tag_version == ''
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: ['22', '24']
+    defaults:
+      run:
+        working-directory: js-ast
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm pack --dry-run
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/js-ast-v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: js-ast
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Validate release tag
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_REF_NAME" != "js-ast-v$version" ]]; then
+            echo "::error::Release tag must be js-ast-v$version"
+            exit 1
+          fi
+          case "$version" in
+            *-*) echo 'NPM_DIST_TAG=next' >> "$GITHUB_ENV" ;;
+            *) echo 'NPM_DIST_TAG=latest' >> "$GITHUB_ENV" ;;
+          esac
+      - name: Publish with npm Trusted Publishing
+        run: npx --yes npm@latest publish --provenance --access public --tag "$NPM_DIST_TAG"
+
+  # Moving a dist-tag (e.g. `latest` off 0.0.0-placeholder.0) needs 2FA from a terminal; through
+  # Trusted Publishing it needs none. Run from the Actions tab or
+  # `gh workflow run npm-publish-js-ast.yml -f dist_tag_version=<version> -f dist_tag=latest`.
+  dist-tag:
+    if: github.event_name == 'workflow_dispatch' && inputs.dist_tag_version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Move the dist-tag with npm Trusted Publishing
+        env:
+          VERSION: ${{ inputs.dist_tag_version }}
+          TAG: ${{ inputs.dist_tag }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+          [[ "$TAG" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::not a dist-tag: $TAG"; exit 1; }
+          npx --yes npm@latest dist-tag add "@vitamin-browser/js-ast@$VERSION" "$TAG"
+          npx --yes npm@latest dist-tag ls @vitamin-browser/js-ast

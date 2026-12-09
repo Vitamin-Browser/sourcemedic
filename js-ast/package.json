@@ -1,0 +1,55 @@
+{
+  "name": "@vitamin-browser/js-ast",
+  "version": "0.1.0-alpha.0",
+  "description": "Shared JavaScript AST engine of SourceMedic, Sliverback and Vitamin: structural normalization, scope-safe renaming with exact Source Map v3, and shipped-asset maps",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "src/*.js",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "keywords": [
+    "javascript",
+    "ast",
+    "babel",
+    "normalize",
+    "deminify",
+    "rename",
+    "source-maps"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Vitamin-Browser/sourcemedic.git",
+    "directory": "js-ast"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@babel/generator": "^8.1.4",
+    "@babel/parser": "^8.1.3",
+    "@babel/traverse": "^8.1.4",
+    "@babel/types": "^8.1.3",
+    "@jridgewell/gen-mapping": "0.3.13",
+    "@jridgewell/remapping": "^2.3.5",
+    "@jridgewell/sourcemap-codec": "^1.6.0",
+    "@jridgewell/trace-mapping": "^0.3.31",
+    "magic-string": "^1.4.5"
+  }
+}

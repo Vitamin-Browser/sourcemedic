@@ -30,6 +30,26 @@ jobs:
       - run: npm test
       - run: npm pack --dry-run
 
+  js-ast:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22', '24']
+    defaults:
+      run:
+        working-directory: js-ast
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm pack --dry-run
+
   service:
     runs-on: ubuntu-24.04
     steps:
