@@ -14,7 +14,10 @@ const { VISITOR_KEYS } = require('../../service/node_modules/@babel/types');
 const { TraceMap, decodedMappings } = require('../../service/node_modules/@jridgewell/trace-mapping');
 
 const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
-const ROOT_DIR = path.join(REPO_ROOT, '.local/sourcemedic-wave8-oss');
+const corpusArgIdx = process.argv.indexOf('--corpus-dir');
+const ROOT_DIR = corpusArgIdx >= 0 && process.argv[corpusArgIdx + 1]
+  ? path.resolve(REPO_ROOT, process.argv[corpusArgIdx + 1])
+  : path.join(REPO_ROOT, '.local/sourcemedic-wave8-oss');
 
 const PURE_JS_PARSE_OPTS = {
   sourceType: 'unambiguous',
@@ -193,7 +196,35 @@ function extractPairsFromMap({ code, map, assetName, repo, profile, isObfuscated
   return pairs;
 }
 
-const manifest = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'manifest.json'), 'utf8'));
+let manifest;
+const manPath = path.join(ROOT_DIR, 'manifest.json');
+if (fs.existsSync(manPath)) {
+  manifest = JSON.parse(fs.readFileSync(manPath, 'utf8'));
+} else {
+  const acq = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'acquisition_manifest.json'), 'utf8'));
+  const pkgs = [];
+  for (const p of (acq.packages || [])) {
+    if (!p.ok || !p.slug) continue;
+    const pkgDir = path.join(ROOT_DIR, p.slug);
+    const vRoot = path.join(pkgDir, 'variants');
+    if (!fs.existsSync(vRoot)) continue;
+    const variants = {};
+    for (const prof of fs.readdirSync(vRoot)) {
+      const pDir = path.join(vRoot, prof);
+      if (!fs.statSync(pDir).isDirectory()) continue;
+      const files = fs.readdirSync(pDir);
+      const jsFile = files.find((f) => f.endsWith('.js') && !f.endsWith('.map'));
+      const mapFile = jsFile && files.includes(`${jsFile}.map`) ? `${jsFile}.map` : files.find((f) => f.endsWith('.js.map'));
+      if (jsFile && mapFile) {
+        variants[prof] = { asset: path.join('variants', prof, jsFile), map: path.join('variants', prof, mapFile) };
+      }
+    }
+    if (Object.keys(variants).length) {
+      pkgs.push({ slug: p.slug, repo: p.repo || `npm__${p.slug}`, domain: p.domain || 'unknown', variants });
+    }
+  }
+  manifest = { packages: pkgs };
+}
 const items = [];
 let totalPairs = 0;
 let totalVariants = 0;
