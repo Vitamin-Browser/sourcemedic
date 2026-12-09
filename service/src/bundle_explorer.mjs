@@ -218,6 +218,27 @@ export function discoverUnits(ast) {
   return {units, exports, imports};
 }
 
+export function detectWebpackRuntimeRole(code) {
+  const s = String(code || '');
+  if (!s || s.length > 2600) return null;
+  if (/\{\s*exports\s*:\s*\{\s*\}\s*\}/.test(s) && /\breturn\s+[a-zA-Z_$][\w$]*\[[a-zA-Z_$][\w$]*\]\s*\([^)]*\.exports/.test(s)) {
+    return 'webpack_require: loads and caches Webpack modules by numeric ID';
+  }
+  if (/Object\.defineProperty\s*\([^,]+,[^,]+,\s*\{\s*enumerable\s*:\s*(?:!0|true)\s*,\s*get\s*:/.test(s) && /for\s*\(\s*(?:var|let|const)\s+\w+\s+in\s+/.test(s)) {
+    return 'webpack_define_exports: defines enumerable getter properties on module exports (o.d)';
+  }
+  if (/Object\.prototype\.hasOwnProperty\.call\s*\(/.test(s) && s.length < 180) {
+    return 'webpack_has_own_prop: Object.prototype.hasOwnProperty wrapper (o.o)';
+  }
+  if (/Symbol\.toStringTag/.test(s) && /__esModule/.test(s)) {
+    return 'webpack_make_namespace: marks exports object with __esModule (o.r)';
+  }
+  if (/webpackChunk/.test(s) && /splice|push|installedChunks/.test(s)) {
+    return 'webpack_chunk_loader: JSONP async chunk registration & installation callback';
+  }
+  return null;
+}
+
 export class BundleContextEngine {
   /**
    * @param {string | Record<string, string>} input - single chunk string or `{filename: code}` bundle map
@@ -1408,11 +1429,13 @@ export class BundleContextEngine {
       }
     }
 
+    const wpRole = detectWebpackRuntimeRole(u.code);
     return {
       unit_id: u.id,
       file: u.file,
       emitted_name: u.name,
       compiled_signature: u.signature,
+      ...(wpRole ? {webpack_runtime_role: wpRole} : {}),
       exports: exportsOfUnit,
       connected_names: connectedNames,
       ...(Object.keys(enclosingBindings).length ? {enclosing_bindings: enclosingBindings} : {}),
@@ -1432,6 +1455,61 @@ export class BundleContextEngine {
         ? {app_context_header: appHeader}
         : {}),
     };
+  }
+
+  /**
+   * Return metadata for mangled local ESM import bindings (`import { t as y } from "./PercentageChart-BpId3ijo.js"`)
+   * so the restorer can safely rename their local aliases via `callee_hints` or descriptive single-chunk stems
+   * while preserving the imported export key and module specifier verbatim.
+   */
+  getMangledImports() {
+    const countBySource = new Map();
+    for (const [, info] of this.imports.entries()) {
+      if (info?.source) countBySource.set(info.source, (countBySource.get(info.source) || 0) + 1);
+    }
+    const out = [];
+    for (const [local, info] of this.imports.entries()) {
+      if (!local || !info?.source) continue;
+      if (local.length > 2 && !/^_[0-9a-zA-Z]$/.test(local)) continue;
+      const base = info.source.split('/').pop() || '';
+      const cleanStem = base
+        .replace(/\.[cm]?[jt]sx?$/i, '')
+        .replace(/[-.][A-Za-z0-9_]{6,12}$/, '')
+        .replace(/[^A-Za-z0-9_$]/g, '');
+      const genericStem = /^(?:index|chunk|vendor|web|main|app|common|shared|runtime|polyfill|helpers?|utils?|pluginvueexporthelper)$/i.test(cleanStem);
+      const validStem = /^[A-Za-z_$][A-Za-z0-9_$]{2,}$/.test(cleanStem) && !genericStem;
+      out.push({
+        local,
+        imported: info.imported || 'default',
+        source: info.source,
+        clean_stem: validStem ? cleanStem : null,
+        single_from_chunk: (countBySource.get(info.source) || 0) === 1,
+      });
+    }
+    return out;
+  }
+
+  /** Detect compiled frontend framework idioms (Vue 3 SFC, SolidJS, React, Webpack 5 runtime). */
+  detectFrameworkHints() {
+    const hints = [];
+    const allSources = [...this.imports.values()].map(i => String(i?.source || ''));
+    const allCode = Object.values(this.files || {}).join('\n');
+    const hasVueHelper = allSources.some(s => /vue|export-helper/i.test(s))
+      || /\b(?:_createElementVNode|_createElementBlock|_openBlock|_toDisplayString|defineComponent)\b/.test(allCode)
+      || (/\(\s*[a-zA-Z_$][\w$]*\(\)\s*,\s*[a-zA-Z_$][\w$]*\(\s*["'](?:div|span|section|button|form|ul|li|table)["']/.test(allCode)
+        && /\b(?:mixins|components|computed|methods|props)\s*:/.test(allCode));
+    if (hasVueHelper) {
+      hints.push('Vue 3 compiled SFC/component: `(openBlock(), createElementBlock(tag, props, children))` renders VNodes, top-level `{ class/id/style }` objects are `_hoisted_*` static VNode props, and `toDisplayString(...)` interpolates template text.');
+    }
+    const hasSolid = allSources.some(s => /solid-js/i.test(s))
+      || (/\b(?:createSignal|createMemo|createEffect|delegateEvents)\b/.test(allCode) && /\(\s*["']<[a-z]+[\s>]/i.test(allCode));
+    if (hasSolid) {
+      hints.push('SolidJS compiled component: `template("<html>")` clones static DOM nodes, reactive getters are invoked as `signal()`, and `insert`/`memo`/`effect` bind reactive DOM updates.');
+    }
+    if (/\bwebpackChunk/.test(allCode) || /\bObject\.prototype\.hasOwnProperty\.call\b/.test(allCode) && /\.d\s*=\s*\([^)]*\)\s*=>/.test(allCode)) {
+      hints.push('Webpack 5 bundle/chunk: `o.d` defines ESM export getters, `o.o` is `hasOwnProperty`, `o.r` marks `__esModule`, `o.e` loads async chunks, and numbered properties `{ 123(module, exports, require) {} }` are Webpack module factories.');
+    }
+    return hints;
   }
 
   /** Summary metrics for the indexed bundle graph. */

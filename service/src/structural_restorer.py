@@ -1131,6 +1131,7 @@ class StructuralRestorer:
         wave_started = time.monotonic()
         budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 210.0)
         waves_done = 0
+        unit_wave_index: dict[str, int] = {}
         while dirty:
             if waves_done > 0 and budget_s > 0 and (time.monotonic() - wave_started) >= budget_s:
                 stats["budget_cutoff"] += 1
@@ -1231,6 +1232,7 @@ class StructuralRestorer:
 
                 cluster_gain = bool(newly_named_types)
                 for uid in unit_ids:
+                    unit_wave_index.setdefault(uid, waves_done)
                     if record(cid, uid, assessed[uid]):
                         cluster_gain = True
                     if tier_of(assessed[uid]) != first_tiers[uid]:
@@ -1277,6 +1279,164 @@ class StructuralRestorer:
                                     if target not in cids_done:
                                         cids_done.add(target)
                                         wake(target, cid, 2.0, {"direction": "bottom_up", "from": u["emitted_name"], "from_unit": uid, "restored": restored_u})
+
+        # Targeted Top-Down Refinement Pass:
+        # Early bottom-up leaf helpers often had only mangled caller names in Pass-1 and picked generic
+        # names (`helper`, `compute`, `process`, `format`, etc.). Now that their callers have been restored
+        # in later waves, re-run up to 4 high-impact leaf clusters with restored caller names & context,
+        # accepting updates ONLY when verification tier is preserved/improved and naming becomes more specific.
+        _GENERIC_UNIT_NAMES = frozenset({
+            "fn", "func", "function", "helper", "util", "utils", "handler", "handle",
+            "process", "compute", "calculate", "calc", "run", "exec", "execute", "apply",
+            "update", "render", "init", "setup", "format", "parse", "create", "build",
+            "make", "get", "set", "getvalue", "setvalue", "transform", "convert",
+            "check", "validate", "action", "callback", "cb", "item", "data", "obj",
+            "val", "value", "result", "main", "entry", "wrapper", "noop",
+        })
+        enable_td_refine = os.environ.get("SOURCEMEDIC_TOP_DOWN_REFINE", "1").strip().lower() not in ("0", "false", "no")
+        if enable_td_refine and waves_done >= 2 and (budget_s <= 0 or (time.monotonic() - wave_started) < budget_s * 0.80):
+            refine_cands: list[tuple[int, str, dict[str, list[str]]]] = []
+            for cid, pk in packs_by_cid.items():
+                pk_units = pk.get("units") or []
+                if not pk_units:
+                    continue
+                unit_callers_map: dict[str, list[str]] = {}
+                score = 0
+                for u in pk_units:
+                    uid = u["unit_id"]
+                    u_wave = unit_wave_index.get(uid, 999)
+                    cur_name = str((unit_known.get(uid) or {}).get("restored_name") or u.get("emitted_name") or "")
+                    cur_tier = tier_of(unit_results.get(uid) or {})
+                    is_weak_name = (
+                        len(cur_name) <= 2
+                        or cur_name.lower() in _GENERIC_UNIT_NAMES
+                        or cur_tier in ("names_only", "original")
+                    )
+                    if not is_weak_name:
+                        continue
+                    later_callers: list[str] = []
+                    for caller_uid in callers_of_uid.get(uid, ()):
+                        if unit_wave_index.get(caller_uid, 0) <= u_wave:
+                            continue
+                        cname = str((unit_known.get(caller_uid) or {}).get("restored_name") or "")
+                        if len(cname) >= 4 and cname.lower() not in _GENERIC_UNIT_NAMES and cname not in later_callers:
+                            later_callers.append(cname)
+                    if later_callers:
+                        unit_callers_map[uid] = later_callers[:5]
+                        score += len(later_callers) + (2 if cur_tier in ("names_only", "original") else 1)
+                if unit_callers_map:
+                    refine_cands.append((score, cid, unit_callers_map))
+            refine_cands.sort(key=lambda x: (-x[0], x[1]))
+            td_picked = refine_cands[:4]
+            if td_picked:
+                td_items: list[tuple[str, dict[str, Any], dict[str, list[str]]]] = []
+                for _sc, cid, u_callers in td_picked:
+                    pk_td = prompt_pack(
+                        packs_by_cid[cid],
+                        rewritten={k: v["code"] for k, v in unit_results.items()},
+                        callee_votes=callee_hints_store,
+                        callee_votes_by_uid=callee_hints_by_uid,
+                        known_connected=known_connected,
+                        unit_known=unit_known,
+                        unit_spans=unit_spans,
+                        known_prop_names=known_prop_names,
+                        inbox=[{"direction": "top_down_refine", "restored_callers": u_callers}],
+                    )
+                    for u in pk_td.get("units") or []:
+                        uid = u["unit_id"]
+                        if uid in u_callers:
+                            u["top_down_refine_note"] = (
+                                f"Callers now restored as {', '.join(u_callers[uid])}; "
+                                "replace any generic helper/param/property names with specific domain names matching these callers."
+                            )
+                    td_items.append((cid, pk_td, u_callers))
+                # Run top-down refinement clusters sequentially or in a small pool
+                if len(td_items) == 1:
+                    td_results = [(td_items[0][2], process_cluster(td_items[0][0], td_items[0][1]))]
+                else:
+                    with ThreadPoolExecutor(max_workers=min(3, len(td_items))) as pool:
+                        td_results = list(pool.map(lambda it: (it[2], process_cluster(it[0], it[1])), td_items))
+                for u_callers, res in td_results:
+                    cid = res["cid"]
+                    parsed = res["parsed"]
+                    assessed = res["assessed"]
+                    stats["model_calls"] += res["calls"]
+                    stats["repair_calls"] += res["repairs"]
+                    stats["prompt_tokens"] += res["prompt_tokens"]
+                    stats["tokens"] += res["tokens"]
+                    for uid in res["unit_ids"]:
+                        if uid not in u_callers:
+                            continue
+                        new_a = assessed.get(uid)
+                        old_a = unit_results.get(uid) or {}
+                        if not new_a:
+                            continue
+                        new_tier = tier_of(new_a)
+                        old_tier = tier_of(old_a)
+                        if TIER_RANK[new_tier] < TIER_RANK[old_tier]:
+                            continue
+                        emitted = next((u["emitted_name"] for u in res["units"] if u["unit_id"] == uid), "")
+                        new_name = str((new_a.get("own_renames") or {}).get(emitted) or new_a.get("pred_name") or "")
+                        old_name = str((unit_known.get(uid) or {}).get("restored_name") or emitted)
+                        old_is_generic = len(old_name) <= 2 or old_name.lower() in _GENERIC_UNIT_NAMES
+                        new_is_specific = len(new_name) >= 4 and new_name.lower() not in _GENERIC_UNIT_NAMES and new_name != old_name
+                        more_locals = (
+                            len(new_a.get("local_renames") or {}) + len(new_a.get("own_renames") or {})
+                            > len(old_a.get("local_renames") or {}) + len(old_a.get("own_renames") or {})
+                        )
+                        if TIER_RANK[new_tier] > TIER_RANK[old_tier] or (old_is_generic and new_is_specific) or more_locals:
+                            if record(cid, uid, new_a):
+                                stats["top_down_refined_units"] = stats.get("top_down_refined_units", 0) + 1
+                    # Also absorb any newly discovered family property names from top-down refinement
+                    for fid, raw_pname in (parsed.get("property_names") or {}).items():
+                        finfo = family_info.get(str(fid))
+                        pname = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
+                        if finfo and isinstance(pname, str) and re.fullmatch(r"[A-Za-z_$][\w$]*", pname) and pname != finfo["key"]:
+                            if str(fid) not in known_prop_names:
+                                orig_k = finfo["key"]
+                                u_occs = finfo.get("unit_occs") or {}
+                                if u_occs:
+                                    for f_uid, occs in u_occs.items():
+                                        property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
+                                            "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                        }
+                                else:
+                                    property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+                                known_prop_names[str(fid)] = pname
+                                known_prop_rank[str(fid)] = 3
+
+        # Apply safe local renames for mangled ESM import bindings (`import { t as y } from "./PercentageChart-BpId3ijo.js"`)
+        # using model `callee_hints` (rank 2) or descriptive single-specifier chunk stems (rank 1).
+        # `applyScopedRenames` preserves the imported export key & module specifier verbatim and verifies whole-file equivalence.
+        for imp_meta in (prep.get("mangled_imports") or []):
+            local = str(imp_meta.get("local") or "")
+            if not local or name_to_uids.get(local):
+                continue
+            target_name: str | None = None
+            target_rank = 1
+            votes = callee_hints_store.get(local) or []
+            if votes:
+                vote_counts: dict[str, int] = {}
+                for v in votes:
+                    cand = str((v.get("name") if isinstance(v, dict) else v) or "").strip()
+                    if len(cand) >= 3 and cand != local and re.fullmatch(r"[A-Za-z_$][\w$]*", cand):
+                        vote_counts[cand] = vote_counts.get(cand, 0) + 1
+                if vote_counts:
+                    target_name = sorted(vote_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+                    target_rank = 2
+            if not target_name and imp_meta.get("single_from_chunk") and imp_meta.get("clean_stem"):
+                stem = str(imp_meta["clean_stem"])
+                if len(stem) >= 3 and stem != local and re.fullmatch(r"[A-Za-z_$][\w$]*", stem):
+                    target_name = stem
+                    target_rank = 1
+            if target_name:
+                symbol_renames.setdefault(f"imp|{local}", {
+                    "key": f"imp|{local}",
+                    "unit": None,
+                    "from": local,
+                    "to": target_name,
+                    "rank": target_rank,
+                })
 
         # Collect DOM/UI triggers from units that invoke external callees/globals so `restore_app`
         # propagates inherited DOM triggers into provider files in subsequent waves.

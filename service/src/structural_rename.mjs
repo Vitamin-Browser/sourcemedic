@@ -708,6 +708,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
   const everyName = new Set();
   const shorthandAt = new Set();
   const exportShortAt = new Set();
+  const importShortAt = new Set();
   traverse(ast, {
     Program(path) { program = path; },
     Scopable(path) { if (!path.isProgram()) scopes.push(path.scope); },
@@ -718,6 +719,11 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
       if (id.type === 'Identifier') shorthandAt.add(id.start);
     },
     ExportSpecifier(path) { if (path.node.local.start === path.node.exported.start) exportShortAt.add(path.node.local.start); },
+    ImportSpecifier(path) {
+      if (path.node.imported?.type === 'Identifier' && path.node.local.start === path.node.imported.start) {
+        importShortAt.add(path.node.local.start);
+      }
+    },
     'Identifier|JSXIdentifier'(path) {
       everyName.add(path.node.name);
       if (path.isReferencedIdentifier() && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
@@ -854,9 +860,11 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
       }
     }
     for (const node of ids) {
-      // Shorthands keep their key: `{a}` -> `{a: total}`, `{a = 1}` -> `{a: total = 1}`, `export {a}` -> `export {total as a}`.
+      // Shorthands keep their key: `{a}` -> `{a: total}`, `{a = 1}` -> `{a: total = 1}`,
+      // `export {a}` -> `export {total as a}`, `import {a} from "x"` -> `import {a as total} from "x"`.
       if (shorthandAt.has(node.start)) editId(node, from, `${from}: ${to}`);
       else if (exportShortAt.has(node.start)) editId(node, from, `${to} as ${from}`);
+      else if (importShortAt.has(node.start)) editId(node, from, `${from} as ${to}`);
       else editId(node, from, to);
     }
   }
@@ -2016,6 +2024,68 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
   const importsByFile = files.map(() => []);
   const exportsByFile = files.map(() => []);
   const callSitesByFile = files.map(() => new Map()); // symName -> [snippet]
+  const webpackModExports = new Map(); // modId -> { fileIdx, exports: Map(exportKey -> localName) }
+  const webpackRequiresByFile = files.map(() => []); // [{ modId, localVar }]
+
+  const extractWebpackModTable = (objExpr, fileIdx) => {
+    if (!t.isObjectExpression(objExpr)) return;
+    for (const prop of objExpr.properties || []) {
+      let modId = null;
+      let fnNode = null;
+      if (t.isObjectMethod(prop)) {
+        modId = t.isNumericLiteral(prop.key) ? String(prop.key.value)
+          : t.isStringLiteral(prop.key) ? prop.key.value
+          : t.isIdentifier(prop.key) && !prop.computed ? prop.key.name : null;
+        fnNode = prop;
+      } else if (t.isObjectProperty(prop) && (t.isFunctionExpression(prop.value) || t.isArrowFunctionExpression(prop.value))) {
+        modId = t.isNumericLiteral(prop.key) ? String(prop.key.value)
+          : t.isStringLiteral(prop.key) ? prop.key.value
+          : t.isIdentifier(prop.key) && !prop.computed ? prop.key.name : null;
+        fnNode = prop.value;
+      }
+      if (!modId || !fnNode || !fnNode.body) continue;
+      const reqParam = t.isIdentifier(fnNode.params?.[2]) ? fnNode.params[2].name : null;
+      const expParam = t.isIdentifier(fnNode.params?.[1]) ? fnNode.params[1].name : null;
+      const modExports = new Map();
+      // Walk statements inside this module factory to find `o.d(t, { a: () => fn })` and `var c = o(1)`.
+      const walkBody = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (t.isCallExpression(node)) {
+          const c = node.callee;
+          if (reqParam && t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.object, { name: reqParam })
+              && t.isIdentifier(c.property, { name: 'd' }) && node.arguments.length >= 2
+              && (!expParam || t.isIdentifier(node.arguments[0], { name: expParam }))
+              && t.isObjectExpression(node.arguments[1])) {
+            for (const ep of node.arguments[1].properties || []) {
+              if (!t.isObjectProperty(ep)) continue;
+              const ek = t.isIdentifier(ep.key) && !ep.computed ? ep.key.name : t.isStringLiteral(ep.key) ? ep.key.value : null;
+              let targetLocal = null;
+              if (t.isArrowFunctionExpression(ep.value) && t.isIdentifier(ep.value.body)) targetLocal = ep.value.body.name;
+              else if ((t.isArrowFunctionExpression(ep.value) || t.isFunctionExpression(ep.value)) && t.isBlockStatement(ep.value.body)) {
+                const ret = ep.value.body.body.find((s) => t.isReturnStatement(s));
+                if (ret && t.isIdentifier(ret.argument)) targetLocal = ret.argument.name;
+              }
+              if (ek && targetLocal) modExports.set(ek, targetLocal);
+            }
+          }
+        }
+        if (t.isVariableDeclarator(node) && t.isIdentifier(node.id) && t.isCallExpression(node.init)
+            && reqParam && t.isIdentifier(node.init.callee, { name: reqParam }) && node.init.arguments.length === 1) {
+          const arg0 = node.init.arguments[0];
+          const reqId = t.isNumericLiteral(arg0) ? String(arg0.value) : t.isStringLiteral(arg0) ? arg0.value : null;
+          if (reqId) webpackRequiresByFile[fileIdx].push({ modId: reqId, localVar: node.id.name });
+        }
+        for (const k of Object.keys(node)) {
+          if (k === 'loc' || k === 'start' || k === 'end') continue;
+          const v = node[k];
+          if (Array.isArray(v)) { for (const el of v) walkBody(el); }
+          else if (v && typeof v === 'object' && v.type) walkBody(v);
+        }
+      };
+      walkBody(fnNode.body);
+      if (!webpackModExports.has(modId)) webpackModExports.set(modId, { fileIdx, exports: modExports });
+    }
+  };
 
   for (let i = 0; i < files.length; i++) {
     const code = String(files[i]?.code || '');
@@ -2066,8 +2136,27 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
         const local = t.isIdentifier(d) ? d.name : (d?.id?.name || 'default');
         exportsByFile[i].push({ exported: 'default', local });
       },
+      VariableDeclarator(p) {
+        // Inline Webpack module table: `var e = { 564(e,t,o){...} }`
+        if (t.isObjectExpression(p.node.init) && p.node.init.properties.length > 0) {
+          const hasWpMod = p.node.init.properties.some((pr) =>
+            (t.isObjectMethod(pr) && (t.isNumericLiteral(pr.key) || t.isStringLiteral(pr.key)) && pr.params.length >= 2)
+            || (t.isObjectProperty(pr) && (t.isNumericLiteral(pr.key) || t.isStringLiteral(pr.key))
+              && (t.isFunctionExpression(pr.value) || t.isArrowFunctionExpression(pr.value)) && pr.value.params.length >= 2)
+          );
+          if (hasWpMod) extractWebpackModTable(p.node.init, i);
+        }
+      },
       CallExpression(p) {
         const callee = p.node.callee;
+        // Webpack 5 async chunk push: `(self.webpackChunk...).push([[chunkId], { modId(e,t,o){...} }])`
+        if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'push' })
+            && p.node.arguments.length >= 1 && t.isArrayExpression(p.node.arguments[0])) {
+          const arrEl = p.node.arguments[0].elements || [];
+          if (arrEl.length >= 2 && t.isArrayExpression(arrEl[0]) && t.isObjectExpression(arrEl[1])) {
+            extractWebpackModTable(arrEl[1], i);
+          }
+        }
         let sym = null;
         if (t.isIdentifier(callee)) sym = callee.name;
         else if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.object) && t.isIdentifier(callee.property)) {
@@ -2170,6 +2259,36 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
           for (const snip of snips) {
             if (crossFileCallers[provIdx][provLocal].length < 6) {
               crossFileCallers[provIdx][provLocal].push({ from_file: paths[consumerIdx], imported_as: imp.local, snippet: snip });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Cross-chunk Webpack 5 async chunk links (`var c = o(1)` -> `webpackChunk.push([[80], { 1(...) { o.d(t, { a: () => fn }) } }])`).
+  for (const consumerIdx of editableIndices) {
+    for (const req of webpackRequiresByFile[consumerIdx]) {
+      const prov = webpackModExports.get(req.modId);
+      if (!prov || prov.fileIdx === consumerIdx) continue;
+      const provIdx = prov.fileIdx;
+      addEdge(consumerIdx, provIdx);
+      for (const [expKey, provLocal] of prov.exports.entries()) {
+        const callSym = `${req.localVar}.${expKey}`;
+        esLinks.push({
+          consumer_file: consumerIdx,
+          provider_file: provIdx,
+          consumer_local: callSym,
+          exported: expKey,
+          provider_local: provLocal,
+          webpack_mod_id: req.modId,
+        });
+        const snips = callSitesByFile[consumerIdx].get(callSym) || [];
+        if (snips.length) {
+          if (!crossFileCallers[provIdx][provLocal]) crossFileCallers[provIdx][provLocal] = [];
+          for (const snip of snips) {
+            if (crossFileCallers[provIdx][provLocal].length < 6) {
+              crossFileCallers[provIdx][provLocal].push({ from_file: paths[consumerIdx], imported_as: callSym, snippet: snip });
             }
           }
         }

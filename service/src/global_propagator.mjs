@@ -223,17 +223,19 @@ export class GlobalBeliefPropagator {
       }
     }
 
-    // List unresolved internal callees explicitly so callers can propose top-down `calleeHints`!
+    // List unresolved internal callees AND mangled ESM imports explicitly so callers can propose top-down `callee_hints`!
     const unambiguous = (name) => (this.engine.byName.get(name) || []).length <= 1;
     const calleesToName = [];
     for (const c of (base.callees || [])) {
       const st = unambiguous(c.emitted) ? this.engine.symbolTable.get(c.emitted) : null;
       if (st?.pinned || (st?.verified && st.layer >= 2)) continue;
-      if (!c.unit_id && !this.engine.byName.has(c.emitted)) continue;
+      const isMangledImport = Boolean(c.imported_from && (c.emitted.length <= 2 || /^_[0-9a-zA-Z]$/.test(c.emitted)));
+      if (!c.unit_id && !this.engine.byName.has(c.emitted) && !isMangledImport) continue;
       const priorHint = unambiguous(c.emitted) ? this.engine.symbolTable.getTopDownConsensus(c.emitted) : null;
       calleesToName.push({
         ...(c.unit_id ? {unit_id: c.unit_id} : {}),
         emitted: c.emitted,
+        ...(isMangledImport ? {imported_from: c.imported_from, imported_name: c.imported_name} : {}),
         compiled_signature: c.compiled_signature || null,
         snippet: c.snippet || null,
         strings: c.strings || [],
@@ -267,7 +269,7 @@ export class GlobalBeliefPropagator {
   /**
    * Partition target units into cohesive, token-bounded translation clusters within each module.
    */
-  buildTranslationClusters({maxClusterUnits = 6, maxClusterChars = 12000} = {}) {
+  buildTranslationClusters({maxClusterUnits = 8, maxClusterChars = 15000} = {}) {
     const orderedUnits = this.engine
       .getBottomUpUnits({functionsOnly: this.functionsOnly})
       .filter(u => !isObfuscatorScaffoldingUnit(u) && !identifyCompilerHelper(u.code));
@@ -280,8 +282,8 @@ export class GlobalBeliefPropagator {
       const members = mod.unitIds.filter(uid => targetIds.has(uid));
       if (!members.length) continue;
       const modChars = members.reduce((s, uid) => s + (this.engine.units.get(uid)?.code?.length || 0), 0);
-      // Keep small single-module apps (<=10 units, <=10KB) together in one cohesive cluster.
-      const effMaxUnits = (members.length <= 10 && modChars <= 10000) ? Math.max(maxClusterUnits, members.length) : maxClusterUnits;
+      // Keep small single-module apps (<=12 units, <=12KB) together in one cohesive cluster.
+      const effMaxUnits = (members.length <= 12 && modChars <= 12000) ? Math.max(maxClusterUnits, members.length) : maxClusterUnits;
 
       // Sort members by anchorPriority descending so roots/DOM-listeners lead each cluster!
       const ranked = [...members].sort((a, b) => {
@@ -327,9 +329,9 @@ export class GlobalBeliefPropagator {
             queue.push(nid);
           }
         }
-        // For compact modules (<=10 units, <=10KB), include remaining disconnected module siblings
+        // For compact modules (<=12 units, <=12KB), include remaining disconnected module siblings
         // so helper + entry units share full context in one joint pass.
-        if (members.length <= 10 && modChars <= 10000 && picked.length < effMaxUnits) {
+        if (members.length <= 12 && modChars <= 12000 && picked.length < effMaxUnits) {
           for (const remId of ranked) {
             if (!unassigned.has(remId) || picked.length >= effMaxUnits) continue;
             const ru = this.engine.units.get(remId);
@@ -411,6 +413,7 @@ export class GlobalBeliefPropagator {
         emitted_name: u.name,
         code: prior ? prior.code : u.code,
         compiled_signature: u.signature,
+        ...(ctx.webpack_runtime_role ? {webpack_runtime_role: ctx.webpack_runtime_role} : {}),
         exports: ctx.exports,
         strings_in_unit: ctx.strings_in_unit,
         dom_event_triggers: ctx.dom_event_triggers,
@@ -424,6 +427,7 @@ export class GlobalBeliefPropagator {
     });
 
     const appHeader = this.engine.domEventGraph ? this.engine.domEventGraph.getAppContextHeader() : null;
+    const frameworkHints = typeof this.engine.detectFrameworkHints === 'function' ? this.engine.detectFrameworkHints() : [];
     const totalBundleChars = Object.values(this.engine.files || {}).reduce((s, c) => s + String(c || '').length, 0);
     const entryContext = [];
     if (totalBundleChars <= 16384) {
@@ -438,6 +442,7 @@ export class GlobalBeliefPropagator {
       cluster_id: clusterRec.id,
       module: mod ? {id: mod.id, path: mod.path, summary: mod.summary, exports: mod.exports} : null,
       app_context_header: appHeader,
+      ...(frameworkHints.length ? {framework_hints: frameworkHints} : {}),
       dom_event_triggers: clusterDomTriggers,
       latent_types: [...latentTypeMap.values()],
       units: unitPacks,

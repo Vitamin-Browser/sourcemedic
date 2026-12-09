@@ -118,6 +118,10 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         + (f"summary: {mod['summary']}\n" if mod.get("summary") else "")
     )
 
+    fw_hints = cluster_pack.get("framework_hints") or []
+    if fw_hints:
+        sections.append("## Framework / Bundler Pattern Hints\n" + "\n".join(f"- {h}" for h in fw_hints[:4]))
+
     dom_trigs = cluster_pack.get("dom_event_triggers") or []
     if dom_trigs:
         lines = []
@@ -162,7 +166,7 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
 
     ext_callees = cluster_pack.get("external_callees_to_name") or []
     if ext_callees:
-        sections.append("## Unresolved External Callees (propose `callee_hints`)\n" + _compact_json(ext_callees[:10], 2400))
+        sections.append("## Unresolved External Callees (propose `callee_hints`)\n" + _compact_json(ext_callees[:16], 3000))
 
     unit_blocks: list[str] = []
     for u in cluster_pack.get("units") or []:
@@ -193,6 +197,10 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
             meta["top_down_hint"] = u["incoming_top_down_hints"]
         if u.get("exported_as"):
             meta["exported_as"] = u["exported_as"]
+        if u.get("webpack_runtime_role"):
+            meta["webpack_runtime_role"] = u["webpack_runtime_role"]
+        if u.get("top_down_refine_note"):
+            meta["top_down_refine_note"] = u["top_down_refine_note"]
         if mode == "rename_manifest" and u.get("literal_previews"):
             meta["literal_previews"] = u["literal_previews"]
 

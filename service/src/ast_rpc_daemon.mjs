@@ -503,6 +503,7 @@ async function dispatch(method, params = {}) {
         known_names: knownNames,
         library_files: libraryFiles,
         export_names: prop.partition.exportNames || {},
+        mangled_imports: typeof engine.getMangledImports === 'function' ? engine.getMangledImports() : [],
         known_stats: known.stats ? { ...known.stats, prior_units: priorUnits, nested_named: Object.keys(knownNames).length } : null,
       };
     }

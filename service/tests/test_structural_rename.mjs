@@ -443,3 +443,42 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(lCtx.caller_context_2hop?.length >= 1, `expected 2-hop caller context on leaf helper: ${JSON.stringify(lCtx.caller_context_2hop)}`);
   console.log('PASS Vite/Rollup _seedAnchors, chunk hints, and 2-hop caller context verified');
 }
+
+// v9: applyScopedRenames safely renames mangled ESM import local bindings (aliased & shorthand) while preserving imported keys.
+{
+  const { applyScopedRenames, checkWholeFile } = await import('../src/structural_rename.mjs');
+  const orig = [
+    'import { t as y, l } from "./PercentageChart-BpId3ijo.js";',
+    'export function render(v) { return l("div", y(v)); }',
+  ].join('\n');
+  const r = applyScopedRenames(orig, [
+    { key: 'imp|y', from: 'y', to: 'PercentageChart', rank: 1 },
+    { key: 'imp|l', from: 'l', to: 'createVNode', rank: 2 },
+  ]);
+  assert.ok(r.ok, `expected applyScopedRenames ok: ${JSON.stringify(r)}`);
+  assert.ok(r.code.includes('import { t as PercentageChart, l as createVNode } from "./PercentageChart-BpId3ijo.js"'), `unexpected import rewrite: ${r.code}`);
+  assert.ok(r.code.includes('createVNode("div", PercentageChart(v))'), `expected renamed call sites: ${r.code}`);
+  const chk = checkWholeFile(orig, r.code);
+  assert.ok(chk.ok, `expected checkWholeFile ok after import local rename: ${JSON.stringify(chk)}`);
+  console.log('PASS applyScopedRenames safely renames aliased & shorthand ESM import locals');
+}
+
+// v9: analyzeAppCrossFileGraph links Webpack 5 async chunks (`webpackChunk.push`) and BundleContextEngine detects framework/runtime hints.
+{
+  const { analyzeAppCrossFileGraph } = await import('../src/structural_rename.mjs');
+  const { BundleContextEngine, detectWebpackRuntimeRole } = await import('../src/bundle_explorer.mjs');
+  const entry = '(()=>{var e={564(e,t,o){var c=o(1);function render(){return c.a(42)}window.go=render}};const t={};function o(s){const n=t[s];if(void 0!==n)return n.exports;const r=t[s]={exports:{}};return e[s](r,r.exports,o),r.exports}o(564)})();';
+  const shared = '(self.webpackChunk=self.webpackChunk||[]).push([[80],{1(t,o,e){function doubleVal(x){return x*2}e.d(o,{a:()=>doubleVal})}}]);';
+  const graph = analyzeAppCrossFileGraph([
+    { path: 'entry.js', code: entry, editable: true },
+    { path: 'shared.js', code: shared, editable: true },
+  ]);
+  assert.ok(graph.es_links.some((lk) => lk.consumer_file === 0 && lk.provider_file === 1 && lk.provider_local === 'doubleVal'), `expected webpack chunk link: ${JSON.stringify(graph.es_links)}`);
+  assert.ok(graph.cross_file_callers[1]?.doubleVal?.length >= 1, `expected cross-file caller snippet into webpack chunk: ${JSON.stringify(graph.cross_file_callers)}`);
+  assert.deepEqual(graph.file_waves, [[0], [1]], `expected consumer-first wave [[0],[1]], got ${JSON.stringify(graph.file_waves)}`);
+  assert.ok(detectWebpackRuntimeRole('function o(s){const n=t[s];if(void 0!==n)return n.exports;const r=t[s]={exports:{}};return e[s](r,r.exports,o),r.exports}')?.startsWith('webpack_require'));
+  const vueEng = new BundleContextEngine('import { t as y } from "./PercentageChart-BpId3ijo.js"; import { a, b } from "./_plugin-vue_export-helper-abc123.js"; export const comp = { mixins: [y], render() { return (a(), b("div", null, "hi")); } };');
+  assert.ok(vueEng.getMangledImports().some((m) => m.local === 'y' && m.clean_stem === 'PercentageChart' && m.single_from_chunk), `expected mangled import stem: ${JSON.stringify(vueEng.getMangledImports())}`);
+  assert.ok(vueEng.detectFrameworkHints().some((h) => h.includes('Vue 3')), `expected Vue 3 framework hint: ${JSON.stringify(vueEng.detectFrameworkHints())}`);
+  console.log('PASS Webpack 5 async chunk linking, mangled import metadata, and Vue 3/Webpack hints verified');
+}
