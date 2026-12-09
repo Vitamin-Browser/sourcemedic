@@ -1286,12 +1286,10 @@ class StructuralRestorer:
         # in later waves, re-run up to 4 high-impact leaf clusters with restored caller names & context,
         # accepting updates ONLY when verification tier is preserved/improved and naming becomes more specific.
         _GENERIC_UNIT_NAMES = frozenset({
-            "fn", "func", "function", "helper", "util", "utils", "handler", "handle",
-            "process", "compute", "calculate", "calc", "run", "exec", "execute", "apply",
-            "update", "render", "init", "setup", "format", "parse", "create", "build",
-            "make", "get", "set", "getvalue", "setvalue", "transform", "convert",
-            "check", "validate", "action", "callback", "cb", "item", "data", "obj",
-            "val", "value", "result", "main", "entry", "wrapper", "noop",
+            "fn", "func", "function", "helper", "util", "utils", "handler",
+            "process", "compute", "calculate", "calc", "run", "exec", "execute",
+            "action", "callback", "cb", "item", "data", "obj",
+            "val", "value", "result", "wrapper", "noop",
         })
         enable_td_refine = os.environ.get("SOURCEMEDIC_TOP_DOWN_REFINE", "1").strip().lower() not in ("0", "false", "no")
         if enable_td_refine and waves_done >= 2 and (budget_s <= 0 or (time.monotonic() - wave_started) < budget_s * 0.80):
@@ -1331,9 +1329,11 @@ class StructuralRestorer:
             if td_picked:
                 td_items: list[tuple[str, dict[str, Any], dict[str, list[str]]]] = []
                 for _sc, cid, u_callers in td_picked:
+                    # Keep original lifted unit code (`rewritten={}`) so `process_cluster` assesses
+                    # against original mangled bindings and `own_renames`/`local_renames` stay anchored!
                     pk_td = prompt_pack(
                         packs_by_cid[cid],
-                        rewritten={k: v["code"] for k, v in unit_results.items()},
+                        rewritten={},
                         callee_votes=callee_hints_store,
                         callee_votes_by_uid=callee_hints_by_uid,
                         known_connected=known_connected,
@@ -1430,6 +1430,10 @@ class StructuralRestorer:
                     target_name = stem
                     target_rank = 1
             if target_name:
+                # Preserve uppercase first letter when original local binding was capitalized
+                # (prevents JSX component `<Ne />` from becoming intrinsic lowercase `<canvas />`).
+                if local[0].isupper() and target_name[0].islower():
+                    target_name = target_name[0].upper() + target_name[1:]
                 symbol_renames.setdefault(f"imp|{local}", {
                     "key": f"imp|{local}",
                     "unit": None,

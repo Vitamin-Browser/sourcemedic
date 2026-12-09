@@ -1472,10 +1472,14 @@ export class BundleContextEngine {
       if (!local || !info?.source) continue;
       if (local.length > 2 && !/^_[0-9a-zA-Z]$/.test(local)) continue;
       const base = info.source.split('/').pop() || '';
-      const cleanStem = base
+      const rawStem = base
         .replace(/\.[cm]?[jt]sx?$/i, '')
-        .replace(/[-.][A-Za-z0-9_]{6,12}$/, '')
-        .replace(/[^A-Za-z0-9_$]/g, '');
+        .replace(/[-.][A-Za-z0-9_]{6,12}$/, '');
+      const stemParts = rawStem.split(/[^A-Za-z0-9_$]+/).filter(Boolean);
+      const isUpperLocal = /^[A-Z]/.test(local);
+      const cleanStem = stemParts
+        .map((p, idx) => (idx === 0 && !isUpperLocal ? p : p[0].toUpperCase() + p.slice(1)))
+        .join('');
       const genericStem = /^(?:index|chunk|vendor|web|main|app|common|shared|runtime|polyfill|helpers?|utils?|pluginvueexporthelper)$/i.test(cleanStem);
       const validStem = /^[A-Za-z_$][A-Za-z0-9_$]{2,}$/.test(cleanStem) && !genericStem;
       out.push({

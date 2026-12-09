@@ -799,7 +799,12 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
   const adjusted = {};
   const wantedOf = new Map();
   for (const [binding, pool] of pools) {
-    const [wanted] = [...pool.votes].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+    let [wanted] = [...pool.votes].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+    // Preserve React JSX component capitalization: `<Ne />` must stay PascalCase, never lowercase `<canvas />`.
+    const usedAsJsxTag = binding.referencePaths.some((rp) => rp.isJSXIdentifier() && (rp.parentPath?.isJSXOpeningElement() || rp.parentPath?.isJSXClosingElement()));
+    if (usedAsJsxTag && /^[A-Z]/.test(binding.identifier.name) && /^[a-z]/.test(wanted)) {
+      wanted = wanted[0].toUpperCase() + wanted.slice(1);
+    }
     wantedOf.set(binding, wanted);
     setName(binding, taken(binding, wanted) ? fresh(wanted) : wanted);
   }
