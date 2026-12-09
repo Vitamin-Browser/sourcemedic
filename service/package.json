@@ -1,6 +1,6 @@
 {
   "name": "@vitamin-browser/sourcemedic-service",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "SourceMedic verification service engine: source-map, deobfuscation and equivalence/runtime-parity checks (Node) plus the Python map service and HTTP server",
   "license": "MIT",
   "repository": {

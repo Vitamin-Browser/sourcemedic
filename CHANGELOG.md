@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (service) / js-ast 0.1.0-alpha.0
+## service 0.1.0-alpha.2 / js-ast 0.1.0-alpha.0 (2026-12-09)
 
 - The service's JS normalizer (`service/src/js_normalizer.mjs`) is gone. The `normalized-map` path now uses the new shared package `@vitamin-browser/js-ast` (`js-ast/`), the engine Sliverback and Vitamin run on, with `protectedRenameBindings` and `holdSourceRegions: true`. Stringified functions are still printed exactly as shipped. The normalized text now follows that engine:
   - Reserved words and builtins keep bracket form (`o["default"]`).
