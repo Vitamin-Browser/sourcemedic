@@ -849,12 +849,15 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         outModules.push({ id: 'mod_entry', path: fallbackPath, code: eCode, _slices: eSlices });
       }
     }
-    // If slicing units out of compound statements or enclosing wrappers (IIFEs, Webpack module tables)
-    // left any unparseable module or hoisted nested closures out of their lexical scope (when no
-    // original library files need separate display), keep the intact single-file view so closures,
-    // runtime execution, and source map coverage all stay 100% sound.
+    // If slicing units out of compound statements, enclosing wrappers (IIFEs, Webpack module tables),
+    // or ES module files with `import`/`export` bindings left any unparseable module or broke lexical/
+    // module scope (when no original library files need separate display), keep the intact single-file
+    // view so closures, ESM imports/exports, runtime execution, and source map coverage all stay sound.
     const hasLibrary = outModules.some((m) => m.library);
-    if (outModules.some(m => !m.library && !safeParseAst(m.code)) || (slicedNestedUnit && !hasLibrary)) {
+    const isEsmModule = (displayAst?.program?.body || []).some(
+      (stmt) => stmt.type === 'ImportDeclaration' || String(stmt.type || '').startsWith('Export'),
+    );
+    if (outModules.some(m => !m.library && !safeParseAst(m.code)) || ((slicedNestedUnit || isEsmModule) && !hasLibrary)) {
       outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
     } else if (outModules.length > 1) {
       for (const m of outModules) {
