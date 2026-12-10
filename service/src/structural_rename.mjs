@@ -136,17 +136,27 @@ function rebindGlobals(candCode, candToOrig) {
   return print(ast);
 }
 
+const SYNTHETIC_WRAPPER_IDS = new Set(['__SM_Class__', '__SM_Base__']);
+
 function assignedFunctionUnitOwnName(ast) {
   const first = ast?.program?.body?.[0];
   if (
     first?.type === 'ExpressionStatement' &&
     first.expression?.type === 'AssignmentExpression' &&
     first.expression.operator === '=' &&
-    first.expression.left?.type === 'Identifier' &&
-    (first.expression.right?.type === 'ArrowFunctionExpression' ||
-      first.expression.right?.type === 'FunctionExpression')
+    first.expression.left?.type === 'Identifier'
   ) {
-    return first.expression.left.name;
+    const rhs = first.expression.right;
+    if (
+      rhs?.type === 'ArrowFunctionExpression' ||
+      rhs?.type === 'FunctionExpression' ||
+      rhs?.type === 'ClassExpression' ||
+      rhs?.type === 'ObjectExpression' ||
+      rhs?.type === 'CallExpression' ||
+      (rhs?.type === 'NewExpression' && rhs.callee?.type === 'ClassExpression')
+    ) {
+      return first.expression.left.name;
+    }
   }
   return null;
 }
@@ -156,7 +166,7 @@ function splitRenames(origToCand, kinds, origCode = null) {
   const callee = {};
   const assignedOwn = origCode ? assignedFunctionUnitOwnName(parse(origCode)) : null;
   for (const [from, to] of origToCand) {
-    if (from === to) continue;
+    if (from === to || SYNTHETIC_WRAPPER_IDS.has(from) || SYNTHETIC_WRAPPER_IDS.has(to)) continue;
     if (kinds.get(from) === 'program' || (assignedOwn && from === assignedOwn)) own[from] = to;
     else if (kinds.get(from) === 'free') callee[from] = to;
   }
@@ -1509,6 +1519,13 @@ export function extractUnitIdentifiers(origCode) {
   else if (firstStmt?.type === 'VariableDeclaration' && firstStmt.declarations[0]?.init &&
     (firstStmt.declarations[0].init.type === 'FunctionExpression' || firstStmt.declarations[0].init.type === 'ArrowFunctionExpression')) {
     rootFn = firstStmt.declarations[0].init;
+  } else if (firstStmt?.type === 'ClassDeclaration' && firstStmt.id?.name === '__SM_Class__' && firstStmt.body?.body?.length === 1) {
+    const m = firstStmt.body.body[0];
+    if (m?.type === 'ClassMethod') rootFn = m;
+  } else if (firstStmt?.type === 'ExpressionStatement' && firstStmt.expression?.type === 'ObjectExpression' && firstStmt.expression.properties?.length === 1) {
+    const p = firstStmt.expression.properties[0];
+    if (p?.type === 'ObjectMethod') rootFn = p;
+    else if (p?.type === 'ObjectProperty' && (p.value?.type === 'FunctionExpression' || p.value?.type === 'ArrowFunctionExpression')) rootFn = p.value;
   }
   if (rootFn) {
     for (const p of rootFn.params || []) {
@@ -1544,7 +1561,7 @@ export function extractUnitIdentifiers(origCode) {
 
   traverse(ast, {
     Program(path) {
-      const progEntries = Object.entries(path.scope.bindings || {});
+      const progEntries = Object.entries(path.scope.bindings || {}).filter(([n]) => !SYNTHETIC_WRAPPER_IDS.has(n));
       own = progEntries[0]?.[0] || assignedFunctionUnitOwnName(ast);
       // Multi-declaration top-level `__top_*` chunks bind multiple module/script vars in one unit.
       // Expose all of them in `ordered_bindings` and `locals` so manifest mode names every one.
@@ -1567,6 +1584,7 @@ export function extractUnitIdentifiers(origCode) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
       const name = path.node.name;
+      if (SYNTHETIC_WRAPPER_IDS.has(name)) return;
       const b = bindingOfIdentifier(path);
       if (!b) {
         if (!COMMON_GLOBALS.has(name) && name !== own && !outerSet.has(name)) {
@@ -1628,12 +1646,12 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
 
   traverse(ast, {
     Program(path) {
-      const names = Object.keys(path.scope.bindings || {});
+      const names = Object.keys(path.scope.bindings || {}).filter((n) => !SYNTHETIC_WRAPPER_IDS.has(n));
       ownName = names[0] || null;
       for (const n of names) progBindingNames.add(n);
       if (!ownName && progBindingNames.size === 0) {
         const assignedOwn = assignedFunctionUnitOwnName(ast);
-        if (assignedOwn) {
+        if (assignedOwn && !SYNTHETIC_WRAPPER_IDS.has(assignedOwn)) {
           ownName = assignedOwn;
           progBindingNames.add(assignedOwn);
         }
@@ -1643,6 +1661,7 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
       if (!(path.isBindingIdentifier() || path.isReferencedIdentifier())) return;
       if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
       const name = path.node.name;
+      if (SYNTHETIC_WRAPPER_IDS.has(name)) return;
       const b = bindingOfIdentifier(path);
       if (!b) {
         if (!progBindingNames.has(name)) freeRefs.add(name);
@@ -2022,15 +2041,48 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
  * from editable shared classic globals (which can be jointly renamed across all editable scripts),
  * and produces consumer-first topological file waves for cross-file belief propagation.
  */
-export function analyzeAppCrossFileGraph(files = [], html = '') {
+export function analyzeAppCrossFileGraph(files = [], html = '', unitSpansByFile = []) {
   const paths = files.map((f, i) => String(f?.path || `file_${i}.js`));
   const editableIndices = [];
   const globalsByFile = [];
   const importsByFile = files.map(() => []);
   const exportsByFile = files.map(() => []);
   const callSitesByFile = files.map(() => new Map()); // symName -> [snippet]
-  const webpackModExports = new Map(); // modId -> { fileIdx, exports: Map(exportKey -> localName) }
+  const webpackModExports = new Map(); // modId -> { fileIdx, modStart, modEnd, exports: Map(exportKey -> localName) }
   const webpackRequiresByFile = files.map(() => []); // [{ modId, localVar }]
+
+  const summarizeUnitPreview = (sp) => {
+    if (!sp || typeof sp.code !== 'string') return null;
+    const raw = sp.code.replace(/\s+/g, ' ').trim();
+    const retKeys = [];
+    const retRe = /\breturn\s*\{([^}]{1,220})\}/g;
+    let m;
+    while ((m = retRe.exec(raw)) !== null && retKeys.length < 8) {
+      const kRe = /([A-Za-z_$][\w$]*)\s*:/g;
+      let km;
+      while ((km = kRe.exec(m[1])) !== null && retKeys.length < 8) {
+        if (!retKeys.includes(km[1])) retKeys.push(km[1]);
+      }
+    }
+    return {
+      unit_id: sp.id,
+      preview: raw.slice(0, 220),
+      ...(retKeys.length ? { return_keys: retKeys } : {}),
+    };
+  };
+
+  const resolveProviderUnit = (provIdx, provLocal, modSpan = null) => {
+    const spansObj = Array.isArray(unitSpansByFile) ? unitSpansByFile[provIdx] : null;
+    if (!spansObj || !provLocal) return null;
+    const all = Object.values(spansObj).filter((sp) => sp && sp.name === provLocal);
+    if (!all.length) return null;
+    if (modSpan && Number.isInteger(modSpan.start) && Number.isInteger(modSpan.end)) {
+      const inMod = all.find((sp) => sp.start >= modSpan.start && sp.end <= modSpan.end);
+      if (inMod) return inMod;
+    }
+    const topScoped = all.find((sp) => String(sp.scope || '').endsWith('::0'));
+    return topScoped || all[0];
+  };
 
   const extractWebpackModTable = (objExpr, fileIdx) => {
     if (!t.isObjectExpression(objExpr)) return;
@@ -2088,7 +2140,14 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
         }
       };
       walkBody(fnNode.body);
-      if (!webpackModExports.has(modId)) webpackModExports.set(modId, { fileIdx, exports: modExports });
+      if (!webpackModExports.has(modId)) {
+        webpackModExports.set(modId, {
+          fileIdx,
+          modStart: fnNode.start ?? null,
+          modEnd: fnNode.end ?? null,
+          exports: modExports,
+        });
+      }
     }
   };
 
@@ -2243,6 +2302,8 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
 
   // ES module import edges + cross-file caller snippets for exported bindings.
   const esLinks = [];
+  const crossFileCallersByUid = files.map(() => ({})); // fileIdx -> { providerUnitId: [{ from_file, imported_as, snippet }] }
+  const providerPreviewsByFile = files.map(() => ({})); // consumerFileIdx -> { consumerSym: { provider_file, provider_path, ... } }
   for (const consumerIdx of editableIndices) {
     for (const imp of importsByFile[consumerIdx]) {
       const provIdx = imp.target_file;
@@ -2250,21 +2311,36 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
       addEdge(consumerIdx, provIdx);
       const matchExp = exportsByFile[provIdx].find((e) => e.exported === imp.imported);
       const provLocal = matchExp?.local || imp.imported;
+      const provSpan = resolveProviderUnit(provIdx, provLocal, null);
+      const provUid = provSpan?.id || null;
+      const provPrev = summarizeUnitPreview(provSpan);
       esLinks.push({
         consumer_file: consumerIdx,
         provider_file: provIdx,
         consumer_local: imp.local,
         exported: imp.imported,
         provider_local: provLocal,
+        ...(provUid ? { provider_unit_id: provUid } : {}),
+        ...(provPrev ? { provider_preview: provPrev } : {}),
       });
+      if (imp.local && provPrev) {
+        providerPreviewsByFile[consumerIdx][imp.local] = {
+          provider_file: provIdx,
+          provider_path: paths[provIdx],
+          exported: imp.imported,
+          provider_local: provLocal,
+          ...provPrev,
+        };
+      }
       if (provLocal && imp.local) {
         const snips = callSitesByFile[consumerIdx].get(imp.local) || [];
         if (snips.length) {
           if (!crossFileCallers[provIdx][provLocal]) crossFileCallers[provIdx][provLocal] = [];
+          if (provUid && !crossFileCallersByUid[provIdx][provUid]) crossFileCallersByUid[provIdx][provUid] = [];
           for (const snip of snips) {
-            if (crossFileCallers[provIdx][provLocal].length < 6) {
-              crossFileCallers[provIdx][provLocal].push({ from_file: paths[consumerIdx], imported_as: imp.local, snippet: snip });
-            }
+            const entry = { from_file: paths[consumerIdx], imported_as: imp.local, snippet: snip };
+            if (crossFileCallers[provIdx][provLocal].length < 6) crossFileCallers[provIdx][provLocal].push(entry);
+            if (provUid && crossFileCallersByUid[provIdx][provUid].length < 6) crossFileCallersByUid[provIdx][provUid].push(entry);
           }
         }
       }
@@ -2278,25 +2354,59 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
       if (!prov || prov.fileIdx === consumerIdx) continue;
       const provIdx = prov.fileIdx;
       addEdge(consumerIdx, provIdx);
+      const modSpan = Number.isInteger(prov.modStart) && Number.isInteger(prov.modEnd)
+        ? { start: prov.modStart, end: prov.modEnd }
+        : null;
+      const modExportPreviews = {};
       for (const [expKey, provLocal] of prov.exports.entries()) {
         const callSym = `${req.localVar}.${expKey}`;
+        const provSpan = resolveProviderUnit(provIdx, provLocal, modSpan);
+        const provUid = provSpan?.id || null;
+        const provPrev = summarizeUnitPreview(provSpan);
         esLinks.push({
           consumer_file: consumerIdx,
           provider_file: provIdx,
+          consumer_var: req.localVar,
           consumer_local: callSym,
           exported: expKey,
           provider_local: provLocal,
           webpack_mod_id: req.modId,
+          ...(provUid ? { provider_unit_id: provUid } : {}),
+          ...(modSpan ? { provider_mod_span: modSpan } : {}),
+          ...(provPrev ? { provider_preview: provPrev } : {}),
         });
+        if (provPrev) {
+          providerPreviewsByFile[consumerIdx][callSym] = {
+            provider_file: provIdx,
+            provider_path: paths[provIdx],
+            webpack_mod_id: req.modId,
+            exported: expKey,
+            provider_local: provLocal,
+            ...provPrev,
+          };
+          modExportPreviews[expKey] = provPrev.return_keys?.length
+            ? { return_keys: provPrev.return_keys, preview: provPrev.preview.slice(0, 140) }
+            : provPrev.preview.slice(0, 140);
+        }
         const snips = callSitesByFile[consumerIdx].get(callSym) || [];
         if (snips.length) {
           if (!crossFileCallers[provIdx][provLocal]) crossFileCallers[provIdx][provLocal] = [];
+          if (provUid && !crossFileCallersByUid[provIdx][provUid]) crossFileCallersByUid[provIdx][provUid] = [];
           for (const snip of snips) {
-            if (crossFileCallers[provIdx][provLocal].length < 6) {
-              crossFileCallers[provIdx][provLocal].push({ from_file: paths[consumerIdx], imported_as: callSym, snippet: snip });
-            }
+            const entry = { from_file: paths[consumerIdx], imported_as: callSym, snippet: snip };
+            if (crossFileCallers[provIdx][provLocal].length < 6) crossFileCallers[provIdx][provLocal].push(entry);
+            if (provUid && crossFileCallersByUid[provIdx][provUid].length < 6) crossFileCallersByUid[provIdx][provUid].push(entry);
           }
         }
+      }
+      if (req.localVar && Object.keys(modExportPreviews).length) {
+        providerPreviewsByFile[consumerIdx][req.localVar] = {
+          provider_file: provIdx,
+          provider_path: paths[provIdx],
+          webpack_mod_id: req.modId,
+          kind: 'webpack_module_namespace',
+          exports: modExportPreviews,
+        };
       }
     }
   }
@@ -2327,6 +2437,8 @@ export function analyzeAppCrossFileGraph(files = [], html = '') {
     shared_editable_globals: sharedEditableGlobals,
     es_links: esLinks,
     cross_file_callers: crossFileCallers,
+    cross_file_callers_by_uid: crossFileCallersByUid,
+    provider_previews_by_file: providerPreviewsByFile,
     file_waves: fileWaves,
     script_globals_by_file: globalsByFile,
   };

@@ -214,7 +214,13 @@ class StructuralRestorer:
         # back to `rename_manifest` automatically on repair turns for any unit that drifts or
         # leaves minified/disambiguated bindings untouched!).
         for u in pack.get("units") or []:
-            if u.get("elide_map") or "__top_" in str(u.get("unit_id") or ""):
+            ids = u.get("identifiers") or {}
+            if (
+                u.get("elide_map")
+                or "__top_" in str(u.get("unit_id") or "")
+                or len(str(u.get("code") or "")) >= 3200
+                or len(ids.get("ordered_bindings") or []) >= 18
+            ):
                 return "rename_manifest"
         return "rewrite"
 
@@ -403,20 +409,24 @@ class StructuralRestorer:
         app_families = app_props.get("families") or []
         by_file_unit_props = app_props.get("byFileUnit") or []
         cross_callers_by_file = app_graph.get("cross_file_callers") or []
+        cross_callers_by_uid_by_file = app_graph.get("cross_file_callers_by_uid") or []
+        provider_previews_by_file = app_graph.get("provider_previews_by_file") or []
         es_links = app_graph.get("es_links") or []
         shared_editable_globals = app_graph.get("shared_editable_globals") or []
         shared_global_names = {g["name"] for g in shared_editable_globals if isinstance(g, dict) and g.get("name")}
         readonly_globals = set(app_graph.get("readonly_globals") or [])
         file_waves = app_graph.get("file_waves") or [[i for i in range(len(assets)) if preps[i].get("ok")]]
 
-        # Cross-file belief state propagated across waves (consumers -> providers).
+        # Cross-file belief state propagated across waves (consumers -> providers -> consumer refinement).
         ctxs: list[dict[str, Any]] = [
             {"ok": False, "error": preps[i].get("error") or "structural_prepare_failed"}
             for i in range(len(assets))
         ]
         app_known_symbols: dict[str, dict[str, Any]] = {}
         app_callee_votes_by_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        app_callee_votes_by_file_uid: dict[int, dict[str, list[dict[str, Any]]]] = {}
         app_dom_triggers_by_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
+        app_dom_triggers_by_file_uid: dict[int, dict[str, list[dict[str, Any]]]] = {}
         app_known_props: dict[str, str] = {}
         app_inbox_notes: list[dict[str, Any]] = []
         links_by_consumer: dict[int, list[dict[str, Any]]] = {}
@@ -431,6 +441,7 @@ class StructuralRestorer:
         def _recover_one(i: int) -> tuple[int, dict[str, Any]]:
             a = assets[i]
             ext_votes = dict(app_callee_votes_by_file.get(i) or {})
+            ext_votes_uid = dict(app_callee_votes_by_file_uid.get(i) or {})
             return i, self.recover_asset(
                 a["code"],
                 filename=a.get("filename") or "app.js",
@@ -441,11 +452,15 @@ class StructuralRestorer:
                 prep=preps[i],
                 external_connected=dict(app_known_symbols),
                 external_callee_votes=ext_votes,
+                external_callee_votes_by_uid=ext_votes_uid,
                 external_prop_names=dict(app_known_props),
                 external_prop_families=app_families,
                 external_by_unit_props=by_file_unit_props[i] if i < len(by_file_unit_props) else None,
                 cross_file_callers=cross_callers_by_file[i] if i < len(cross_callers_by_file) else None,
+                cross_file_callers_by_uid=cross_callers_by_uid_by_file[i] if i < len(cross_callers_by_uid_by_file) else None,
+                cross_file_provider_previews=provider_previews_by_file[i] if i < len(provider_previews_by_file) else None,
                 cross_file_dom_triggers=app_dom_triggers_by_file.get(i),
+                cross_file_dom_triggers_by_uid=app_dom_triggers_by_file_uid.get(i),
                 external_inbox=list(app_inbox_notes[-6:]),
             )
 
@@ -472,7 +487,8 @@ class StructuralRestorer:
                                     {"name": rec["restored_name"], "role": rec.get("summary") or f"from {fname}"}
                                 )
                         app_inbox_notes.append({"from_file": fname, "symbol": sym, "restored_name": rec["restored_name"]})
-                # 2. Propagate consumer `callee_hints` across ES import edges & shared globals into provider files.
+                # 2. Propagate consumer `callee_hints` across ES/Webpack import edges & shared globals into provider files
+                #    (keyed by exact `provider_unit_id` when available so colliding Webpack module names never mix!).
                 for sym, votes in (c.get("discovered_callee_hints") or {}).items():
                     if not votes:
                         continue
@@ -483,7 +499,11 @@ class StructuralRestorer:
                     for lk in links_by_consumer.get(i, []):
                         if lk.get("consumer_local") == sym and lk.get("provider_local"):
                             prov_fi = int(lk["provider_file"])
-                            app_callee_votes_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], []).extend(votes)
+                            prov_uid = lk.get("provider_unit_id")
+                            if prov_uid:
+                                app_callee_votes_by_file_uid.setdefault(prov_fi, {}).setdefault(prov_uid, []).extend(votes)
+                            else:
+                                app_callee_votes_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], []).extend(votes)
                 # 3. Propagate cross-file property names so downstream files converge on the same key names.
                 for k, v in (c.get("discovered_props") or {}).items():
                     if isinstance(v, str) and v.strip():
@@ -492,7 +512,7 @@ class StructuralRestorer:
                 for tid, trec in ((c.get("assemble") or {}).get("type_registry") or {}).get("types", {}).items():
                     if isinstance(trec, dict) and trec.get("name"):
                         app_inbox_notes.append({"from_file": fname, "type": tid, "name": trec["name"]})
-                # 5. Propagate DOM/UI event triggers across ES links and shared globals into provider files.
+                # 5. Propagate DOM/UI event triggers across ES/Webpack links and shared globals into provider files.
                 for sym, trig_list in (c.get("discovered_callee_dom_triggers") or {}).items():
                     if not trig_list:
                         continue
@@ -503,11 +523,95 @@ class StructuralRestorer:
                                 for tr in trig_list:
                                     dst.append({**tr, "via_caller": f"[{fname}] {tr.get('via_caller') or ''}".strip()})
                     for lk in links_by_consumer.get(i, []):
-                        if lk.get("consumer_local") == sym and lk.get("provider_local"):
+                        if (lk.get("consumer_local") == sym or lk.get("consumer_var") == sym) and lk.get("provider_local"):
                             prov_fi = int(lk["provider_file"])
-                            dst = app_dom_triggers_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], [])
+                            prov_uid = lk.get("provider_unit_id")
+                            if prov_uid:
+                                dst = app_dom_triggers_by_file_uid.setdefault(prov_fi, {}).setdefault(prov_uid, [])
+                            else:
+                                dst = app_dom_triggers_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], [])
                             for tr in trig_list:
                                 dst.append({**tr, "via_caller": f"[{fname}] {tr.get('via_caller') or ''}".strip()})
+
+        # Bidirectional Pass 2 (Providers -> Consumers):
+        # Now that provider chunks have verified restored names for their exported functions/classes,
+        # propagate those concrete names BACK into consumer files:
+        #   1) Synchronize mangled ESM import locals (`import { a as x }`) directly with provider names.
+        #   2) Run a targeted cross-file refinement pass on consumer clusters referencing newly-named
+        #      ESM or Webpack 5 provider exports (`c.a`, `s.b`, etc.), keeping original lifted code
+        #      anchored and ratcheting strictly on verification tier & binding coverage.
+        if es_links:
+            for consumer_fi, links in links_by_consumer.items():
+                c_ctx = ctxs[consumer_fi] if 0 <= consumer_fi < len(ctxs) else None
+                if not c_ctx or not c_ctx.get("ok"):
+                    continue
+                resolved_imports: dict[str, dict[str, Any]] = {}
+                wp_namespaces: dict[str, dict[str, Any]] = {}
+                esm_sync_renames: dict[str, str] = {}
+                for lk in links:
+                    prov_fi = int(lk["provider_file"])
+                    p_ctx = ctxs[prov_fi] if 0 <= prov_fi < len(ctxs) else None
+                    if not p_ctx or not p_ctx.get("ok"):
+                        continue
+                    prov_uid = lk.get("provider_unit_id")
+                    prov_local = str(lk.get("provider_local") or "")
+                    prov_rec = None
+                    if prov_uid:
+                        prov_rec = (p_ctx.get("unit_known") or {}).get(prov_uid)
+                    if not prov_rec and prov_local:
+                        prov_rec = (p_ctx.get("discovered_symbols") or {}).get(prov_local)
+                    rname = str((prov_rec or {}).get("restored_name") or "").strip()
+                    if len(rname) < 3 or rname == prov_local or not re.fullmatch(r"[A-Za-z_$][\w$]*", rname):
+                        continue
+                    p_fname = assets[prov_fi].get("filename") or f"asset_{prov_fi}.js"
+                    c_local = str(lk.get("consumer_local") or "")
+                    c_var = str(lk.get("consumer_var") or "")
+                    summary = (prov_rec or {}).get("summary")
+                    if c_local:
+                        resolved_imports[c_local] = {
+                            "restored_name": rname,
+                            "from_file": p_fname,
+                            **({"webpack_mod_id": lk["webpack_mod_id"]} if lk.get("webpack_mod_id") else {}),
+                            **({"summary": summary} if summary else {}),
+                        }
+                    if lk.get("webpack_mod_id") and c_var:
+                        ns = wp_namespaces.setdefault(c_var, {
+                            "kind": "webpack_module_namespace",
+                            "from_file": p_fname,
+                            "webpack_mod_id": lk["webpack_mod_id"],
+                            "exports": {},
+                        })
+                        ns["exports"][str(lk.get("exported") or "")] = rname
+                    elif not lk.get("webpack_mod_id") and c_local and len(c_local) <= 2:
+                        sync_name = rname
+                        if c_local[0].isupper() and sync_name[0].islower():
+                            sync_name = sync_name[0].upper() + sync_name[1:]
+                        esm_sync_renames[c_local] = sync_name
+
+                # 1) Synchronize mangled ESM import local bindings from verified provider names.
+                if esm_sync_renames:
+                    sym_map = c_ctx.get("symbol_renames_map")
+                    if isinstance(sym_map, dict):
+                        for orig_imp, sync_name in esm_sync_renames.items():
+                            key = f"imp_sync|{orig_imp}"
+                            sym_map[key] = {
+                                "key": key,
+                                "unit": None,
+                                "from": orig_imp,
+                                "to": sync_name,
+                                "rank": 2,
+                            }
+                        c_ctx["assemble"]["symbol_renames"] = list(sym_map.values())
+
+                # 2) Targeted Pass-2 consumer refinement with verified provider export names.
+                merged_resolved = {**resolved_imports, **wp_namespaces}
+                if merged_resolved:
+                    self._refine_consumer_from_providers(
+                        c_ctx,
+                        resolved_imports=merged_resolved,
+                        app_known_props=app_known_props,
+                        screenshot_path=screenshot_path,
+                    )
 
         # Keep read-only globals AND editable shared globals frozen during per-file assembly so
         # no single file diverges unilaterally; editable shared globals are renamed jointly right below.
@@ -622,6 +726,145 @@ class StructuralRestorer:
                                           function_probes=a.get("function_probes") or []))
         return results
 
+    def _refine_consumer_from_providers(
+        self,
+        c_ctx: dict[str, Any],
+        *,
+        resolved_imports: dict[str, dict[str, Any]],
+        app_known_props: dict[str, str],
+        screenshot_path: str | None = None,
+        max_clusters: int = 4,
+    ) -> None:
+        """Bidirectional Pass 2: refine consumer clusters whose imported ESM/Webpack provider symbols
+        now have verified domain names, keeping original lifted code anchored and ratcheting strictly."""
+        packs_by_cid = c_ctx.get("packs_by_cid") or {}
+        unit_spans = c_ctx.get("unit_spans") or {}
+        unit_results = c_ctx.get("unit_results") or {}
+        unit_known = c_ctx.get("unit_known") or {}
+        known_connected = dict(c_ctx.get("discovered_symbols") or {})
+        known_prop_names = {**(c_ctx.get("discovered_props") or {}), **(app_known_props or {})}
+        sym_map = c_ctx.get("symbol_renames_map")
+        prop_map = c_ctx.get("property_renames_map")
+        family_info = c_ctx.get("family_info") or {}
+        stats = c_ctx.get("stats")
+
+        # Match consumer clusters that reference any resolved import symbol (`c.a`, `c`, or ESM local `x`).
+        sym_patterns = {
+            sym: re.compile(r"(?<![A-Za-z0-9_$])" + re.escape(sym) + r"(?![A-Za-z0-9_$])")
+            for sym in resolved_imports
+            if sym
+        }
+        target_cids: list[tuple[str, dict[str, dict[str, Any]]]] = []
+        for cid, pk in packs_by_cid.items():
+            matched: dict[str, dict[str, Any]] = {}
+            for u in pk.get("units") or []:
+                code_str = str(u.get("code") or "")
+                outer = set((u.get("identifiers") or {}).get("outer_refs") or [])
+                for sym, pat in sym_patterns.items():
+                    if sym in outer or pat.search(code_str):
+                        matched[sym] = resolved_imports[sym]
+            if matched:
+                target_cids.append((cid, matched))
+        if not target_cids:
+            return
+
+        connected_plus = {**known_connected}
+        for sym, info in resolved_imports.items():
+            if info.get("restored_name"):
+                connected_plus[sym] = {
+                    "restored_name": info["restored_name"],
+                    "summary": info.get("summary") or f"exported from {info.get('from_file')}",
+                    "verified": True,
+                }
+            elif info.get("kind") == "webpack_module_namespace":
+                connected_plus[sym] = {
+                    "restored_name": sym,
+                    "summary": f"webpack module {info.get('webpack_mod_id')} ({info.get('from_file')}) exports {info.get('exports')}",
+                    "verified": True,
+                }
+
+        for cid, matched in target_cids[:max_clusters]:
+            base_pk = packs_by_cid[cid]
+            units = base_pk.get("units") or []
+            if not units:
+                continue
+            ref_pk = prompt_pack(
+                {**base_pk, "cross_file_imports": {**(base_pk.get("cross_file_imports") or {}), **matched}},
+                rewritten={},
+                callee_votes={},
+                callee_votes_by_uid={},
+                known_connected=connected_plus,
+                unit_known=unit_known,
+                unit_spans=unit_spans,
+                known_prop_names=known_prop_names,
+                inbox=[{"direction": "provider_to_consumer", "resolved_imports": matched}],
+            )
+            unit_ids = [u["unit_id"] for u in units]
+            c_mode = self._effective_cluster_mode(ref_pk)
+            messages = build_cluster_messages(ref_pk, mode=c_mode)
+            sample = self._sample(messages, unit_ids, ref_pk, screenshot_path, mode=c_mode)
+            if stats is not None:
+                stats["model_calls"] += 1
+                stats["prompt_tokens"] += sample.get("prompt_tokens", 0)
+                stats["tokens"] += sample.get("tokens", 0)
+            parsed = sample.get("parsed") or {}
+            got = parsed.get("units") if isinstance(parsed.get("units"), dict) else {}
+            renamable_keys = [p["key"] for p in (ref_pk.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")]
+            for u in units:
+                uid = u["unit_id"]
+                cand = got.get(uid) or got.get(u.get("emitted_name"))
+                if cand is None:
+                    continue
+                orig_code = (unit_spans.get(uid) or {}).get("code") or u.get("code") or ""
+                new_a = self._assess(u, orig_code, cand, renamable_keys=renamable_keys)
+                old_a = unit_results.get(uid) or {}
+                new_t = tier_of(new_a)
+                old_t = tier_of(old_a)
+                if TIER_RANK[new_t] < TIER_RANK[old_t]:
+                    continue
+                new_cnt = len(new_a.get("local_renames") or {}) + len(new_a.get("own_renames") or {})
+                old_cnt = len(old_a.get("local_renames") or {}) + len(old_a.get("own_renames") or {})
+                # Keep refined consumer output when tier improves OR binding coverage stays >= old (with richer provider names).
+                if TIER_RANK[new_t] > TIER_RANK[old_t] or (new_cnt >= old_cnt and new_cnt > 0):
+                    unit_results[uid] = {
+                        "code": new_a["code"],
+                        "verified_code": new_a["verified_code"],
+                        "tier": new_t,
+                        "proof": new_a.get("proof"),
+                        "own_renames": new_a.get("own_renames") or {},
+                        "local_renames": new_a.get("local_renames") or {},
+                    }
+                    rank = TIER_RANK[new_t]
+                    if isinstance(sym_map, dict):
+                        for orig, new in (new_a.get("own_renames") or {}).items():
+                            key = f"{uid}|{orig}"
+                            sym_map[key] = {"key": key, "unit": uid, "from": orig, "to": new, "rank": rank}
+                        for orig, new in (new_a.get("callee_proposals") or {}).items():
+                            if rank >= 1:
+                                ext_key = f"ext|{uid}|{orig}"
+                                sym_map[ext_key] = {"key": ext_key, "unit": uid, "from": orig, "to": new, "rank": max(0, rank - 1)}
+                    if stats is not None:
+                        stats["cross_file_refined_units"] = stats.get("cross_file_refined_units", 0) + 1
+            if isinstance(prop_map, dict):
+                for fid, raw_pname in (parsed.get("property_names") or {}).items():
+                    finfo = family_info.get(str(fid))
+                    pname = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
+                    if finfo and isinstance(pname, str) and re.fullmatch(r"[A-Za-z_$][\w$]*", pname) and pname != finfo["key"]:
+                        orig_k = finfo["key"]
+                        u_occs = finfo.get("unit_occs") or {}
+                        if u_occs:
+                            for f_uid, occs in u_occs.items():
+                                prop_map[f"fam|{fid}|{f_uid}|{orig_k}"] = {
+                                    "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                }
+                        else:
+                            prop_map[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+
+        if isinstance(sym_map, dict):
+            c_ctx["assemble"]["symbol_renames"] = list(sym_map.values())
+        if isinstance(prop_map, dict):
+            c_ctx["assemble"]["property_renames"] = list(prop_map.values())
+
     def recover_asset(
         self,
         code: str,
@@ -634,11 +877,15 @@ class StructuralRestorer:
         prep: dict[str, Any] | None = None,
         external_connected: dict[str, dict[str, Any]] | None = None,
         external_callee_votes: dict[str, list[dict[str, Any]]] | None = None,
+        external_callee_votes_by_uid: dict[str, list[dict[str, Any]]] | None = None,
         external_prop_names: dict[str, str] | None = None,
         external_prop_families: list[dict[str, Any]] | None = None,
         external_by_unit_props: dict[str, list[dict[str, Any]]] | None = None,
         cross_file_callers: dict[str, list[dict[str, Any]]] | None = None,
+        cross_file_callers_by_uid: dict[str, list[dict[str, Any]]] | None = None,
+        cross_file_provider_previews: dict[str, dict[str, Any]] | None = None,
         cross_file_dom_triggers: dict[str, list[dict[str, Any]]] | None = None,
+        cross_file_dom_triggers_by_uid: dict[str, list[dict[str, Any]]] | None = None,
         external_inbox: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Everything before assembly: lift, cluster, ask the model, assess every unit."""
@@ -659,8 +906,19 @@ class StructuralRestorer:
         unit_spans = prep.get("unit_spans") or {}
         type_registry = prep.get("type_registry") or {"types": {}}
 
-        # Merge page-wide cross-file safe property families, caller snippets, and inherited DOM triggers into cluster packs.
-        if external_by_unit_props or cross_file_callers or cross_file_dom_triggers:
+        # Pre-count how many units share each emitted name so cross-file bare-name fallbacks never
+        # mix colliding Webpack module symbols (e.g. mod 1::s vs mod 632::s).
+        _name_counts: Counter = Counter(str(sp.get("name") or "") for sp in unit_spans.values() if sp.get("name"))
+        _preview_patterns = {
+            sym: re.compile(r"(?<![A-Za-z0-9_$])" + re.escape(sym) + r"(?![A-Za-z0-9_$])")
+            for sym in (cross_file_provider_previews or {})
+            if sym
+        }
+
+        # Merge page-wide cross-file safe property families, unit-precise caller snippets, provider previews,
+        # and inherited DOM triggers into cluster packs.
+        if (external_by_unit_props or cross_file_callers or cross_file_callers_by_uid
+                or cross_file_dom_triggers or cross_file_dom_triggers_by_uid or cross_file_provider_previews):
             for cid, pk in packs_by_cid.items():
                 pk_units = []
                 seen_fams = {p.get("family") for p in (pk.get("renamable_properties") or []) if isinstance(p, dict)}
@@ -671,6 +929,7 @@ class StructuralRestorer:
                 }
                 merged_props = list(pk.get("renamable_properties") or [])
                 cluster_dom_trigs = list(pk.get("dom_event_triggers") or [])
+                cluster_cross_imports: dict[str, dict[str, Any]] = dict(pk.get("cross_file_imports") or {})
                 for u in pk.get("units") or []:
                     u_copy = dict(u)
                     uid = u_copy["unit_id"]
@@ -682,27 +941,46 @@ class StructuralRestorer:
                                 seen_keys_occs.add(sig)
                                 merged_props.append(rec)
                     emitted = u_copy.get("emitted_name")
-                    if cross_file_callers and emitted and emitted in cross_file_callers:
+                    # Prefer exact `provider_unit_id` cross-file callers; fall back to bare name ONLY if unique in file.
+                    matched_callers = None
+                    if cross_file_callers_by_uid and uid in cross_file_callers_by_uid:
+                        matched_callers = cross_file_callers_by_uid[uid]
+                    elif cross_file_callers and emitted and emitted in cross_file_callers and _name_counts.get(emitted, 0) <= 1:
+                        matched_callers = cross_file_callers[emitted]
+                    if matched_callers:
                         existing_callers = list(u_copy.get("caller_sites") or [])
                         existing_snips = {c.get("snippet") if isinstance(c, dict) else str(c) for c in existing_callers}
-                        for cs in cross_file_callers[emitted]:
+                        for cs in matched_callers:
                             tag = f"[{cs.get('from_file')}] {cs.get('snippet')}"
                             if tag not in existing_snips:
                                 existing_callers.append({"caller": cs.get("from_file") or "cross_file", "snippet": tag})
                                 existing_snips.add(tag)
                         u_copy["caller_sites"] = existing_callers[:12]
-                    if cross_file_dom_triggers and emitted and emitted in cross_file_dom_triggers:
+                    matched_dom = None
+                    if cross_file_dom_triggers_by_uid and uid in cross_file_dom_triggers_by_uid:
+                        matched_dom = cross_file_dom_triggers_by_uid[uid]
+                    elif cross_file_dom_triggers and emitted and emitted in cross_file_dom_triggers and _name_counts.get(emitted, 0) <= 1:
+                        matched_dom = cross_file_dom_triggers[emitted]
+                    if matched_dom:
                         inh = list(u_copy.get("inherited_dom_triggers") or [])
-                        for tr in cross_file_dom_triggers[emitted][:5]:
+                        for tr in matched_dom[:5]:
                             inh.append(tr)
                             cluster_dom_trigs.append({**tr, "emitted": emitted, "source": tr.get("source") or "cross_file_dom"})
                         u_copy["inherited_dom_triggers"] = inh[:8]
+                    if cross_file_provider_previews:
+                        u_code = str(u_copy.get("code") or "")
+                        u_outer = set((u_copy.get("identifiers") or {}).get("outer_refs") or [])
+                        for sym, pat in _preview_patterns.items():
+                            if sym not in cluster_cross_imports and (sym in u_outer or pat.search(u_code)):
+                                cluster_cross_imports[sym] = cross_file_provider_previews[sym]
                     pk_units.append(u_copy)
                 merged_props.sort(key=lambda r: (-int(r.get("sites") or 0), str(r.get("key") or "")))
                 pk["units"] = pk_units
                 pk["renamable_properties"] = merged_props[:24]
                 if cluster_dom_trigs:
                     pk["dom_event_triggers"] = cluster_dom_trigs[:20]
+                if cluster_cross_imports:
+                    pk["cross_file_imports"] = cluster_cross_imports
 
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
@@ -724,7 +1002,9 @@ class StructuralRestorer:
         callee_hints_store: dict[str, list[dict[str, Any]]] = {
             k: list(v) for k, v in (external_callee_votes or {}).items() if isinstance(v, list)
         }
-        callee_hints_by_uid: dict[str, list[dict[str, Any]]] = {}
+        callee_hints_by_uid: dict[str, list[dict[str, Any]]] = {
+            k: list(v) for k, v in (external_callee_votes_by_uid or {}).items() if isinstance(v, list)
+        }
 
         uid_to_cid: dict[str, str] = {}
         sym_to_cids: dict[str, set[str]] = {}
@@ -1475,8 +1755,13 @@ class StructuralRestorer:
             "lifted_code": lifted_code,
             "prep": prep,
             "clusters": clusters,
+            "packs_by_cid": packs_by_cid,
             "unit_results": unit_results,
             "unit_outcomes": unit_outcomes,
+            "unit_known": unit_known,
+            "family_info": family_info,
+            "symbol_renames_map": symbol_renames,
+            "property_renames_map": property_renames,
             "library_refs": library_refs,
             "unit_spans": unit_spans,
             "stats": stats,

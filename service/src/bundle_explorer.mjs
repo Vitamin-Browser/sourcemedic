@@ -111,13 +111,132 @@ function isWrapperCall(node) {
   return callee?.type === 'FunctionExpression' || callee?.type === 'ArrowFunctionExpression';
 }
 
+function hasObjectMethods(node, depth = 0) {
+  if (!node || node.type !== 'ObjectExpression' || depth > 2) return false;
+  for (const prop of node.properties || []) {
+    if (prop.type === 'ObjectMethod') return true;
+    if (prop.type === 'ObjectProperty') {
+      const v = prop.value;
+      if (v && (v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression')) return true;
+      if (v && v.type === 'ObjectExpression' && hasObjectMethods(v, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function isWebpackModuleTable(node) {
+  if (!node || node.type !== 'ObjectExpression' || !node.properties?.length) return false;
+  let modCount = 0;
+  for (const pr of node.properties) {
+    const isModKey = pr.key && (pr.key.type === 'NumericLiteral' || pr.key.type === 'StringLiteral');
+    if (!isModKey) continue;
+    if (pr.type === 'ObjectMethod' && pr.params?.length >= 2 && pr.params.length <= 3) modCount++;
+    else if (pr.type === 'ObjectProperty'
+        && (pr.value?.type === 'FunctionExpression' || pr.value?.type === 'ArrowFunctionExpression')
+        && pr.value.params?.length >= 2 && pr.value.params.length <= 3) modCount++;
+  }
+  return modCount > 0 && modCount >= node.properties.length / 2;
+}
+
+function classifyDeclaratorInit(init) {
+  if (!init) return { kind: 'Variable', fnNode: null, classNode: null, objNode: null };
+  if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
+    return { kind: 'FunctionExpression', fnNode: init, classNode: null, objNode: null };
+  }
+  if (init.type === 'ClassExpression') {
+    return { kind: 'ClassExpression', fnNode: null, classNode: init, objNode: null };
+  }
+  if (init.type === 'NewExpression' && init.callee?.type === 'ClassExpression') {
+    return { kind: 'ClassExpression', fnNode: null, classNode: init.callee, objNode: null };
+  }
+  if (init.type === 'ObjectExpression' && !isWebpackModuleTable(init) && hasObjectMethods(init)) {
+    return { kind: 'ObjectModule', fnNode: null, classNode: null, objNode: init };
+  }
+  if (init.type === 'CallExpression' && !isWrapperCall(init)) {
+    for (const arg of init.arguments || []) {
+      if (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') {
+        return { kind: 'ComponentExpression', fnNode: arg, classNode: null, objNode: null };
+      }
+      if (arg?.type === 'ClassExpression') {
+        return { kind: 'ComponentExpression', fnNode: null, classNode: arg, objNode: null };
+      }
+      if (arg?.type === 'ObjectExpression' && hasObjectMethods(arg)) {
+        return { kind: 'ComponentExpression', fnNode: null, classNode: null, objNode: arg };
+      }
+    }
+  }
+  return { kind: 'Variable', fnNode: null, classNode: null, objNode: null };
+}
+
+function keyNameOf(key) {
+  if (!key) return null;
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'StringLiteral') return key.value;
+  if (key.type === 'NumericLiteral') return String(key.value);
+  return null;
+}
+
+function collectObjectMethodNodes(objNode, prefix = '', depth = 0, out = []) {
+  if (!objNode || objNode.type !== 'ObjectExpression' || depth > 2) return out;
+  for (const prop of objNode.properties || []) {
+    if (prop.start == null || prop.end == null) continue;
+    const k = keyNameOf(prop.key);
+    const label = k ? (prefix ? `${prefix}_${k}` : k) : null;
+    if (prop.type === 'ObjectMethod') {
+      if ((prop.params?.length || prop.body?.body?.length) && (prop.end - prop.start) >= 24) {
+        out.push({ name: label || 'method', node: prop, fnNode: prop });
+      }
+    } else if (prop.type === 'ObjectProperty') {
+      const v = prop.value;
+      if (v && (v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression')) {
+        if ((v.params?.length || v.body?.body?.length || v.body) && (prop.end - prop.start) >= 24) {
+          out.push({ name: label || 'fn', node: prop, fnNode: v });
+        }
+      } else if (v && v.type === 'ObjectExpression' && depth < 2) {
+        collectObjectMethodNodes(v, label || prefix, depth + 1, out);
+      }
+    }
+  }
+  return out;
+}
+
+const DECOMPOSE_CONTAINER_CHARS = 2800;
+
 export function discoverUnits(ast) {
   const units = [];
   const exports = [];
   const imports = [];
-  const registerUnit = (name, kind, node, fnNode = null) => {
+  const coveredNodes = [];
+  const registerUnit = (name, kind, node, fnNode = null, extra = null) => {
     if (!name || node.start == null || node.end == null) return;
-    units.push({name, kind, node, fnNode});
+    units.push({name, kind, node, fnNode, ...(extra || {})});
+  };
+  const registerMaybeDecompose = (name, kind, node, fnNode, classNode, objNode) => {
+    const size = (node.end ?? 0) - (node.start ?? 0);
+    if (classNode && size >= DECOMPOSE_CONTAINER_CHARS) {
+      const methods = (classNode.body?.body || []).filter(
+        (m) => m.type === 'ClassMethod' && m.start != null && m.end != null && (m.end - m.start) >= 24 && (m.params?.length || m.body?.body?.length),
+      );
+      if (methods.length >= 2) {
+        coveredNodes.push(node);
+        for (const m of methods) {
+          const mName = keyNameOf(m.key) || 'method';
+          registerUnit(mName, 'ClassMethod', m, m, { wrapperKind: 'class_method', ownerName: name });
+        }
+        return;
+      }
+    }
+    if (objNode && size >= DECOMPOSE_CONTAINER_CHARS) {
+      const methods = collectObjectMethodNodes(objNode);
+      if (methods.length >= 2) {
+        coveredNodes.push(node);
+        for (const m of methods) {
+          registerUnit(m.name, 'ObjectMethod', m.node, m.fnNode, { wrapperKind: 'object_method', ownerName: name });
+        }
+        return;
+      }
+    }
+    registerUnit(name, kind, node, fnNode);
   };
   const addExport = (local, exp) => exports.push([local, exp]);
   for (const stmt of ast.program.body) {
@@ -138,13 +257,13 @@ export function discoverUnits(ast) {
           registerUnit(d.id.name, 'FunctionDeclaration', d, d);
           addExport(d.id.name, d.id.name);
         } else if (d.type === 'ClassDeclaration' && d.id?.name) {
-          registerUnit(d.id.name, 'ClassDeclaration', d, null);
+          registerMaybeDecompose(d.id.name, 'ClassDeclaration', d, null, d, null);
           addExport(d.id.name, d.id.name);
         } else if (d.type === 'VariableDeclaration') {
           for (const decl of d.declarations) {
             if (decl.id?.type === 'Identifier' && decl.init && !isWrapperCall(decl.init)) {
-              const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
-              registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
+              const info = classifyDeclaratorInit(decl.init);
+              registerMaybeDecompose(decl.id.name, info.kind, decl, info.fnNode, info.classNode, info.objNode);
               addExport(decl.id.name, decl.id.name);
             }
           }
@@ -161,16 +280,19 @@ export function discoverUnits(ast) {
       else if (d.type === 'FunctionDeclaration' && d.id?.name) {
         registerUnit(d.id.name, 'FunctionDeclaration', d, d);
         addExport(d.id.name, 'default');
+      } else if (d.type === 'ClassDeclaration' && d.id?.name) {
+        registerMaybeDecompose(d.id.name, 'ClassDeclaration', d, null, d, null);
+        addExport(d.id.name, 'default');
       }
     } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
       registerUnit(stmt.id.name, 'FunctionDeclaration', stmt, stmt);
     } else if (stmt.type === 'ClassDeclaration' && stmt.id?.name) {
-      registerUnit(stmt.id.name, 'ClassDeclaration', stmt, null);
+      registerMaybeDecompose(stmt.id.name, 'ClassDeclaration', stmt, null, stmt, null);
     } else if (stmt.type === 'VariableDeclaration') {
       for (const decl of stmt.declarations) {
         if (decl.id?.type === 'Identifier' && decl.init && !isWrapperCall(decl.init)) {
-          const isFn = decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression';
-          registerUnit(decl.id.name, isFn ? 'FunctionExpression' : 'Variable', decl, isFn ? decl.init : null);
+          const info = classifyDeclaratorInit(decl.init);
+          registerMaybeDecompose(decl.id.name, info.kind, decl, info.fnNode, info.classNode, info.objNode);
         }
       }
     } else if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'AssignmentExpression') {
@@ -183,8 +305,8 @@ export function discoverUnits(ast) {
   }
 
   // Bundles wrap their code (IIFEs, webpack/rollup module factories, UMD): the outermost named
-  // functions inside anonymous wrappers are units too, so a wrapped app is not one giant unit.
-  const topLevel = units.map((u) => u.node).sort((x, y) => x.start - y.start);
+  // functions, classes, and wrapped components inside anonymous wrappers are units too.
+  const topLevel = [...units.map((u) => u.node), ...coveredNodes].sort((x, y) => x.start - y.start);
   const covered = (start) => {
     let lo = 0, hi = topLevel.length - 1;
     while (lo <= hi) {
@@ -210,7 +332,28 @@ export function discoverUnits(ast) {
     Class(p) {
       const n = p.node;
       if (n.start == null || covered(n.start)) { p.skip(); return; }
-      if (p.isClassDeclaration() && n.id?.name) { registerUnit(n.id.name, 'ClassDeclaration', n, null); p.skip(); }
+      if (p.isClassDeclaration() && n.id?.name) {
+        registerMaybeDecompose(n.id.name, 'ClassDeclaration', n, null, n, null);
+        p.skip();
+      } else if (p.parentPath.isVariableDeclarator() && p.parent.id?.type === 'Identifier' && p.parent.init === n) {
+        registerMaybeDecompose(p.parent.id.name, 'ClassExpression', p.parent, null, n, null);
+        p.skip();
+      } else if (p.parentPath.isNewExpression() && p.parent.callee === n
+          && p.parentPath.parentPath?.isVariableDeclarator() && p.parentPath.parent.id?.type === 'Identifier'
+          && p.parentPath.parent.init === p.parent) {
+        registerMaybeDecompose(p.parentPath.parent.id.name, 'ClassExpression', p.parentPath.parent, null, n, null);
+        p.skip();
+      }
+    },
+    VariableDeclarator(p) {
+      const n = p.node;
+      if (n.start == null || covered(n.start)) return;
+      if (n.id?.type !== 'Identifier' || !n.init || isWrapperCall(n.init)) return;
+      const info = classifyDeclaratorInit(n.init);
+      if (info.kind === 'ComponentExpression' || info.kind === 'ObjectModule') {
+        registerMaybeDecompose(n.id.name, info.kind, n, info.fnNode, info.classNode, info.objNode);
+        p.skip();
+      }
     },
   });
 
@@ -333,11 +476,20 @@ export class BundleContextEngine {
     // Step 1: Index top-level declarations, imports, and exports
     const fileUnits = [];
     const nodeToUnit = new Map();
-    const registerUnit = (name, kind, node, fnNode = null) => {
+    const registerUnit = (name, kind, node, fnNode = null, extra = null) => {
       if (!name || node.start == null || node.end == null) return;
-      const unitId = `${file}::${name}@${node.start}`;
-      const unitCode = code.slice(node.start, node.end);
-      const isFn = Boolean(fnNode) || kind === 'FunctionDeclaration';
+      const wrapperKind = extra?.wrapperKind || null;
+      const ownerName = extra?.ownerName || null;
+      const qualified = ownerName ? `${ownerName}.${name}` : name;
+      const unitId = `${file}::${qualified}@${node.start}`;
+      const rawCode = code.slice(node.start, node.end);
+      const unitCode = wrapperKind === 'class_method'
+        ? `class __SM_Class__ extends __SM_Base__ {\n${rawCode}\n}`
+        : wrapperKind === 'object_method'
+          ? `({\n${rawCode}\n})`
+          : rawCode;
+      const isFn = Boolean(fnNode)
+        || ['FunctionDeclaration', 'ClassDeclaration', 'ClassExpression', 'ClassMethod', 'ObjectMethod', 'ComponentExpression', 'ObjectModule'].includes(kind);
       const params = fnNode ? extractParamNames(fnNode.params) : [];
       const rec = {
         id: unitId,
@@ -345,9 +497,12 @@ export class BundleContextEngine {
         name,
         kind,
         isFunction: isFn,
+        wrapperKind,
+        ownerName,
+        rawCode,
         async: Boolean(fnNode?.async),
         params,
-        signature: isFn ? `${fnNode?.async ? 'async ' : ''}${name}(${params.join(', ')})` : `${kind} ${name}`,
+        signature: fnNode ? `${fnNode?.async ? 'async ' : ''}${qualified}(${params.join(', ')})` : `${kind} ${qualified}`,
         start: node.start,
         end: node.end,
         code: unitCode,
@@ -372,7 +527,7 @@ export class BundleContextEngine {
     const found = discoverUnits(ast);
     for (const [local, info] of found.imports) this.imports.set(local, info);
     for (const [local, exp] of found.exports) this._addToSetMap(this.exports, local, exp);
-    for (const u of found.units) registerUnit(u.name, u.kind, u.node, u.fnNode);
+    for (const u of found.units) registerUnit(u.name, u.kind, u.node, u.fnNode, { wrapperKind: u.wrapperKind, ownerName: u.ownerName });
 
     // Map each registered unit's Babel binding so same-name units in separate closures/modules
     // (or local variables shadowing a unit name) never collide in the call graph or context packs.

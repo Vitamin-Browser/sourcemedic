@@ -152,6 +152,10 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
                 + _compact_json(compact_props, 4800)
             )
 
+    cross_imports = cluster_pack.get("cross_file_imports") or {}
+    if cross_imports:
+        sections.append("## Cross-File Imports & Provider Signatures\n" + _compact_json(cross_imports, 2400))
+
     connected = cluster_pack.get("connected_names") or {}
     if connected:
         sections.append("## Connected Known Symbols\n" + _compact_json(connected, 2000))

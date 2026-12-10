@@ -1896,6 +1896,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       }
       const a = rec.argNodes[i];
       if (a !== null && a !== undefined) edge(a, p);
+      // An omitted trailing argument with no preceding spread binds `undefined` (primitive),
+      // so optional-callback helpers like esbuild's `(o, m, g) => g ? g.call(o) : m.get(o)`
+      // do not falsely escape `o` when `g` is never passed.
+      else if (a === undefined && !rec.spreads.slice(0, i + 1).some((s) => s !== null && s !== undefined)) add(p, PRIM);
       // A spread before or at this position may supply it.
       rec.spreads.slice(0, i + 1).forEach((s) => s !== null && s !== undefined && load(s, '[]', p));
     });

@@ -75,65 +75,133 @@ function statementHasMinifiedBinding(node) {
   return found;
 }
 
-/**
- * Recover top-level non-function statements (e.g. inline `addEventListener("click", (e) => ...)`,
- * loops, setup expressions) that `functionsOnly` left outside named-function units.
- * Groups adjacent qualifying statements into standalone parseable chunks so `assessUnit()` and
- * `prepareAssembly()` splice and verify them identically to named function units.
- */
-function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js', maxUnitChars = 3200 } = {}) {
-  const ast = safeParseAst(liftedCode);
-  if (!ast || !Array.isArray(ast.program?.body)) return [];
-  let body = ast.program.body;
-  // Unwrap a single outer IIFE wrapper (`(() => { ... })()`, `!function(){ ... }()`)
-  if (body.length === 1 && body[0].type === 'ExpressionStatement') {
-    let expr = body[0].expression;
-    while (expr && (expr.type === 'UnaryExpression' || expr.type === 'ParenthesizedExpression')) {
-      expr = expr.argument ?? expr.expression;
+function unwrapIifeBody(stmt) {
+  if (!stmt || stmt.type !== 'ExpressionStatement') return null;
+  let expr = stmt.expression;
+  while (expr && (expr.type === 'UnaryExpression' || expr.type === 'ParenthesizedExpression')) {
+    expr = expr.argument ?? expr.expression;
+  }
+  if (expr?.type !== 'CallExpression') return null;
+  let callee = expr.callee;
+  if (callee?.type === 'MemberExpression' && !callee.computed && ['call', 'apply'].includes(callee.property?.name)) callee = callee.object;
+  while (callee?.type === 'ParenthesizedExpression') callee = callee.expression;
+  if ((callee?.type === 'FunctionExpression' || callee?.type === 'ArrowFunctionExpression') && callee.body?.type === 'BlockStatement') {
+    return callee.body.body;
+  }
+  return null;
+}
+
+function collectWebpackFactoryBodies(stmt, outBodies) {
+  const scanObj = (obj) => {
+    if (!obj || obj.type !== 'ObjectExpression' || !obj.properties?.length) return false;
+    let foundAny = false;
+    for (const pr of obj.properties) {
+      const isModKey = pr.key && (pr.key.type === 'NumericLiteral' || pr.key.type === 'StringLiteral');
+      if (!isModKey) continue;
+      if (pr.type === 'ObjectMethod' && pr.params?.length >= 2 && pr.body?.type === 'BlockStatement') {
+        outBodies.push(pr.body.body);
+        foundAny = true;
+      } else if (pr.type === 'ObjectProperty' && (pr.value?.type === 'FunctionExpression' || pr.value?.type === 'ArrowFunctionExpression')
+          && pr.value.params?.length >= 2 && pr.value.body?.type === 'BlockStatement') {
+        outBodies.push(pr.value.body.body);
+        foundAny = true;
+      }
     }
-    if (expr?.type === 'CallExpression') {
-      let callee = expr.callee;
-      if (callee?.type === 'MemberExpression' && !callee.computed && ['call', 'apply'].includes(callee.property?.name)) callee = callee.object;
-      while (callee?.type === 'ParenthesizedExpression') callee = callee.expression;
-      if ((callee?.type === 'FunctionExpression' || callee?.type === 'ArrowFunctionExpression') && callee.body?.type === 'BlockStatement') {
-        body = callee.body.body;
+    return foundAny;
+  };
+  if (stmt?.type === 'VariableDeclaration') {
+    let any = false;
+    for (const d of stmt.declarations || []) {
+      if (d.init?.type === 'ObjectExpression' && scanObj(d.init)) any = true;
+    }
+    return any;
+  }
+  if (stmt?.type === 'ExpressionStatement') {
+    const expr = stmt.expression;
+    if (expr?.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && !expr.callee.computed
+        && expr.callee.property?.name === 'push' && expr.arguments?.[0]?.type === 'ArrayExpression') {
+      const els = expr.arguments[0].elements || [];
+      if (els.length >= 2 && els[0]?.type === 'ArrayExpression' && els[1]?.type === 'ObjectExpression') {
+        return scanObj(els[1]);
       }
     }
   }
+  return false;
+}
+
+/**
+ * Recover top-level non-function statements (e.g. inline `addEventListener("click", (e) => ...)`,
+ * loops, setup expressions, Webpack 5 module factory statements, nested IIFE statements) that
+ * `functionsOnly` left outside named-function units.
+ * Groups adjacent qualifying statements within the same statement block into standalone parseable
+ * chunks so `assessUnit()` and `prepareAssembly()` splice and verify them cleanly.
+ */
+function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js', maxUnitChars = 4800 } = {}) {
+  const ast = safeParseAst(liftedCode);
+  if (!ast || !Array.isArray(ast.program?.body)) return [];
   const covered = clusteredSpans.filter((s) => s && s.end > s.start).sort((a, b) => a.start - b.start);
   const overlapsCovered = (start, end) => covered.some((s) => start < s.end && end > s.start);
   const skipTypes = new Set(['ImportDeclaration', 'ExportNamedDeclaration', 'ExportDefaultDeclaration', 'ExportAllDeclaration', 'EmptyStatement']);
 
-  const qualifying = [];
-  for (const stmt of body) {
-    if (stmt.start == null || stmt.end == null || skipTypes.has(stmt.type)) continue;
-    if (overlapsCovered(stmt.start, stmt.end)) continue;
-    if (stmt.end - stmt.start > maxUnitChars) continue;
-    if (!statementHasMinifiedBinding(stmt)) continue;
-    qualifying.push({ start: stmt.start, end: stmt.end });
-  }
-  if (!qualifying.length) return [];
-
-  const chunks = [];
-  let cur = null;
-  for (const q of qualifying) {
-    if (cur) {
-      const gap = liftedCode.slice(cur.end, q.start);
-      const onlyWsOrComments = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
-      if (onlyWsOrComments && (q.end - cur.start) <= maxUnitChars && !overlapsCovered(cur.start, q.end)) {
-        cur.end = q.end;
+  // Collect statement lists from top-level, unwrapped IIFEs (including nested IIFEs),
+  // and Webpack 5 module factory tables (`var e = { 564(e,t,o){...} }`, `webpackChunk.push(...)`).
+  const bodies = [];
+  const expandBody = (stmts, depth = 0) => {
+    if (!Array.isArray(stmts) || depth > 3) return;
+    const direct = [];
+    for (const stmt of stmts) {
+      if (!stmt || stmt.start == null || stmt.end == null || skipTypes.has(stmt.type)) continue;
+      const innerIife = unwrapIifeBody(stmt);
+      if (innerIife) {
+        expandBody(innerIife, depth + 1);
         continue;
       }
-      chunks.push(cur);
+      const wpBodies = [];
+      if (collectWebpackFactoryBodies(stmt, wpBodies)) {
+        for (const wb of wpBodies) expandBody(wb, depth + 1);
+        continue;
+      }
+      direct.push(stmt);
     }
-    cur = { start: q.start, end: q.end };
+    if (direct.length) bodies.push(direct);
+  };
+  expandBody(ast.program.body, 0);
+
+  const chunks = [];
+  for (const body of bodies) {
+    const qualifying = [];
+    for (const stmt of body) {
+      if (overlapsCovered(stmt.start, stmt.end)) continue;
+      if (stmt.end - stmt.start > maxUnitChars) continue;
+      if (!statementHasMinifiedBinding(stmt)) continue;
+      qualifying.push({ start: stmt.start, end: stmt.end });
+    }
+    if (!qualifying.length) continue;
+
+    let cur = null;
+    for (const q of qualifying) {
+      if (cur) {
+        const gap = liftedCode.slice(cur.end, q.start);
+        const onlyWsOrComments = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
+        if (onlyWsOrComments && (q.end - cur.start) <= maxUnitChars && !overlapsCovered(cur.start, q.end)) {
+          cur.end = q.end;
+          continue;
+        }
+        chunks.push(cur);
+      }
+      cur = { start: q.start, end: q.end };
+    }
+    if (cur) chunks.push(cur);
   }
-  if (cur) chunks.push(cur);
+  chunks.sort((a, b) => a.start - b.start);
 
   const out = [];
-  chunks.forEach((ch, idx) => {
+  let lastEnd = -1;
+  chunks.forEach((ch) => {
+    if (ch.start < lastEnd) return;
     const code = liftedCode.slice(ch.start, ch.end);
     if (!code.trim() || !safeParseAst(code)) return;
+    const idx = out.length;
     out.push({
       id: `${filename}::__top_${idx}@${ch.start}`,
       name: `__top_${idx}`,
@@ -142,8 +210,26 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
       isFunction: false,
       code,
     });
+    lastEnd = ch.end;
   });
   return out;
+}
+
+function unwrapSyntheticUnitCode(code, wrapperKind) {
+  if (!wrapperKind || typeof code !== 'string') return code;
+  const ast = safeParseAst(code);
+  if (!ast || !Array.isArray(ast.program?.body) || ast.program.body.length !== 1) return null;
+  const first = ast.program.body[0];
+  if (wrapperKind === 'class_method' && first.type === 'ClassDeclaration' && first.body?.body?.length === 1) {
+    const inner = first.body.body[0];
+    if (inner.start != null && inner.end != null) return code.slice(inner.start, inner.end);
+  }
+  if (wrapperKind === 'object_method' && first.type === 'ExpressionStatement'
+      && first.expression?.type === 'ObjectExpression' && first.expression.properties?.length === 1) {
+    const inner = first.expression.properties[0];
+    if (inner.start != null && inner.end != null) return code.slice(inner.start, inner.end);
+  }
+  return null;
 }
 
 function composeMaps(outer, inner) {
@@ -361,6 +447,7 @@ async function dispatch(method, params = {}) {
       // Each unit's original text is cut here (UTF-16 offsets), so verification and splicing agree.
       const unitSpans = {};
       for (const u of engine.units.values()) {
+        const rawSlice = liftedCode.slice(u.start, u.end);
         unitSpans[u.id] = {
           id: u.id,
           name: u.name,
@@ -370,7 +457,9 @@ async function dispatch(method, params = {}) {
           scope: u.scopeKey || null,
           callee_ids: [...(u.calleeIds || [])],
           ...(u.calleeExprById?.size ? { callee_exprs: Object.fromEntries(u.calleeExprById.entries()) } : {}),
-          code: liftedCode.slice(u.start, u.end),
+          ...(u.wrapperKind ? { wrapper_kind: u.wrapperKind, raw_code: rawSlice } : {}),
+          ...(u.ownerName ? { owner_name: u.ownerName } : {}),
+          code: u.wrapperKind ? u.code : rawSlice,
         };
       }
       // Where each unit came from in the shipped bytes (lifting moves offsets): training data
@@ -386,7 +475,7 @@ async function dispatch(method, params = {}) {
         const clusteredSpans = [...clusteredUids].map((uid) => unitSpans[uid]).filter(Boolean);
         const topUnits = extractTopLevelUnits(liftedCode, clusteredSpans, {
           filename,
-          maxUnitChars: Math.min(3200, Number(params.max_cluster_chars || 4500)),
+          maxUnitChars: Math.min(6000, Number(params.max_cluster_chars || 6000)),
         });
         if (topUnits.length) {
           shippedSpans(liftedCode, shipped, topUnits);
@@ -594,7 +683,7 @@ async function dispatch(method, params = {}) {
       }));
       const unitSpansByFile = Array.isArray(params.unit_spans_by_file) ? params.unit_spans_by_file : files.map(() => ({}));
       const props = analyzeAppRenamableProperties(files, unitSpansByFile);
-      const graph = analyzeAppCrossFileGraph(files, String(params.html || ''));
+      const graph = analyzeAppCrossFileGraph(files, String(params.html || ''), unitSpansByFile);
       return { ok: true, properties: props, graph };
     }
     case 'app-global-rename': {
@@ -647,7 +736,8 @@ function prepareAssembly(params) {
   let spliceMismatch = 0;
   for (const sp of spans) {
     if (sp.start < cursor) continue;
-    if (typeof sp.code === 'string' && liftedCode.slice(sp.start, sp.end) !== sp.code) { spliceMismatch++; continue; }
+    const expectedSlice = typeof sp.raw_code === 'string' ? sp.raw_code : sp.code;
+    if (typeof expectedSlice === 'string' && liftedCode.slice(sp.start, sp.end) !== expectedSlice) { spliceMismatch++; continue; }
     chosen.push(sp);
     cursor = sp.end;
   }
@@ -658,7 +748,12 @@ function prepareAssembly(params) {
     const where = {};
     for (const sp of chosen) {
       out += liftedCode.slice(at, sp.start);
-      const piece = pick(unitResults[sp.id]) ?? liftedCode.slice(sp.start, sp.end);
+      const rawFallback = liftedCode.slice(sp.start, sp.end);
+      let piece = pick(unitResults[sp.id]);
+      if (piece != null && sp.wrapper_kind) {
+        piece = unwrapSyntheticUnitCode(piece, sp.wrapper_kind);
+      }
+      if (piece == null) piece = rawFallback;
       where[sp.id] = { start: out.length, end: out.length + piece.length };
       out += piece;
       at = sp.end;

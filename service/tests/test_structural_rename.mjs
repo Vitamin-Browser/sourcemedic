@@ -482,3 +482,48 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(vueEng.detectFrameworkHints().some((h) => h.includes('Vue 3')), `expected Vue 3 framework hint: ${JSON.stringify(vueEng.detectFrameworkHints())}`);
   console.log('PASS Webpack 5 async chunk linking, mangled import metadata, and Vue 3/Webpack hints verified');
 }
+
+// v10: unit-precise Webpack 5 cross-file graph (disambiguating colliding module locals + provider previews),
+// decomposed oversized `new class` methods, and sound omitted-argument WeakMap private-field value flow.
+{
+  const { analyzeAppCrossFileGraph, analyzeRenamableProperties, extractUnitIdentifiers, applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+  const { BundleContextEngine } = await import('../src/bundle_explorer.mjs');
+
+  // 1) Colliding `s`/`n` across two Webpack 5 modules in shared-chunk.js map cleanly to distinct `provider_unit_id`s.
+  const entry = '(()=>{var e={564(e,t,o){var c=o(1),s=o(632);function render(){const a=c.b(1,2);return s.b(a)}window.go=render}};const t={};function o(r){const n=t[r];if(void 0!==n)return n.exports;const i=t[r]={exports:{}};return e[r](i,i.exports,o),i.exports}o(564)})();';
+  const shared = '(self.webpackChunk=self.webpackChunk||[]).push([[80],{1(t,o,e){function s(a,b){return{orderedIds:[a,b],hasCycle:!1}}function n(a){return a+1}e.d(o,{a:()=>n,b:()=>s})},632(t,o,e){function s(a){return a*2}function n(a){return`<svg>${a}</svg>`}e.d(o,{a:()=>s,b:()=>n})}}]);';
+  const sharedEng = new BundleContextEngine({ 'shared.js': shared });
+  const sharedSpans = Object.fromEntries([...sharedEng.units.values()].map((u) => [u.id, { id: u.id, name: u.name, start: u.start, end: u.end, scope: u.scopeKey, code: u.code }]));
+  const graph = analyzeAppCrossFileGraph(
+    [{ path: 'entry.js', code: entry, editable: true }, { path: 'shared.js', code: shared, editable: true }],
+    '',
+    [{}, sharedSpans],
+  );
+  const linkMod1B = graph.es_links.find((lk) => lk.webpack_mod_id === '1' && lk.exported === 'b');
+  const linkMod632B = graph.es_links.find((lk) => lk.webpack_mod_id === '632' && lk.exported === 'b');
+  assert.ok(linkMod1B?.provider_unit_id && linkMod632B?.provider_unit_id && linkMod1B.provider_unit_id !== linkMod632B.provider_unit_id, 'expected distinct provider_unit_id per webpack module');
+  assert.ok(graph.cross_file_callers_by_uid[1]?.[linkMod1B.provider_unit_id]?.some((x) => x.imported_as === 'c.b'), 'expected mod 1::s caller c.b isolated');
+  assert.ok(!graph.cross_file_callers_by_uid[1]?.[linkMod1B.provider_unit_id]?.some((x) => x.imported_as === 's.b'), 'mod 632 caller must not leak into mod 1::s');
+  assert.ok(graph.provider_previews_by_file[0]?.['c.b']?.return_keys?.includes('orderedIds'), `expected provider return_keys preview: ${JSON.stringify(graph.provider_previews_by_file[0])}`);
+  assert.ok(graph.provider_previews_by_file[0]?.c?.kind === 'webpack_module_namespace', 'expected webpack module namespace preview for c');
+
+  // 2) Oversized `var l = new class { ... }` decomposes into wrapped ClassMethod units with synthetic shell ignored.
+  const pad = '/* ' + 'x'.repeat(1600) + ' */';
+  const singleton = `var l = new class { async load(e){${pad}const t=e+1;return t} save(a){${pad}const b=a*2;return b} };`;
+  const sEng = new BundleContextEngine({ 'dev.js': singleton });
+  const methods = [...sEng.units.values()].filter((u) => u.kind === 'ClassMethod');
+  assert.equal(methods.length, 2, `expected 2 decomposed ClassMethod units, got ${methods.length}`);
+  const mIds = extractUnitIdentifiers(methods[0].code);
+  assert.equal(mIds.own, null, 'synthetic wrapper class must not become own binding');
+  assert.deepEqual(mIds.ordered_bindings.map((b) => b.id), ['e', 't']);
+  const mApplied = applyUnitRenameManifest(methods[0].code, { renames: { e: 'itemId', t: 'nextId' } });
+  assert.equal(mApplied.tier, 'proven');
+  assert.ok(mApplied.code.includes('itemId') && mApplied.code.includes('nextId'));
+
+  // 3) Omitted optional argument in esbuild/TS private-field WeakMap helper does not falsely escape `this`.
+  const tsPriv = '(()=>{var g=(a,b,c)=>c?c.call(a):b.get(a),s=(a,b,c,e)=>{e?e.call(a,c):b.set(a,c);return c};var m=new WeakMap;var C=class{constructor(x){m.set(this,x)}r(){return{A:g(this,m),B:1}}};var inst=new C(42);console.log(inst.r().A,inst.r().B)})();';
+  const propRes = analyzeRenamableProperties(tsPriv);
+  const propKeys = new Set((propRes.families || []).map((f) => f.key));
+  assert.ok(propKeys.has('A') && propKeys.has('B') && propKeys.has('r'), `expected all private-field class properties unlocked, got ${[...propKeys]}`);
+  console.log('PASS v10 unit-precise multi-file graph, decomposed ClassMethod units, and WeakMap private-field value flow verified');
+}
