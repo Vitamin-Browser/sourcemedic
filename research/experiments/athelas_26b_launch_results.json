@@ -1,43 +1,83 @@
 {
   "model": "athelas-26b",
   "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
-  "promoted_sampler_uri": "tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b",
-  "training_state_uri": "tinker://a559a097-2511-5979-b366-63dffd9edd2c:train:0/weights/athelas-v7-kl-rl-step16-state",
+  "promoted_sampler_uri": "tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b",
+  "training_state_uri": "tinker://e1a1bd5d-caba-57ad-9442-4d6749f563fc:train:0/weights/athelas-v9-kl-rl-state",
   "huggingface_repo": "vitamin-browser/athelas-26b",
-  "huggingface_revision": "1e1752f5400a57487af39a6ee6e4bdfa39f6d15c",
-  "adapter_sha256": "8dc9978d63c1ff8a85afd874b09f2edc89563a7f14083830d34aa19c842dfd57",
+  "huggingface_revision": "cccbbbabb1d79a9dfb2f386015a199b2c277ce8c",
+  "adapter_sha256": "9fef51c6520bf36f237d55b35b502ea20db4b36fe080bb7d3e23f78f8e4c8767",
   "cluster_mode_default": "auto",
   "default_effort": 0.0,
-  "verified_runtime_commit": "9927558",
+  "verified_runtime_commit": "00bdf53",
   "training_summary": {
     "sft_epochs": 1,
+    "continual_zero_repeat_waves": ["wave8_ui_oss_and_8arch_apps", "wave9_vue_solid_svelte_editors_oss"],
+    "sft_context_dropout": 0.20,
+    "dev_nll_final": 0.2194,
     "disjoint_rl_passes": 1,
-    "disjoint_rl_unseen_repos": 87,
-    "disjoint_rl_clusters_pool": 1109,
-    "rl_kl_coef": 0.05,
-    "rl_mean_kl_nats": 0.006,
-    "rl_steps": 16,
-    "rl_learning_rate": 1.5e-05,
-    "rl_mode": "per_token_kl_anchored_zero_repeat_disjoint_ppo",
+    "disjoint_rl_unseen_repos": 28,
+    "disjoint_rl_clusters_pool": 626,
+    "rl_kl_coef": 0.04,
+    "rl_mean_kl_nats": 0.0083,
+    "rl_steps": 24,
+    "rl_learning_rate": 2.0e-05,
+    "rl_soft_reward_weight": 0.70,
+    "rl_exact_reward_weight": 0.25,
+    "rl_context_dropout": 0.20,
+    "rl_mode": "per_token_kl_anchored_zero_repeat_disjoint_fixup_grpo",
     "train_dev_heldout_repo_overlap": 0,
     "sft_rl_repo_overlap": 0,
+    "bench_v2_repo_overlap": 0,
     "heldout_touched": false,
     "capabilities": [
-      "hybrid_effort_direct_and_concise_gt_star_cot",
-      "dual_mode_rewrite_and_rename_manifest",
-      "enriched_member_read_usage_snippets_and_bidirectional_peer_family_propagation",
-      "assigned_arrow_function_unit_own_renames",
-      "bare_string_family_id_property_names",
-      "shadow_disambiguated_bindings_and_anti_leak_repair",
-      "closure_mini_ssa_and_push_call",
-      "swc_es5_for_of_lifting",
-      "js_confuser_base91_and_large_dispatcher_preservation",
-      "enclosing_bindings_top_level_const_let",
-      "multi_binding_top_level_units_routed_to_manifest",
-      "readable_cross_script_global_preservation_in_rewrite_and_manifest",
-      "standard_id_property_preservation",
-      "per_token_kl_anchored_disjoint_ppo_exact_match_subtoken_f1_prop_recovery"
+      "canonicalized_yoda_property_pairs_and_differential_soundness_guard",
+      "lexical_closure_and_esm_scope_preservation_in_virtual_module_slicing",
+      "mangled_esm_import_local_renaming_with_jsx_pascalcase_guard",
+      "webpack5_async_chunk_linking_and_runtime_role_hints",
+      "vue3_and_solidjs_compiled_idiom_hints",
+      "targeted_top_down_caller_to_leaf_refinement_pass",
+      "noisy_context_dropout_sft_and_rl_exposure_bias_mitigation",
+      "soft_ident_f1_semantic_reward_fixup_kl_rl",
+      "bounded_ast_rpc_worker_pool_and_node_heap_guard"
     ]
+  },
+  "bench_v2_51_assets_no_default_index": {
+    "previous_athelas_26b_old_harness": {
+      "strict_valid_maps": "51/51",
+      "runtime_load_parity": "48/51 (94.1%)",
+      "chrome_behavioral_parity": "16/32 (50.0%)",
+      "vF1": 0.4034,
+      "soft_vF1": 0.4272,
+      "exact_match": 0.2958,
+      "prop_f1": 0.1958,
+      "unique_prop_f1": 0.2626,
+      "by_split": { "oss_spa_native": 0.393, "multi_chunk": 0.383, "hetero_hard": 0.443 }
+    },
+    "athelas_26b_effort_0_0": {
+      "strict_valid_maps": "51/51",
+      "rename_check_passed": "51/51",
+      "runtime_load_parity": "51/51 (100.0%)",
+      "chrome_behavioral_parity": "32/32 (100.0%)",
+      "vF1": 0.4426,
+      "soft_vF1": 0.4669,
+      "exact_match": 0.3205,
+      "prop_f1": 0.2284,
+      "unique_prop_f1": 0.2969,
+      "by_split": {
+        "oss_spa_native": { "vF1": 0.449, "soft_vF1": 0.4678, "exact_match": 0.3404 },
+        "multi_chunk": { "vF1": 0.3834, "soft_vF1": 0.4204, "chrome_parity": 1.0 },
+        "hetero_hard": { "vF1": 0.4627, "soft_vF1": 0.4934, "prop_f1": 0.4173, "unique_prop_f1": 0.427, "chrome_parity": 1.0 }
+      },
+      "by_framework_vF1": {
+        "react": 0.543,
+        "vue": 0.314,
+        "solid": 0.353,
+        "vanilla_esm": 0.559,
+        "jsx_vdom": 0.493,
+        "vanilla_ts": 0.372,
+        "vanilla_svg": 0.335
+      }
+    }
   },
   "wide_bench_42_assets_auto_mode": {
     "base_inkling_2_mini_effort_0_5": {
@@ -50,32 +90,22 @@
     },
     "athelas_26b_effort_0_0": {
       "overall": {
-        "vF1": 0.5545,
-        "exact_match": 0.4527,
-        "prop_f1": 0.3746,
-        "rename_coverage": 0.9672,
-        "proven_tested_unit_rate": 0.9946,
-        "proven_tested_units": "550/553",
-        "mean_wall_s": 26.5,
-        "repair_calls": 75,
+        "vF1": 0.5476,
+        "soft_vF1": 0.598,
+        "exact_match": 0.433,
+        "prop_f1": 0.4231,
+        "unique_prop_f1": 0.284,
+        "rename_coverage": 0.9687,
+        "runtime_load_parity_rate": 1.0,
+        "mean_wall_s": 21.5,
+        "repair_calls": 69,
         "strict_valid_rate": 1.0,
         "rename_check_passed": 42
       },
       "by_split": {
-        "v0": { "vF1": 0.531, "exact_match": 0.450, "prop_f1": 0.480, "rename_coverage": 0.977, "proven_tested": 0.994 },
-        "dev_unseen": { "vF1": 0.222, "exact_match": 0.123, "prop_f1": 0.165, "proven_tested": 1.0 },
-        "v2_archetypes": { "vF1": 0.756, "exact_match": 0.622, "proven_tested": 0.993 }
-      },
-      "key_profiles_vs_base": {
-        "terser_mangle_props": { "base_prop_f1": 0.357, "athelas_vF1": 0.441, "athelas_prop_f1": 0.480, "proven_tested": 1.0, "mean_wall_s": 36.5 },
-        "closure_advanced": { "base_vF1": 0.111, "athelas_vF1": 0.212, "athelas_prop_f1": 0.165, "proven": 1.0, "mean_wall_s": 8.7 },
-        "closure_simple": { "base_vF1": 0.644, "athelas_vF1": 0.699, "athelas_exact": 0.631, "proven_tested": 1.0, "mean_wall_s": 35.0 },
-        "esbuild_es2015": { "base_vF1": 0.446, "athelas_vF1": 0.608, "proven": 1.0, "mean_wall_s": 31.8 },
-        "swc_es5": { "base_vF1": 0.443, "athelas_vF1": 0.668, "proven": 1.0, "mean_wall_s": 23.4 },
-        "js_confuser": { "base_vF1": 0.069, "athelas_vF1": 0.356, "proven": 1.0, "mean_wall_s": 46.9 },
-        "obf_self_defend": { "athelas_vF1": 0.847, "mean_wall_s": 22.5 },
-        "obf_cff_deadcode": { "athelas_vF1": 0.751, "proven": 1.0, "mean_wall_s": 27.4 },
-        "obf_extreme": { "athelas_vF1": 0.593, "mean_wall_s": 34.0 }
+        "v0": { "vF1": 0.5324, "soft_vF1": 0.5976, "exact_match": 0.4444, "prop_f1": 0.4872, "unique_prop_f1": 0.3478, "rename_coverage": 0.9757 },
+        "dev_unseen": { "vF1": 0.2485, "soft_vF1": 0.3191, "exact_match": 0.1549, "prop_f1": 0.2958, "soft_prop_f1": 0.4421, "unique_prop_f1": 0.2296, "proven": 1.0 },
+        "v2_archetypes": { "vF1": 0.7199, "soft_vF1": 0.7385, "exact_match": 0.5561, "proven": 1.0 }
       }
     }
   },
@@ -85,16 +115,16 @@
     "browser_passed": 24,
     "errors": 0,
     "grounded": 2360,
-    "renamed": 2260,
-    "unobserved": 8,
-    "rename_coverage": 0.9576,
-    "family_macro_rename_coverage": 0.9604,
-    "exact_match": 0.4225,
-    "subtoken_f1": 0.4908,
+    "renamed": 2290,
+    "unobserved": 9,
+    "rename_coverage": 0.9703,
+    "family_macro_rename_coverage": 0.9695,
+    "exact_match": 0.4123,
+    "subtoken_f1": 0.5013,
     "by_profile": {
-      "minified": { "rename_coverage": 0.9491, "exact_match": 0.3976, "subtoken_f1": 0.4751 },
-      "compiled": { "rename_coverage": 0.9512, "exact_match": 0.3924, "subtoken_f1": 0.4728 },
-      "obfuscated": { "rename_coverage": 0.9755, "exact_match": 0.4885, "subtoken_f1": 0.5312, "unobserved": 0 }
+      "minified": { "rename_coverage": 0.9661, "exact_match": 0.3818, "subtoken_f1": 0.4756 },
+      "compiled": { "rename_coverage": 0.9679, "exact_match": 0.3853, "subtoken_f1": 0.4897 },
+      "obfuscated": { "rename_coverage": 0.9784, "exact_match": 0.4813, "subtoken_f1": 0.5459, "unobserved": 0 }
     }
   }
 }

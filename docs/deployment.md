@@ -41,7 +41,7 @@ TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker
 TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
 ```
 
-`--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
+`--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
 
 For a local GPU **vLLM** or **SGLang** server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically:
 
@@ -119,13 +119,13 @@ The fine-tuned **Athelas-26B** model (rank-32 PEFT LoRA on [`thinkingmachines/In
 
 | Distribution | Location | Best For |
 | --- | --- | --- |
-| **Tinker (public checkpoint)** | `tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b` | Zero-GPU hosted serving via `serve.py --backend tinker` or direct `tinker.ServiceClient` sampling (verified production runtime) |
-| **Hugging Face (PEFT LoRA)** | [vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b) (`revision: 1e1752f5400a57487af39a6ee6e4bdfa39f6d15c`) | Downloading `adapter_config.json` + `adapter_model.safetensors` (1.48 GB) for inspection, downstream training, or local serving |
+| **Tinker (public checkpoint)** | `tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b` | Zero-GPU hosted serving via `serve.py --backend tinker` or direct `tinker.ServiceClient` sampling (verified production runtime) |
+| **Hugging Face (PEFT LoRA)** | [vitamin-browser/athelas-26b](https://huggingface.co/vitamin-browser/athelas-26b) (`revision: cccbbbabb1d79a9dfb2f386015a199b2c277ce8c`) | Downloading `adapter_config.json` + `adapter_model.safetensors` (1.48 GB) for inspection, downstream training, or local serving |
 
 ### Hybrid reasoning effort (`--effort`)
 
 Athelas-26B is trained across both effort modes:
-- `--effort 0.0` (default): direct JSON generation delivering both the highest verified accuracy (`55.5%` vF1, `45.3%` exact, `37.5%` propF1) and lowest latency (`26.5s` / asset).
+- `--effort 0.0` (default): direct JSON generation delivering both the highest verified accuracy (`44.3%` Bench-v2 vF1, `54.8%` Wide Bench vF1, `42.3%` propF1, `50.1%` Chrome v0 F1, `100%` Chrome parity) and lowest latency (`21.5s` / asset).
 - `--effort 0.5` (`SOURCEMEDIC_EFFORT=0.5`): concise inspectable chain-of-thought reasoning traces alongside recovered names.
 
 ### Direct Tinker Python SDK usage
@@ -134,7 +134,7 @@ Athelas-26B is trained across both effort modes:
 import tinker
 
 sampling_client = tinker.ServiceClient().create_sampling_client(
-    model_path="tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b"
+    model_path="tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b"
 )
 ```
 

@@ -4,7 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
-- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b`).
+- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b`).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -22,18 +22,19 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 | Metric (42 stratified assets) | **SourceMedic + Athelas-26B** | **SourceMedic** *(base `Inkling-2-Mini`)* | **`opencode`** *(tooled, base)* | **`pi`** *(tooled, base)* | **SourceMedic `normalized`** *(272 assets, 0 LLM)* |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
-| **Grounded Bindings Renamed** | **96.7%** | 93.7% | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **55.5%** *(+9.5 vs base)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **45.3%** *(+13.0 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
-| **Mangled Property F1 (`propF1`)** | **37.5%** *(+6.2 vs base)* | 31.3% | 0.0% | 0.0% | 0.0% |
-| **Proven + Tested Units** | **99.5%** *(550 / 553)* | 90.5% | — | — | — |
-| **Repair Turns Required** | **75** *(2.2× fewer)* | 164 | — | — | 0 |
-| **Mean Wall Time / Timeouts** | **26.5s** *(2.6× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
+| **Runtime Load Parity** | **42 / 42 (100.0%)** | — | — | — | — |
+| **Grounded Bindings Renamed** | **96.9%** | 93.7% | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **54.8%** *(+8.8 vs base; **59.8% softF1**)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **43.3%** *(+11.0 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Mangled Property F1 (`propF1`)** | **42.3%** *(+11.0 vs base; **28.4% uPropF1**)* | 31.3% | 0.0% | 0.0% | 0.0% |
+| **Repair Turns Required** | **69** *(2.4× fewer)* | 164 | — | — | 0 |
+| **Mean Wall Time / Timeouts** | **21.5s** *(3.2× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
-- **Strictly unseen splits (zero training overlap):**
-  - **`v0` (17 apps):** **53.1% vF1** (+0.4 vs base), **45.0% exact** (+3.9 vs base), **48.0% prop F1** (+12.3 vs base `35.7%` on `terser --mangle-props`), **97.7% renamed**, **99.4% proven + tested**.
-  - **`dev-unseen` (13 apps):** **22.2% vF1** (+0.3 vs base), **12.3% exact** (+1.6 vs base), **16.5% `closure_advanced` prop F1**, **100.0% proven (99/99)**, with major gains on hard profiles including `closure_advanced` (**11.1% → 21.2% vF1**, 100% proven, `8.7s`), `js-confuser` (**6.9% → 35.6% vF1**, 100% proven), `esbuild_es2015` (**44.6% → 60.8% vF1**), `swc_es5` (**44.3% → 66.8% vF1**), and `closure_simple` (**69.9% vF1 / 63.1% exact**).
-- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **95.8%** renamed (`2,260 / 2,360`), **42.2%** exact identifier match, **49.1%** strict subtoken F1 (**97.6%** coverage / **48.8%** exact / **53.1%** F1 on obfuscated apps).
+- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets):** **51 / 51 (100.0%)** strict-valid & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **44.3% vF1 / 46.7% softF1**, **32.1% exact**, **22.8% propF1 / 29.7% unique-family propF1**, and **44.9% vF1** on real held-out Vite/Rollup OSS SPAs (React **54.3%**, Vue 3 **31.4%**, SolidJS **35.3%**).
+- **Strictly unseen Wide Bench splits (zero training overlap):**
+  - **`v0` (17 apps):** **53.2% vF1 / 59.8% softF1**, **44.4% exact**, **48.7% prop F1** (+13.0 vs base `35.7%` on `terser --mangle-props`), **97.6% renamed**.
+  - **`dev-unseen` (13 apps):** **24.8% vF1 / 31.9% softF1** (+2.9 vs base), **29.6% `closure_advanced` prop F1 / 44.2% softPropF1**, **100.0% proven (99/99)** & **100.0% runtime load parity**.
+- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **97.0%** renamed (`2,290 / 2,360`), **41.2%** exact identifier match, **50.1%** strict subtoken F1 (**97.8%** coverage / **48.1%** exact / **54.6%** F1 on obfuscated apps).
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 
@@ -57,7 +58,7 @@ SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by th
 
 **Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
 
-Athelas-26B is publicly published on Tinker (`tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+Athelas-26B is publicly published on Tinker (`tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
 
 ```sh
 cd service && npm ci

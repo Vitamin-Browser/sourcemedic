@@ -3,11 +3,11 @@
   "status": "verified",
   "checkpoint": {
     "alias": "athelas-26b",
-    "tinker_uri": "tinker://b3af1bbb-aac4-5b02-b114-e14ba0123d5d:train:0/sampler_weights/athelas-26b",
+    "tinker_uri": "tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b",
     "tinker_public": true,
     "huggingface_repo": "vitamin-browser/athelas-26b",
-    "huggingface_revision": "1e1752f5400a57487af39a6ee6e4bdfa39f6d15c",
-    "adapter_sha256": "8dc9978d63c1ff8a85afd874b09f2edc89563a7f14083830d34aa19c842dfd57",
+    "huggingface_revision": "cccbbbabb1d79a9dfb2f386015a199b2c277ce8c",
+    "adapter_sha256": "9fef51c6520bf36f237d55b35b502ea20db4b36fe080bb7d3e23f78f8e4c8767",
     "base_model": "thinkingmachines/Inkling-2-Mini",
     "format": "peft-lora",
     "lora_rank": 32
@@ -20,22 +20,36 @@
     "max_tokens": 8192
   },
   "verification": {
+    "bench_v2_51_assets_effort_0_0": {
+      "strict_valid_maps": "51/51",
+      "runtime_load_parity": "51/51",
+      "chrome_behavioral_parity": "32/32",
+      "vF1": 0.4426,
+      "soft_vF1": 0.4669,
+      "exact_match": 0.3205,
+      "prop_f1": 0.2284,
+      "unique_prop_f1": 0.2969,
+      "oss_spa_native_vF1": 0.449
+    },
     "wide_bench_42_effort_0_0": {
       "strict_valid_maps": "42/42",
-      "vF1": 0.555,
-      "exact_match": 0.453,
-      "overall_prop_f1": 0.375,
-      "v0_prop_f1": 0.480,
-      "rename_coverage": 0.967,
-      "proven_tested_units": "550/553",
-      "mean_wall_s": 26.5
+      "runtime_load_parity": "42/42",
+      "vF1": 0.5476,
+      "soft_vF1": 0.598,
+      "exact_match": 0.433,
+      "overall_prop_f1": 0.4231,
+      "unique_prop_f1": 0.284,
+      "v0_prop_f1": 0.4872,
+      "dev_unseen_prop_f1": 0.2958,
+      "rename_coverage": 0.9687,
+      "mean_wall_s": 21.5
     },
     "chrome_24_apps": {
       "browser_parity": "24/24",
       "errors": 0,
-      "rename_coverage": 0.9576,
-      "exact_match": 0.4225,
-      "subtoken_f1": 0.4908
+      "rename_coverage": 0.9703,
+      "exact_match": 0.4123,
+      "subtoken_f1": 0.5013
     }
   }
 }
