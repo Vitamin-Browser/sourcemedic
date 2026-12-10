@@ -3,11 +3,11 @@
   "status": "verified",
   "checkpoint": {
     "alias": "athelas-26b",
-    "tinker_uri": "tinker://f6c97aad-dcf6-5fbb-888a-a92218d273ca:train:0/sampler_weights/athelas-26b",
+    "tinker_uri": "tinker://2390e4d1-8366-55a2-ac61-2bedc282ff19:train:0/sampler_weights/athelas-26b",
     "tinker_public": true,
     "huggingface_repo": "vitamin-browser/athelas-26b",
-    "huggingface_revision": "cccbbbabb1d79a9dfb2f386015a199b2c277ce8c",
-    "adapter_sha256": "9fef51c6520bf36f237d55b35b502ea20db4b36fe080bb7d3e23f78f8e4c8767",
+    "huggingface_revision": "e528401ab4fc3981ae317ae83caa92b18228d914",
+    "adapter_sha256": "2c9f9f3d21d8b972a8b082b02607f7ceeafc6e79800857ad2e7c72928dff70fb",
     "base_model": "thinkingmachines/Inkling-2-Mini",
     "format": "peft-lora",
     "lora_rank": 32
@@ -24,32 +24,37 @@
       "strict_valid_maps": "51/51",
       "runtime_load_parity": "51/51",
       "chrome_behavioral_parity": "32/32",
-      "vF1": 0.4426,
-      "soft_vF1": 0.4669,
-      "exact_match": 0.3205,
-      "prop_f1": 0.2284,
-      "unique_prop_f1": 0.2969,
-      "oss_spa_native_vF1": 0.449
+      "rename_coverage": 0.885,
+      "vF1": 0.4626,
+      "soft_vF1": 0.4891,
+      "exact_match": 0.3441,
+      "prop_f1": 0.2508,
+      "unique_prop_f1": 0.3385,
+      "oss_spa_native_vF1": 0.4688,
+      "multi_chunk_vF1": 0.4217,
+      "vue_vF1": 0.4109
     },
     "wide_bench_42_effort_0_0": {
       "strict_valid_maps": "42/42",
       "runtime_load_parity": "42/42",
-      "vF1": 0.5476,
-      "soft_vF1": 0.598,
-      "exact_match": 0.433,
-      "overall_prop_f1": 0.4231,
-      "unique_prop_f1": 0.284,
-      "v0_prop_f1": 0.4872,
-      "dev_unseen_prop_f1": 0.2958,
-      "rename_coverage": 0.9687,
-      "mean_wall_s": 21.5
+      "vF1": 0.5478,
+      "soft_vF1": 0.5917,
+      "exact_match": 0.4469,
+      "overall_prop_f1": 0.335,
+      "overall_soft_prop_f1": 0.414,
+      "unique_prop_f1": 0.2193,
+      "v0_prop_f1": 0.38,
+      "dev_unseen_vF1": 0.2615,
+      "dev_unseen_prop_f1": 0.2458,
+      "rename_coverage": 0.9579,
+      "mean_wall_s": 22.4
     },
     "chrome_24_apps": {
       "browser_parity": "24/24",
       "errors": 0,
-      "rename_coverage": 0.9703,
-      "exact_match": 0.4123,
-      "subtoken_f1": 0.5013
+      "rename_coverage": 0.9593,
+      "exact_match": 0.4538,
+      "subtoken_f1": 0.5227
     }
   }
 }
