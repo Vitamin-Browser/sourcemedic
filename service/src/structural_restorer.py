@@ -214,12 +214,14 @@ class StructuralRestorer:
         # back to `rename_manifest` automatically on repair turns for any unit that drifts or
         # leaves minified/disambiguated bindings untouched!).
         for u in pack.get("units") or []:
-            ids = u.get("identifiers") or {}
+            code_s = str(u.get("code") or "").lstrip()
+            is_whole_class = bool(
+                re.match(r"^(?:export\s+(?:default\s+)?)?(?:class\s+(?!__SM_Class__\b)|[A-Za-z_$][\w$]*\s*=\s*(?:new\s+)?class\b)", code_s)
+            )
             if (
                 u.get("elide_map")
                 or "__top_" in str(u.get("unit_id") or "")
-                or len(str(u.get("code") or "")) >= 3200
-                or len(ids.get("ordered_bindings") or []) >= 18
+                or is_whole_class
             ):
                 return "rename_manifest"
         return "rewrite"
