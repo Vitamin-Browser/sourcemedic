@@ -48,6 +48,14 @@ function walkAst(node, fn) {
   }
 }
 
+function keyNameOf(key) {
+  if (!key) return null;
+  if (key.type === 'Identifier') return key.name;
+  if (key.type === 'StringLiteral') return key.value;
+  if (key.type === 'NumericLiteral') return String(key.value);
+  return null;
+}
+
 function collectNamedFunctions(code) {
   let ast;
   try {
@@ -57,26 +65,39 @@ function collectNamedFunctions(code) {
     });
   } catch { return []; }
   const out = [];
+  const pushRec = (name, node, extra = null) => {
+    if (!name || node.start == null || node.end == null) return;
+    out.push({
+      name, start: node.start, end: node.end,
+      line: node.loc?.start?.line || 1, startCol: node.loc?.start?.column || 0,
+      endLine: node.loc?.end?.line || 1, endCol: node.loc?.end?.column || 0,
+      code: code.slice(node.start, node.end),
+      ...(extra || {}),
+    });
+  };
   walkAst(ast.program, (node) => {
-    if (node.type === 'FunctionDeclaration' && node.id?.name && node.start != null && node.end != null) {
-      out.push({
-        name: node.id.name, start: node.start, end: node.end,
-        line: node.loc?.start?.line || 1, startCol: node.loc?.start?.column || 0,
-        endLine: node.loc?.end?.line || 1, endCol: node.loc?.end?.column || 0,
-        code: code.slice(node.start, node.end),
-      });
+    if (node.type === 'FunctionDeclaration' && node.id?.name) {
+      pushRec(node.id.name, node, { unitKind: 'function' });
+    } else if (node.type === 'ClassDeclaration' && node.id?.name) {
+      pushRec(node.id.name, node, { unitKind: 'class' });
+    } else if (node.type === 'ClassMethod') {
+      const mName = keyNameOf(node.key);
+      if (mName && (node.end - node.start) >= 30) {
+        pushRec(mName, node, { unitKind: 'class_method', code: `class __SM_Class__ extends __SM_Base__ {\n${code.slice(node.start, node.end)}\n}` });
+      }
+    } else if (node.type === 'ObjectMethod') {
+      const mName = keyNameOf(node.key);
+      if (mName && (node.end - node.start) >= 30) {
+        pushRec(mName, node, { unitKind: 'object_method', code: `({\n${code.slice(node.start, node.end)}\n})` });
+      }
     } else if (node.type === 'VariableDeclaration') {
       for (const d of node.declarations || []) {
-        if (d.id?.type === 'Identifier' && d.init && (d.init.type === 'FunctionExpression' || d.init.type === 'ArrowFunctionExpression')) {
+        if (d.id?.type === 'Identifier' && d.init && (
+          d.init.type === 'FunctionExpression' || d.init.type === 'ArrowFunctionExpression' || d.init.type === 'ClassExpression'
+          || (d.init.type === 'NewExpression' && d.init.callee?.type === 'ClassExpression')
+        )) {
           const spanNode = node.declarations.length === 1 ? node : d;
-          if (spanNode.start != null && spanNode.end != null) {
-            out.push({
-              name: d.id.name, start: spanNode.start, end: spanNode.end,
-              line: spanNode.loc?.start?.line || 1, startCol: spanNode.loc?.start?.column || 0,
-              endLine: spanNode.loc?.end?.line || 1, endCol: spanNode.loc?.end?.column || 0,
-              code: code.slice(spanNode.start, spanNode.end),
-            });
-          }
+          pushRec(d.id.name, spanNode, { unitKind: d.init.type === 'ClassExpression' || d.init.type === 'NewExpression' ? 'class' : 'function' });
         }
       }
     }
@@ -115,7 +136,33 @@ function indexSourceFunctions(map) {
         if (rawCode.length < 25 || rawCode.length > 9000) return;
         const cleanJs = stripTsToJs(rawCode);
         if (!cleanJs) return;
-        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath });
+        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath, unitKind: 'function' });
+      } else if (node.type === 'ClassDeclaration' && node.id?.name && node.start != null && node.end != null) {
+        const name = node.id.name;
+        if (name.length < 2) return;
+        const rawCode = txt.slice(node.start, node.end);
+        if (rawCode.length < 40 || rawCode.length > 9000) return;
+        const cleanJs = stripTsToJs(rawCode);
+        if (!cleanJs) return;
+        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath, unitKind: 'class' });
+      } else if (node.type === 'ClassMethod' && node.start != null && node.end != null) {
+        const name = keyNameOf(node.key);
+        if (!name || name.length < 2) return;
+        const rawCode = txt.slice(node.start, node.end);
+        if (rawCode.length < 30 || rawCode.length > 6000) return;
+        const wrapped = `class __SM_Class__ extends __SM_Base__ {\n${rawCode}\n}`;
+        const cleanJs = stripTsToJs(wrapped);
+        if (!cleanJs) return;
+        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath, unitKind: 'class_method' });
+      } else if (node.type === 'ObjectMethod' && node.start != null && node.end != null) {
+        const name = keyNameOf(node.key);
+        if (!name || name.length < 2) return;
+        const rawCode = txt.slice(node.start, node.end);
+        if (rawCode.length < 30 || rawCode.length > 6000) return;
+        const wrapped = `({\n${rawCode}\n})`;
+        const cleanJs = stripTsToJs(wrapped);
+        if (!cleanJs) return;
+        fns.push({ name, startLine: node.loc?.start?.line, endLine: node.loc?.end?.line, code: cleanJs, path: rawPath, unitKind: 'object_method' });
       } else if (node.type === 'VariableDeclaration') {
         for (const d of node.declarations || []) {
           if (d.id?.type === 'Identifier' && d.init && (d.init.type === 'FunctionExpression' || d.init.type === 'ArrowFunctionExpression')) {
@@ -189,7 +236,7 @@ function extractPairsFromMap({ code, map, assetName, repo, profile, isObfuscated
       authored_path: sf.path,
       suggestedName: sf.name,
       suggested_name: sf.name,
-      unit_kind: 'function',
+      unit_kind: cf.unitKind || sf.unitKind || 'function',
       compiled: [{ asset: assetName, name: cf.name, start: cf.start, end: cf.end, code: cf.code }],
     });
   }
