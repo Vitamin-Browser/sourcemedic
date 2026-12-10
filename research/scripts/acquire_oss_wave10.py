@@ -291,19 +291,27 @@ def main() -> None:
     candidates = build_wave10_candidates(
         exact, repo_tails, min_candidates=args.min_candidates, max_per_org=args.max_per_org
     )
+    leaks = [c["pkg"] for c in candidates if is_excluded(c["pkg"], exact, repo_tails)]
+    assert not leaks, f"EXCLUSION LEAK DETECTED: {leaks[:10]}"
+
     cand_path = args.out_dir / "candidates.json"
-    cand_path.write_text(json.dumps(candidates, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {len(candidates)} Wave 10 candidates -> {cand_path}", flush=True)
+    cand_path.write_text(
+        json.dumps({"count": len(candidates), "candidates": candidates}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Wrote {len(candidates)} verified zero-contamination Wave 10 candidates -> {cand_path}", flush=True)
 
     if args.discover_only:
         return
 
     cmd = [
         NODE_BIN,
+        "--max-old-space-size=512",
         str(BUNDLER_SCRIPT),
-        "--candidates", str(cand_path),
         "--out-dir", str(args.out_dir),
-        "--target-ok", str(args.target_ok),
+        "--candidates-file", str(cand_path),
+        "--blocklist-file", str(blocklist_path),
+        "--max-packages", str(args.target_ok),
         "--concurrency", str(min(2, max(1, args.concurrency))),
     ]
     print("Launching low-RAM Wave 10 bundler:", " ".join(cmd), flush=True)
