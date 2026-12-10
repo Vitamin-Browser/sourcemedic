@@ -103,6 +103,36 @@ def detect_cluster_mode(row: dict[str, Any]) -> str:
     return "rewrite"
 
 
+def extract_renamable_family_sites_from_row(row: dict[str, Any]) -> dict[str, int]:
+    """Extract `{family_id: site_count}` from the cluster prompt for occurrence-weighted prop RL rewards."""
+    entries: list[dict[str, Any]] = []
+    if isinstance(row.get("renamable_properties"), list):
+        entries = [p for p in row["renamable_properties"] if isinstance(p, dict)]
+    else:
+        msgs = row.get("messages") or []
+        user_text = ""
+        for m in msgs:
+            if m.get("role") == "user":
+                c = m.get("content")
+                if isinstance(c, str):
+                    user_text = c
+                elif isinstance(c, list):
+                    user_text = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                break
+        m = RENAMABLE_PROPS_RE.search(user_text)
+        if m:
+            try:
+                arr = json.loads(m.group(1))
+                entries = [p for p in arr if isinstance(p, dict)]
+            except Exception:
+                entries = []
+    return {
+        str(p["family"]): max(1, int(p.get("sites") or 1))
+        for p in entries
+        if p.get("family")
+    }
+
+
 def extract_renamable_families_from_row(row: dict[str, Any]) -> dict[str, str]:
     """Extract `{family_id: mangled_key}` (e.g. `{'f0': 'h'}`) from the cluster prompt."""
     entries: list[dict[str, Any]] = []
@@ -404,6 +434,7 @@ def score_cluster_rollout(
     orig_units = extract_original_units_from_row(row)
     renamable_keys = extract_renamable_keys_from_row(row)
     family_to_key = extract_renamable_families_from_row(row)
+    family_to_sites = extract_renamable_family_sites_from_row(row)
     prompt_callees = extract_prompt_callees_from_row(row)
     target_family_props: dict[str, str] = target.get("property_names") if isinstance(target.get("property_names"), dict) else {}
     pred_family_props: dict[str, str] = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
@@ -424,6 +455,8 @@ def score_cluster_rollout(
     local_covs: list[float] = []
     prop_f1s: list[float] = []
     soft_prop_f1s: list[float] = []
+    prop_exact_hits: list[float] = []
+    prop_cov_hits: list[float] = []
     bare_str_prop_hits = 0
     bare_str_prop_total = 0
     bad_prop_hits = 0
@@ -543,10 +576,12 @@ def score_cluster_rollout(
             weak_units.append(uid)
             feedback_blocks.append(str(a["feedback"]))
 
-    # Family-ID `property_names` scoring (`{"f0": "rowHeight"}`) across the cluster
+    # Family-ID `property_names` scoring (`{"f0": "rowHeight"}`) across the cluster — occurrence-weighted
+    # by `log1p(sites)` so high-frequency core state properties cannot be sacrificed for 1-site leaves!
     if target_family_props:
-        f_strict: list[float] = []
-        f_soft: list[float] = []
+        f_strict_num = 0.0
+        f_soft_num = 0.0
+        f_wt_den = 0.0
         for fid, gname in target_family_props.items():
             raw_p = pred_family_props.get(fid)
             if raw_p is not None:
@@ -561,14 +596,23 @@ def score_cluster_rollout(
                     if mkey in (a.get("prop_proposals") or {}):
                         pval = str(a["prop_proposals"][mkey])
                         break
-            f_strict.append(_ident_f1(pval, str(gname)) if pval else 0.0)
-            f_soft.append(soft_ident_f1(pval, str(gname)) if pval else 0.0)
+            wt = math.log1p(float(family_to_sites.get(str(fid), 1)))
+            f_wt_den += wt
             if pval:
-                exact_hits.append(1.0 if pval.lower() == str(gname).lower() else 0.0)
+                prop_cov_hits.append(1.0)
+                f_strict_num += wt * _ident_f1(pval, str(gname))
+                f_soft_num += wt * soft_ident_f1(pval, str(gname))
+                is_ex = 1.0 if pval.lower() == str(gname).lower() else 0.0
+                exact_hits.append(is_ex)
+                prop_exact_hits.append(is_ex)
                 if len(_subtokens(pval)) >= 4 and len(_subtokens(str(gname))) <= 2:
                     verbose_hits += 1
-        prop_f1s.append(sum(f_strict) / len(target_family_props))
-        soft_prop_f1s.append(sum(f_soft) / len(target_family_props))
+            else:
+                prop_cov_hits.append(0.0)
+                prop_exact_hits.append(0.0)
+        if f_wt_den > 0.0:
+            prop_f1s.append(f_strict_num / f_wt_den)
+            soft_prop_f1s.append(f_soft_num / f_wt_den)
     if pred_family_props and family_to_key:
         unknown_fams = [fid for fid in pred_family_props if str(fid) not in family_to_key and str(fid) not in target_family_props]
         if unknown_fams:
@@ -586,6 +630,8 @@ def score_cluster_rollout(
     has_gold_props = bool(prop_f1s)
     mean_prop_f1 = sum(prop_f1s) / len(prop_f1s) if prop_f1s else 0.0
     mean_soft_prop_f1 = sum(soft_prop_f1s) / len(soft_prop_f1s) if soft_prop_f1s else 0.0
+    prop_exact_rate = sum(prop_exact_hits) / len(prop_exact_hits) if prop_exact_hits else 0.0
+    prop_cov_rate = sum(prop_cov_hits) / len(prop_cov_hits) if prop_cov_hits else 0.0
     bad_prop_rate = min(1.0, bad_prop_hits / total)
     local_generic_rate = local_generic_hits / total
     clean_rename_rate = clean_rename_hits / total
@@ -651,7 +697,7 @@ def score_cluster_rollout(
         + 0.55 * blended_name_f1
         + float(exact_reward_weight) * exact_match_rate
         + (0.75 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
-        + (1.25 * blended_prop_f1 if has_gold_props else 0.0)
+        + (1.65 * blended_prop_f1 + 0.35 * prop_exact_rate + 0.25 * prop_cov_rate if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
@@ -972,10 +1018,26 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
     for idx, r in enumerate(rows):
         r.setdefault("id", f"{r.get('repo','r')}:{r.get('cluster_id','c')}:{idx}")
     no_repeat = bool(getattr(args, "no_repeat", False))
+    prop_batch_frac = float(getattr(args, "prop_batch_fraction", 0.0) or 0.0)
+    rng_stream = random.Random(args.seed)
     stream_rows = list(rows)
+    prop_stream: list[dict[str, Any]] = []
+    other_stream: list[dict[str, Any]] = []
     if no_repeat:
-        random.Random(args.seed).shuffle(stream_rows)
+        if prop_batch_frac > 0.0:
+            for r in stream_rows:
+                t_obj = json.loads(r["assistant_target"]) if isinstance(r.get("assistant_target"), str) else (r.get("assistant_target") or {})
+                if (r.get("prop_family_count") or 0) > 0 or bool(t_obj.get("property_names")):
+                    prop_stream.append(r)
+                else:
+                    other_stream.append(r)
+            rng_stream.shuffle(prop_stream)
+            rng_stream.shuffle(other_stream)
+        else:
+            rng_stream.shuffle(stream_rows)
     stream_cursor = 0
+    prop_cursor = 0
+    other_cursor = 0
     curriculum = FrontierCurriculum(rows, base_weight=lambda r: 1.4 if r.get("screenshot_path") else 1.0, seed=args.seed)
     rpc = get_rpc_pool(size=max(2, args.rpc_workers))
 
@@ -988,17 +1050,35 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             label=f"step{step}_sampler",
         )
         if no_repeat:
-            if stream_cursor >= len(stream_rows):
-                print(json.dumps({"event": "stream_exhausted", "step": step, "consumed": stream_cursor}), flush=True)
-                break
-            batch = stream_rows[stream_cursor : stream_cursor + args.batch_size]
-            stream_cursor += len(batch)
+            if prop_batch_frac > 0.0:
+                want_prop = min(len(prop_stream) - prop_cursor, max(1, round(args.batch_size * prop_batch_frac)))
+                want_other = min(len(other_stream) - other_cursor, args.batch_size - want_prop)
+                # Backfill from whichever pool still has unseen rows
+                if want_prop + want_other < args.batch_size:
+                    extra_p = min(len(prop_stream) - prop_cursor - want_prop, args.batch_size - want_prop - want_other)
+                    want_prop += max(0, extra_p)
+                if want_prop + want_other < args.batch_size:
+                    extra_o = min(len(other_stream) - other_cursor - want_other, args.batch_size - want_prop - want_other)
+                    want_other += max(0, extra_o)
+                if want_prop + want_other == 0:
+                    print(json.dumps({"event": "stream_exhausted", "step": step, "consumed": prop_cursor + other_cursor}), flush=True)
+                    break
+                batch = prop_stream[prop_cursor : prop_cursor + want_prop] + other_stream[other_cursor : other_cursor + want_other]
+                prop_cursor += want_prop
+                other_cursor += want_other
+            else:
+                if stream_cursor >= len(stream_rows):
+                    print(json.dumps({"event": "stream_exhausted", "step": step, "consumed": stream_cursor}), flush=True)
+                    break
+                batch = stream_rows[stream_cursor : stream_cursor + args.batch_size]
+                stream_cursor += len(batch)
         else:
             batch = curriculum.sample_batch(args.batch_size)
 
         datums: list[Any] = []
         p1_rewards: list[float] = []
         p1_proven_tested: list[float] = []
+        p1_prop_f1s: list[float] = []
         p1_kls: list[float] = []
         p2_rewards: list[float] = []
         p2_resolved: list[float] = []
@@ -1061,6 +1141,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
             std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rs) / max(1, len(rs)))
             p1_rewards.extend(rs)
             p1_proven_tested.extend([s["proven_tested_frac"] for s in scored])
+            p1_prop_f1s.extend([s["prop_f1"] for s in scored if s.get("has_gold_props")])
 
             curriculum.update(
                 row["id"],
@@ -1154,6 +1235,10 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     if d is not None:
                         datums.append(d)
 
+        step_lr = float(args.lr)
+        if getattr(args, "lr_schedule", "constant") == "cosine" and args.steps > 1:
+            prog = (step - 1) / float(args.steps - 1)
+            step_lr = float(args.lr) * (0.25 + 0.75 * 0.5 * (1.0 + math.cos(math.pi * prog)))
         if datums:
             _rl_call_with_retry(
                 lambda d=datums: tc.forward_backward(d, loss_fn=args.loss_fn),
@@ -1161,7 +1246,7 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                 label=f"step{step}_fb",
             )
             _rl_call_with_retry(
-                lambda: tc.optim_step(types.AdamParams(learning_rate=args.lr)),
+                lambda lr_val=step_lr: tc.optim_step(types.AdamParams(learning_rate=lr_val)),
                 timeout=1200.0,
                 label=f"step{step}_optim",
             )
@@ -1182,9 +1267,11 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
         rec = {
             "step": step,
             "steps": args.steps,
+            "lr": round(step_lr, 8),
             "datums": len(datums),
             "p1_reward": round(sum(p1_rewards) / max(1, len(p1_rewards)), 4),
             "p1_proven_tested": round(sum(p1_proven_tested) / max(1, len(p1_proven_tested)), 4),
+            "p1_prop_f1": round(sum(p1_prop_f1s) / len(p1_prop_f1s), 4) if p1_prop_f1s else None,
             "p1_kl": round(sum(p1_kls) / len(p1_kls), 5) if p1_kls else None,
             "p2_count": len(p2_rewards),
             "p2_reward": round(sum(p2_rewards) / max(1, len(p2_rewards)), 4) if p2_rewards else None,
@@ -1194,16 +1281,23 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
         history.append(rec)
         print(json.dumps(rec), flush=True)
 
-    sampler_path = _rl_call_with_retry(
+    def _safe_save_named(call_fn, label: str) -> str:
+        try:
+            return _rl_call_with_retry(call_fn, timeout=900.0, label=label).path
+        except Exception as exc:
+            m = re.search(r"(tinker://\S+)", str(exc))
+            if "already exists" in str(exc).lower() and m:
+                return m.group(1).rstrip(".,;\"'")
+            raise
+
+    sampler_path = _safe_save_named(
         lambda: tc.save_weights_for_sampler(name=f"{args.prefix}-sampler"),
-        timeout=900.0,
-        label="rl_final_sampler",
-    ).path
-    state_path = _rl_call_with_retry(
+        "rl_final_sampler",
+    )
+    state_path = _safe_save_named(
         lambda: tc.save_state(name=f"{args.prefix}-state"),
-        timeout=900.0,
-        label="rl_final_state",
-    ).path
+        "rl_final_state",
+    )
     summary = {
         "ok": True,
         "prefix": args.prefix,
@@ -1231,6 +1325,8 @@ def main() -> None:
     ap.add_argument("--group-size", type=int, default=4)
     ap.add_argument("--fixup-group-size", type=int, default=2)
     ap.add_argument("--lr", type=float, default=2e-5)
+    ap.add_argument("--lr-schedule", default="cosine", choices=["constant", "cosine"], help="LR schedule across RL steps (default: cosine decay to 0.25*lr)")
+    ap.add_argument("--prop-batch-fraction", type=float, default=0.35, help="Target fraction of prop-bearing clusters per no-repeat RL batch (0 disables stratification)")
     ap.add_argument("--loss-fn", default="importance_sampling", choices=["importance_sampling", "ppo", "cispo", "gspo"], help="Tinker RL loss function")
     ap.add_argument("--kl-coef", type=float, default=0.0, help="Per-token KL penalty coefficient against SFT reference policy (e.g. 0.04)")
     ap.add_argument("--ref-sampler", default=None, help="Optional frozen reference sampler URI for KL regularization (defaults to step-0 snapshot)")

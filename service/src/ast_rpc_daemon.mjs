@@ -171,8 +171,38 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
   for (const body of bodies) {
     const qualifying = [];
     for (const stmt of body) {
-      if (overlapsCovered(stmt.start, stmt.end)) continue;
-      if (stmt.end - stmt.start > maxUnitChars) continue;
+      if (overlapsCovered(stmt.start, stmt.end) || (stmt.end - stmt.start > maxUnitChars)) {
+        // Minified Vite/Rollup/Terser bundles frequently chain top-level variables, styled-components,
+        // template calls, and function expressions into ONE comma-separated `var`/`const`/`let`
+        // declaration (`var G = s(...), q = _("div")`...`, fn = () => {...};`). When `fn` is
+        // extracted as a function unit, recover the remaining uncovered VariableDeclarators cleanly
+        // via a synthetic `var_declarators` wrapper instead of dropping them.
+        if (stmt.type === 'VariableDeclaration' && Array.isArray(stmt.declarations) && stmt.declarations.length > 1) {
+          const decls = [];
+          for (const d of stmt.declarations) {
+            if (!d || d.start == null || d.end == null) continue;
+            if (overlapsCovered(d.start, d.end)) continue;
+            if (d.end - d.start > maxUnitChars) continue;
+            if (!statementHasMinifiedBinding(d)) continue;
+            decls.push({ start: d.start, end: d.end });
+          }
+          let dcur = null;
+          for (const dq of decls) {
+            if (dcur) {
+              const gap = liftedCode.slice(dcur.end, dq.start);
+              const onlyCommaWs = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*,(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
+              if (onlyCommaWs && (dq.end - dcur.start) <= maxUnitChars && !overlapsCovered(dcur.start, dq.end)) {
+                dcur.end = dq.end;
+                continue;
+              }
+              chunks.push(dcur);
+            }
+            dcur = { start: dq.start, end: dq.end, wrapperKind: 'var_declarators', varKind: stmt.kind || 'var' };
+          }
+          if (dcur) chunks.push(dcur);
+        }
+        continue;
+      }
       if (!statementHasMinifiedBinding(stmt)) continue;
       qualifying.push({ start: stmt.start, end: stmt.end });
     }
@@ -199,8 +229,11 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
   let lastEnd = -1;
   chunks.forEach((ch) => {
     if (ch.start < lastEnd) return;
-    const code = liftedCode.slice(ch.start, ch.end);
-    if (!code.trim() || !safeParseAst(code)) return;
+    const rawSlice = liftedCode.slice(ch.start, ch.end);
+    if (!rawSlice.trim()) return;
+    const isWrappedDecls = ch.wrapperKind === 'var_declarators';
+    const code = isWrappedDecls ? `${ch.varKind || 'var'} ${rawSlice};` : rawSlice;
+    if (!safeParseAst(code)) return;
     const idx = out.length;
     out.push({
       id: `${filename}::__top_${idx}@${ch.start}`,
@@ -208,6 +241,7 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
       start: ch.start,
       end: ch.end,
       isFunction: false,
+      ...(isWrappedDecls ? { wrapper_kind: 'var_declarators', raw_code: rawSlice } : {}),
       code,
     });
     lastEnd = ch.end;
@@ -228,6 +262,11 @@ function unwrapSyntheticUnitCode(code, wrapperKind) {
       && first.expression?.type === 'ObjectExpression' && first.expression.properties?.length === 1) {
     const inner = first.expression.properties[0];
     if (inner.start != null && inner.end != null) return code.slice(inner.start, inner.end);
+  }
+  if (wrapperKind === 'var_declarators' && first.type === 'VariableDeclaration' && first.declarations?.length >= 1) {
+    const firstDecl = first.declarations[0];
+    const lastDecl = first.declarations[first.declarations.length - 1];
+    if (firstDecl?.start != null && lastDecl?.end != null) return code.slice(firstDecl.start, lastDecl.end);
   }
   return null;
 }

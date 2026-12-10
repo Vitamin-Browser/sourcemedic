@@ -1613,19 +1613,209 @@ export class BundleContextEngine {
   }
 
   /**
+   * Infer unambiguous compiled framework-runtime idiom hints + concise call-site samples for
+   * mangled ESM import locals (`import { F as e, N as t } from "./web-B13YtLcN.js"`).
+   * Purely syntactic over the file AST (SolidJS, Vue 3 SFC, React hooks, styled-components).
+   */
+  _inferImportIdiomHints(localSet) {
+    const hints = new Map(); // local -> { idiom_hint, usage_sample }
+    if (!localSet || !localSet.size) return hints;
+    const HTML_TAGS = new Set([
+      'div', 'span', 'p', 'a', 'img', 'button', 'input', 'textarea', 'select', 'option',
+      'form', 'label', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'td', 'th',
+      'section', 'article', 'header', 'footer', 'nav', 'main', 'aside', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'svg', 'path', 'canvas', 'video', 'audio', 'iframe', 'pre', 'code', 'strong', 'em', 'small', 'hr', 'br',
+    ]);
+    const DOM_EVENTS = new Set([
+      'click', 'dblclick', 'input', 'change', 'submit', 'keydown', 'keyup', 'keypress',
+      'mousedown', 'mouseup', 'mousemove', 'mouseenter', 'mouseleave', 'pointerdown', 'pointerup',
+      'focusin', 'focusout', 'touchstart', 'touchend', 'contextmenu', 'wheel', 'scroll',
+    ]);
+    const recordHint = (local, hint, sample) => {
+      const prev = hints.get(local) || { idiom_hint: null, usage_sample: null };
+      if (!prev.idiom_hint && hint) prev.idiom_hint = hint;
+      if (!prev.usage_sample && sample) prev.usage_sample = sample;
+      hints.set(local, prev);
+    };
+    const isStringVal = (node) => {
+      if (!node) return null;
+      if (node.type === 'StringLiteral') return node.value;
+      if (node.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis.length === 1) {
+        return node.quasis[0].value.cooked ?? node.quasis[0].value.raw ?? '';
+      }
+      return null;
+    };
+
+    for (const [, code] of Object.entries(this.files || {})) {
+      if (!code) continue;
+      let ast;
+      try {
+        ast = parse(code, {
+          sourceType: 'unambiguous',
+          errorRecovery: true,
+          plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'topLevelAwait', 'decorators-legacy'],
+        });
+      } catch {
+        continue;
+      }
+      // Track identifiers that are invoked as 0-arg functions anywhere in the file (distinguishes
+      // SolidJS `const [val, setVal] = createSignal(init)` where `val()` is called vs React `useState`).
+      const zeroArgCalled = new Set();
+      const anyCalled = new Set();
+      const dotCurrentAccessed = new Set();
+      traverse(ast, {
+        CallExpression(p) {
+          if (p.node.callee?.type === 'Identifier') {
+            anyCalled.add(p.node.callee.name);
+            if ((p.node.arguments || []).length === 0) zeroArgCalled.add(p.node.callee.name);
+          }
+        },
+        MemberExpression(p) {
+          if (!p.node.computed && p.node.object?.type === 'Identifier' && p.node.property?.name === 'current') {
+            dotCurrentAccessed.add(p.node.object.name);
+          }
+        },
+      });
+
+      const snip = (node) => {
+        if (!node || node.start == null || node.end == null) return null;
+        const s = code.slice(node.start, Math.min(node.end, node.start + 90)).replace(/\s+/g, ' ').trim();
+        return s.length > 88 ? s.slice(0, 85) + '...' : s;
+      };
+
+      traverse(ast, {
+        CallExpression(p) {
+          const callee = p.node.callee;
+          if (callee?.type !== 'Identifier' || !localSet.has(callee.name)) return;
+          const local = callee.name;
+          const args = p.node.arguments || [];
+          const sample = snip(p.node);
+
+          // 1. SolidJS `_$template('<tag ...>')`
+          if (args.length === 1) {
+            const sv = isStringVal(args[0]);
+            if (sv && /^<[a-z][a-z0-9-]*[\s/>]/i.test(sv.trim())) {
+              recordHint(local, '_$template', sample);
+              return;
+            }
+          }
+
+          // 2. SolidJS `_$delegateEvents(["click", "input", ...])`
+          if (args.length === 1 && args[0]?.type === 'ArrayExpression' && args[0].elements.length >= 1) {
+            const vals = args[0].elements.map(isStringVal);
+            if (vals.every((v) => v && DOM_EVENTS.has(v))) {
+              recordHint(local, '_$delegateEvents', sample);
+              return;
+            }
+          }
+
+          // 3. SolidJS `_$createComponent(Comp, { get prop() { ... } })`
+          if (args.length === 2 && args[1]?.type === 'ObjectExpression'
+              && args[1].properties.some((pr) => pr?.type === 'ObjectMethod' && pr.kind === 'get')) {
+            recordHint(local, '_$createComponent', sample);
+            return;
+          }
+
+          // 4. Styled-components / Solid styled: `styled("div")`...`` or `styled(Comp)`...``
+          if (args.length === 1 && p.parentPath?.node?.type === 'TaggedTemplateExpression'
+              && p.parentPath.node.tag === p.node) {
+            const sv = isStringVal(args[0]);
+            if ((sv && HTML_TAGS.has(sv)) || args[0]?.type === 'Identifier') {
+              recordHint(local, 'styled', snip(p.parentPath.node));
+              return;
+            }
+          }
+
+          // 5. Vue 3 `(openBlock(), createElementBlock("div", ...))` or `(openBlock(), createBlock(Comp, ...))`
+          if (p.parentPath?.node?.type === 'SequenceExpression') {
+            const exprs = p.parentPath.node.expressions || [];
+            if (exprs.length === 2 && exprs[0]?.type === 'CallExpression' && exprs[1]?.type === 'CallExpression'
+                && exprs[0].arguments.length === 0 && exprs[0].callee?.type === 'Identifier'
+                && exprs[1].callee?.type === 'Identifier') {
+              const firstName = exprs[0].callee.name;
+              const secondName = exprs[1].callee.name;
+              const tag0 = isStringVal(exprs[1].arguments?.[0]);
+              if (tag0 && HTML_TAGS.has(tag0)) {
+                if (localSet.has(firstName)) recordHint(firstName, '_openBlock', snip(p.parentPath.node));
+                if (localSet.has(secondName)) recordHint(secondName, '_createElementBlock', snip(p.parentPath.node));
+                return;
+              }
+              if (exprs[1].arguments?.[0]?.type === 'Identifier' && exprs[1].arguments.length >= 1) {
+                if (localSet.has(firstName)) recordHint(firstName, '_openBlock', snip(p.parentPath.node));
+                if (localSet.has(secondName)) recordHint(secondName, '_createBlock', snip(p.parentPath.node));
+                return;
+              }
+            }
+          }
+
+          // 6. Reactive tuple destructuring: `const [g, s] = fn(init)` -> Solid `createSignal` vs React `useState`
+          // Require 0-1 args (or 2nd arg ObjectExpression options like `{ equals: false }`) to avoid matching
+          // 2-arg custom hooks like `useLocalStorage(key, defaultVal)`.
+          if ((args.length <= 1 || (args.length === 2 && args[1]?.type === 'ObjectExpression'))
+              && p.parentPath?.node?.type === 'VariableDeclarator'
+              && p.parentPath.node.init === p.node && p.parentPath.node.id?.type === 'ArrayPattern'
+              && p.parentPath.node.id.elements.length === 2) {
+            const [e0, e1] = p.parentPath.node.id.elements;
+            if (e0?.type === 'Identifier' && e1?.type === 'Identifier' && anyCalled.has(e1.name)) {
+              const hint = zeroArgCalled.has(e0.name) ? 'createSignal' : 'useState';
+              recordHint(local, hint, snip(p.parentPath.node));
+              return;
+            }
+          }
+
+          // 7. React `useRef(init)` (`const r = fn(null)` with `r.current`)
+          if (args.length <= 1 && p.parentPath?.node?.type === 'VariableDeclarator'
+              && p.parentPath.node.init === p.node && p.parentPath.node.id?.type === 'Identifier'
+              && dotCurrentAccessed.has(p.parentPath.node.id.name)) {
+            recordHint(local, 'useRef', snip(p.parentPath.node));
+            return;
+          }
+
+          // 8. React `useEffect` / `useMemo` / `useCallback`: `fn(() => ..., [deps])`
+          if (args.length === 2
+              && (args[0]?.type === 'ArrowFunctionExpression' || args[0]?.type === 'FunctionExpression')
+              && args[1]?.type === 'ArrayExpression') {
+            if (p.parentPath?.node?.type === 'ExpressionStatement') {
+              recordHint(local, 'useEffect', sample);
+              return;
+            }
+            if (p.parentPath?.node?.type === 'VariableDeclarator') {
+              const hint = (args[0].params || []).length > 0 ? 'useCallback' : 'useMemo';
+              recordHint(local, hint, snip(p.parentPath.node));
+              return;
+            }
+          }
+
+          // Always record at least a usage sample so the model sees how this mangled import is called
+          recordHint(local, null, sample);
+        },
+      });
+    }
+    return hints;
+  }
+
+  /**
    * Return metadata for mangled local ESM import bindings (`import { t as y } from "./PercentageChart-BpId3ijo.js"`)
-   * so the restorer can safely rename their local aliases via `callee_hints` or descriptive single-chunk stems
-   * while preserving the imported export key and module specifier verbatim.
+   * so the restorer can safely rename their local aliases via `callee_hints`, deterministic framework idiom hints,
+   * or descriptive single-chunk stems while preserving the imported export key and module specifier verbatim.
    */
   getMangledImports() {
     const countBySource = new Map();
     for (const [, info] of this.imports.entries()) {
       if (info?.source) countBySource.set(info.source, (countBySource.get(info.source) || 0) + 1);
     }
-    const out = [];
+    const candidates = [];
+    const localSet = new Set();
     for (const [local, info] of this.imports.entries()) {
       if (!local || !info?.source) continue;
       if (local.length > 2 && !/^_[0-9a-zA-Z]$/.test(local)) continue;
+      candidates.push([local, info]);
+      localSet.add(local);
+    }
+    const idiomHints = this._inferImportIdiomHints(localSet);
+    const usedIdiomHints = new Set();
+    const out = [];
+    for (const [local, info] of candidates) {
       const base = info.source.split('/').pop() || '';
       const rawStem = base
         .replace(/\.[cm]?[jt]sx?$/i, '')
@@ -1637,12 +1827,20 @@ export class BundleContextEngine {
         .join('');
       const genericStem = /^(?:index|chunk|vendor|web|main|app|common|shared|runtime|polyfill|helpers?|utils?|pluginvueexporthelper)$/i.test(cleanStem);
       const validStem = /^[A-Za-z_$][A-Za-z0-9_$]{2,}$/.test(cleanStem) && !genericStem;
+      const ih = idiomHints.get(local);
+      let uniqueIdiom = null;
+      if (ih?.idiom_hint && !usedIdiomHints.has(ih.idiom_hint)) {
+        uniqueIdiom = ih.idiom_hint;
+        usedIdiomHints.add(uniqueIdiom);
+      }
       out.push({
         local,
         imported: info.imported || 'default',
         source: info.source,
         clean_stem: validStem ? cleanStem : null,
         single_from_chunk: (countBySource.get(info.source) || 0) === 1,
+        ...(uniqueIdiom ? { idiom_hint: uniqueIdiom } : {}),
+        ...(ih?.usage_sample ? { usage_sample: ih.usage_sample } : {}),
       });
     }
     return out;

@@ -180,3 +180,39 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   assert.deepEqual(eng.buildRichUnitContext(uA.id).caller_arg_shapes.arg0, ['price', 'qty']);
   console.log('PASS multi-file ESM namespace & aliased imports resolve across modules');
 }
+
+// v11: Framework runtime idiom inference on mangled ESM imports (SolidJS, Vue 3, React, styled)
+{
+  const solid = `
+    import { F as e, O as r, g as s, u as k, j as ls } from "./web-Ab12Cd34.js";
+    import { i as _ } from "./styled-Xy99Zz11.js";
+    const T = s('<div class="card"><span></span></div>');
+    const Box = _("div")\`color: red;\`;
+    function View() {
+      const [items, setItems] = e([]);
+      const [saved, setSaved] = ls("KEY", []);
+      setItems([1]);
+      setSaved([2]);
+      return r(Box, { get count() { return items().length + saved().length; } });
+    }
+    k(["click", "input"]);
+  `;
+  const engS = new BundleContextEngine({ 'view.js': solid });
+  const miS = Object.fromEntries(engS.getMangledImports().map(m => [m.local, m]));
+  assert.equal(miS.e.idiom_hint, 'createSignal');
+  assert.equal(miS.r.idiom_hint, '_$createComponent');
+  assert.equal(miS.s.idiom_hint, '_$template');
+  assert.equal(miS.k.idiom_hint, '_$delegateEvents');
+  assert.equal(miS._.idiom_hint, 'styled');
+  assert.equal(miS.ls.idiom_hint, undefined, '2-arg custom storage hook must not falsely match createSignal');
+
+  const vue = `
+    import { c as o, a as b } from "./vue-12345678.js";
+    function render(ctx) { return (o(), b("div", { class: "wrap" }, ctx.title)); }
+  `;
+  const engV = new BundleContextEngine({ 'vue.js': vue });
+  const miV = Object.fromEntries(engV.getMangledImports().map(m => [m.local, m]));
+  assert.equal(miV.o.idiom_hint, '_openBlock');
+  assert.equal(miV.b.idiom_hint, '_createElementBlock');
+  console.log('PASS v11 framework runtime idiom inference on mangled ESM imports');
+}

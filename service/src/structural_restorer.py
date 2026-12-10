@@ -984,6 +984,54 @@ class StructuralRestorer:
                 if cluster_cross_imports:
                     pk["cross_file_imports"] = cluster_cross_imports
 
+        # Surface referenced mangled ESM imports into each cluster's `external_callees_to_name`
+        # (with source stem, deterministic AST framework idiom hint, and concise call-site sample)
+        # so the model actively names imported runtime/component helpers in `callee_hints`.
+        mangled_imp_by_local: dict[str, dict[str, Any]] = {
+            str(m["local"]): m
+            for m in (prep.get("mangled_imports") or [])
+            if isinstance(m, dict) and m.get("local")
+        }
+        if mangled_imp_by_local:
+            for pk in packs_by_cid.values():
+                existing_ext = list(pk.get("external_callees_to_name") or [])
+                seen_ext = {
+                    str(e.get("emitted") or "")
+                    for e in existing_ext
+                    if isinstance(e, dict) and e.get("emitted")
+                }
+                cluster_refs: list[str] = []
+                seen_ref: set[str] = set()
+                for u in pk.get("units") or []:
+                    for ref in ((u.get("identifiers") or {}).get("outer_refs") or []):
+                        rs = str(ref or "")
+                        if rs in mangled_imp_by_local and rs not in seen_ext and rs not in seen_ref:
+                            seen_ref.add(rs)
+                            cluster_refs.append(rs)
+                if cluster_refs:
+                    # Prioritize imports with syntactic idiom hints or usage samples
+                    cluster_refs.sort(
+                        key=lambda r: (
+                            0 if mangled_imp_by_local[r].get("idiom_hint") else 1,
+                            0 if mangled_imp_by_local[r].get("usage_sample") else 1,
+                            r,
+                        )
+                    )
+                    for r in cluster_refs[:16]:
+                        im = mangled_imp_by_local[r]
+                        item: dict[str, Any] = {
+                            "emitted": r,
+                            "imported_from": im.get("source"),
+                        }
+                        if im.get("clean_stem"):
+                            item["clean_stem"] = im["clean_stem"]
+                        if im.get("idiom_hint"):
+                            item["idiom_hint"] = im["idiom_hint"]
+                        if im.get("usage_sample"):
+                            item["usage"] = im["usage_sample"]
+                        existing_ext.append(item)
+                    pk["external_callees_to_name"] = existing_ext[:24]
+
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
         library_refs: dict[str, dict[str, Any]] = {}  # unit -> the known file it was matched to
@@ -1706,6 +1754,11 @@ class StructuralRestorer:
                 if vote_counts:
                     target_name = sorted(vote_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
                     target_rank = 2
+            if not target_name and imp_meta.get("idiom_hint"):
+                ih = str(imp_meta["idiom_hint"]).strip()
+                if len(ih) >= 3 and ih != local and re.fullmatch(r"[A-Za-z_$][\w$]*", ih):
+                    target_name = ih
+                    target_rank = 1
             if not target_name and imp_meta.get("single_from_chunk") and imp_meta.get("clean_stem"):
                 stem = str(imp_meta["clean_stem"])
                 if len(stem) >= 3 and stem != local and re.fullmatch(r"[A-Za-z_$][\w$]*", stem):
@@ -1713,8 +1766,18 @@ class StructuralRestorer:
                     target_rank = 1
             if target_name:
                 # Preserve uppercase first letter when original local binding was capitalized
-                # (prevents JSX component `<Ne />` from becoming intrinsic lowercase `<canvas />`).
-                if local[0].isupper() and target_name[0].islower():
+                # (prevents JSX component `<Ne />` from becoming intrinsic lowercase `<canvas />`),
+                # without distorting known lowercase/underscore runtime helper names.
+                _LOWER_RUNTIME = frozenset({
+                    "createSignal", "createMemo", "createEffect", "useState", "useEffect",
+                    "useMemo", "useCallback", "useRef", "styled",
+                })
+                if (
+                    local[0].isupper()
+                    and target_name[0].islower()
+                    and not target_name.startswith("_")
+                    and target_name not in _LOWER_RUNTIME
+                ):
                     target_name = target_name[0].upper() + target_name[1:]
                 symbol_renames.setdefault(f"imp|{local}", {
                     "key": f"imp|{local}",

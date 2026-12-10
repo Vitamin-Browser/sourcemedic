@@ -322,8 +322,8 @@ class UnifiedManifestClient:
             raw_model = "athelas-26b"
         self.model = raw_model or "thinkingmachines/Inkling-2-Mini:peft:65536:free"
         self.effort = effort
-        raw_t = os.environ.get("TINKER_RPC_TIMEOUT_S", "60")
-        default_timeout = float(raw_t) if str(raw_t).strip() else 60.0
+        raw_t = os.environ.get("TINKER_RPC_TIMEOUT_S", "90")
+        default_timeout = float(raw_t) if str(raw_t).strip() else 90.0
         self.tinker_timeout_s = max(1.0, float(tinker_timeout_s if tinker_timeout_s is not None else default_timeout))
         self._sc = None
         self._sampler = None
@@ -573,15 +573,28 @@ class UnifiedManifestClient:
                     int((getattr(c, "length")() if callable(getattr(c, "length", None)) else getattr(c, "length", 0)) or 0)
                     for c in getattr(pmi, "chunks", ())
                 )
-            sres = self._sampler.sample(
-                prompt=pmi,
-                num_samples=num_samples,
-                sampling_params=self._types.SamplingParams(
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    stop=self._stop_seqs,
-                ),
-            ).result(timeout=self.tinker_timeout_s)
+            sres = None
+            last_exc: Exception | None = None
+            for _attempt in range(2):
+                try:
+                    sres = self._sampler.sample(
+                        prompt=pmi,
+                        num_samples=num_samples,
+                        sampling_params=self._types.SamplingParams(
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                            stop=self._stop_seqs,
+                        ),
+                    ).result(timeout=self.tinker_timeout_s)
+                    break
+                except TimeoutError as exc:
+                    last_exc = exc
+                    if _attempt == 0:
+                        time.sleep(3.0)
+                        continue
+                    raise
+            if sres is None and last_exc is not None:
+                raise last_exc
             out = []
             for idx, seq in enumerate(sres.sequences):
                 toks = list(seq.tokens)
