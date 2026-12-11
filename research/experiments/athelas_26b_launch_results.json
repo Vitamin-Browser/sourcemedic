@@ -8,7 +8,7 @@
   "adapter_sha256": "9ef1a4e4a366d7c8cbbf86003b372c39c50b095ea6655390c412edbe8a3c0c7c",
   "cluster_mode_default": "auto",
   "default_effort": 0.0,
-  "verified_runtime_commit": "0e33d6a",
+  "verified_runtime_commit": "7d32076",
   "training_summary": {
     "sft_epochs": 1,
     "continual_zero_repeat_waves": [
@@ -54,21 +54,35 @@
       "mangled_esm_import_local_renaming_with_jsx_pascalcase_guard",
       "noisy_context_dropout_sft_and_rl_exposure_bias_mitigation",
       "occurrence_weighted_prop_f1_stratified_fixup_kl_rl",
-      "bounded_ast_rpc_worker_pool_and_node_heap_guard"
-    ]
+      "bounded_ast_rpc_worker_pool_and_node_heap_guard",
+      "ast_webpack5_runtime_and_esbuild_helper_recognition_with_non_overlapping_top_spans",
+      "pass2_vue3_and_solidjs_runtime_import_idiom_inference",
+      "disjoint_component_property_renaming_orphan_attachment_and_missing_prop_repair",
+      "property_informed_pass2_refinement_and_opt_in_subtoken_medoid_consensus"
+    ],
+    "wave12_weight_saturation_ablation": {
+      "new_zero_overlap_corpus": "112_fresh_oss_packages_plus_24_multi_framework_spas_1934_sft_699_rl_0_overlap",
+      "checkpoints_tested_on_v12_harness_16_asset_probe": {
+        "athelas_26b_v11c_champion": { "vF1": 0.5098, "prop_f1": 0.6107 },
+        "v12a_kl_rl_step14": { "vF1": 0.4909, "prop_f1": 0.4413 },
+        "v12a_kl_rl_step28": { "vF1": 0.5016, "prop_f1": 0.5832 },
+        "v12b_surgical_sft_24steps": { "vF1": 0.4977, "prop_f1": 0.4919, "dev_nll": 0.2155 }
+      },
+      "finding": "Single-pass effort=0.0 26B LoRA weights are saturated at athelas-26b (v11c); Wave 12 harness upgrades delivered +3.55 pts Bench-v2 vF1, +19.73 pts multi-chunk vF1, +3.78 pts Bench-v2 propF1, +4.02 pts Wide Bench dev-unseen vF1, and all-time highs on all three suites."
+    }
   },
   "bench_v2_51_assets_no_default_index": {
-    "previous_athelas_26b_v10": {
+    "previous_athelas_26b_v11": {
       "strict_valid_maps": "51/51",
       "runtime_load_parity": "51/51 (100.0%)",
       "chrome_behavioral_parity": "32/32 (100.0%)",
-      "rename_coverage": 0.885,
-      "vF1": 0.4626,
-      "soft_vF1": 0.4891,
-      "exact_match": 0.3441,
-      "prop_f1": 0.2508,
-      "unique_prop_f1": 0.3385,
-      "by_split": { "oss_spa_native": 0.4688, "multi_chunk": 0.4217, "hetero_hard": 0.4718 }
+      "rename_coverage": 0.9484,
+      "vF1": 0.5066,
+      "soft_vF1": 0.5323,
+      "exact_match": 0.3672,
+      "prop_f1": 0.2511,
+      "unique_prop_f1": 0.3253,
+      "by_split": { "oss_spa_native": 0.5307, "multi_chunk": 0.4381, "hetero_hard": 0.4854 }
     },
     "athelas_26b_effort_0_0": {
       "strict_valid_maps": "51/51",
@@ -76,29 +90,29 @@
       "runtime_load_parity": "51/51 (100.0%)",
       "chrome_behavioral_parity": "32/32 (100.0%)",
       "zero_token_assets": 0,
-      "rename_coverage": 0.9484,
-      "vF1": 0.5066,
-      "soft_vF1": 0.5323,
-      "vf1_given_renamed": 0.5342,
-      "exact_match": 0.3672,
-      "prop_f1": 0.2511,
-      "soft_prop_f1": 0.2657,
-      "prop_f1_given_renamed": 0.5761,
-      "unique_prop_f1": 0.3253,
-      "units_proven": "650/656 (99.1%)",
+      "rename_coverage": 0.9507,
+      "vF1": 0.5421,
+      "soft_vF1": 0.5661,
+      "vf1_given_renamed": 0.5702,
+      "exact_match": 0.4054,
+      "prop_f1": 0.2889,
+      "soft_prop_f1": 0.3105,
+      "prop_f1_given_renamed": 0.5801,
+      "unique_prop_f1": 0.3782,
+      "units_proven": "652/656 (99.4%)",
       "by_split": {
-        "oss_spa_native": { "vF1": 0.5307, "soft_vF1": 0.5528, "exact_match": 0.4012 },
-        "multi_chunk": { "vF1": 0.4381, "soft_vF1": 0.4749, "exact_match": 0.3107, "chrome_parity": 1.0 },
-        "hetero_hard": { "vF1": 0.4854, "soft_vF1": 0.5136, "exact_match": 0.3122, "prop_f1": 0.4589, "unique_prop_f1": 0.4678, "chrome_parity": 1.0 }
+        "oss_spa_native": { "vF1": 0.5305, "soft_vF1": 0.5546, "exact_match": 0.4004 },
+        "multi_chunk": { "vF1": 0.6354, "soft_vF1": 0.6621, "exact_match": 0.4911, "chrome_parity": 1.0 },
+        "hetero_hard": { "vF1": 0.5148, "soft_vF1": 0.5428, "exact_match": 0.3526, "prop_f1": 0.528, "unique_prop_f1": 0.5419, "chrome_parity": 1.0 }
       },
       "by_framework_vF1": {
-        "react": 0.6203,
-        "vue": 0.4479,
-        "solid": 0.4466,
-        "vanilla_esm": 0.5475,
-        "jsx_vdom": 0.5142,
-        "vanilla_ts": 0.4314,
-        "vanilla_svg": 0.3817
+        "react": 0.6214,
+        "vue": 0.4434,
+        "solid": 0.4636,
+        "vanilla_esm": 0.6517,
+        "jsx_vdom": 0.6094,
+        "vanilla_ts": 0.4733,
+        "vanilla_svg": 0.4596
       }
     }
   },
@@ -113,24 +127,26 @@
     },
     "athelas_26b_effort_0_0": {
       "overall": {
-        "vF1": 0.5518,
-        "soft_vF1": 0.5904,
-        "exact_match": 0.4477,
-        "prop_f1": 0.3654,
-        "soft_prop_f1": 0.445,
-        "unique_prop_f1": 0.242,
-        "rename_coverage": 0.9598,
+        "vF1": 0.5583,
+        "soft_vF1": 0.5965,
+        "vf1_given_renamed": 0.5833,
+        "exact_match": 0.4558,
+        "prop_f1": 0.3964,
+        "soft_prop_f1": 0.4884,
+        "unique_prop_f1": 0.2553,
+        "prop_rename_coverage": 0.9163,
+        "rename_coverage": 0.9571,
         "runtime_load_parity_rate": 1.0,
         "zero_token_assets": 0,
-        "mean_wall_s": 22.4,
-        "repair_calls": 66,
+        "mean_wall_s": 26.0,
+        "repair_calls": 73,
         "strict_valid_rate": 1.0,
         "rename_check_passed": 42
       },
       "by_split": {
-        "v0": { "vF1": 0.5266, "soft_vF1": 0.5751, "exact_match": 0.4522, "prop_f1": 0.4079, "soft_prop_f1": 0.4499, "unique_prop_f1": 0.2899, "rename_coverage": 0.9561 },
-        "dev_unseen": { "vF1": 0.2695, "soft_vF1": 0.3312, "exact_match": 0.1617, "prop_f1": 0.281, "soft_prop_f1": 0.4352, "unique_prop_f1": 0.2012, "rename_coverage": 0.9704 },
-        "v2_archetypes": { "vF1": 0.7304, "soft_vF1": 0.7429, "exact_match": 0.5847, "rename_coverage": 0.96 }
+        "v0": { "vF1": 0.5267, "soft_vF1": 0.5751, "exact_match": 0.4538, "prop_f1": 0.4545, "soft_prop_f1": 0.5152, "unique_prop_f1": 0.3188, "rename_coverage": 0.9561 },
+        "dev_unseen": { "vF1": 0.3097, "soft_vF1": 0.3699, "exact_match": 0.2027, "prop_f1": 0.281, "soft_prop_f1": 0.4352, "unique_prop_f1": 0.2012, "rename_coverage": 0.9567 },
+        "v2_archetypes": { "vF1": 0.7292, "soft_vF1": 0.7415, "exact_match": 0.5858, "rename_coverage": 0.9588 }
       }
     }
   },
@@ -140,16 +156,16 @@
     "browser_passed": 24,
     "errors": 0,
     "grounded": 2360,
-    "renamed": 2271,
+    "renamed": 2272,
     "unobserved": 8,
-    "rename_coverage": 0.9623,
-    "family_macro_rename_coverage": 0.9667,
-    "exact_match": 0.4458,
-    "subtoken_f1": 0.5208,
+    "rename_coverage": 0.9627,
+    "family_macro_rename_coverage": 0.9669,
+    "exact_match": 0.45,
+    "subtoken_f1": 0.5245,
     "by_profile": {
-      "minified": { "rename_coverage": 0.9624, "exact_match": 0.4255, "subtoken_f1": 0.5098 },
-      "compiled": { "rename_coverage": 0.9643, "exact_match": 0.4364, "subtoken_f1": 0.5189 },
-      "obfuscated": { "rename_coverage": 0.9597, "exact_match": 0.4813, "subtoken_f1": 0.5361, "unobserved": 0 }
+      "minified": { "rename_coverage": 0.9624, "exact_match": 0.4364, "subtoken_f1": 0.5195 },
+      "compiled": { "rename_coverage": 0.9643, "exact_match": 0.44, "subtoken_f1": 0.5222 },
+      "obfuscated": { "rename_coverage": 0.9611, "exact_match": 0.4784, "subtoken_f1": 0.5332, "unobserved": 0 }
     }
   }
 }

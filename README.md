@@ -23,18 +23,18 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
 | **Runtime Load Parity** | **42 / 42 (100.0%)** | — | — | — | — |
-| **Grounded Bindings Renamed** | **96.0%** | 93.7% | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **55.2%** *(+9.2 vs base; **59.0% softF1**)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **44.8%** *(+12.5 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
-| **Mangled Property F1 (`propF1`)** | **36.5%** *(44.5% softPropF1)* | 31.3% | 0.0% | 0.0% | 0.0% |
-| **Repair Turns Required** | **66** *(2.5× fewer)* | 164 | — | — | 0 |
-| **Mean Wall Time / Timeouts** | **22.4s** *(3.1× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
+| **Grounded Bindings Renamed** | **95.7%** | 93.7% | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **55.8%** *(+9.8 vs base; **59.6% softF1**)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **45.6%** *(+13.3 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Mangled Property F1 (`propF1`)** | **39.6%** *(48.8% softPropF1, 91.6% cov)* | 31.3% | 0.0% | 0.0% | 0.0% |
+| **Repair Turns Required** | **73** *(2.2× fewer)* | 164 | — | — | 0 |
+| **Mean Wall Time / Timeouts** | **26.0s** *(2.6× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
-- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets):** **51 / 51 (100.0%)** strict-valid & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **94.8% renamed**, **50.7% vF1 / 53.2% softF1**, **36.7% exact**, **25.1% propF1 / 26.6% softPropF1 / 32.5% unique-family propF1**, **43.8% vF1** on multi-chunk ESM/Webpack 5 apps, and **53.1% vF1** on real held-out Vite/Rollup OSS SPAs (React **62.0%**, Vue 3 **44.8%**, SolidJS **44.7%**, Vanilla TS **43.1%**).
+- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets):** **51 / 51 (100.0%)** strict-valid & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **95.1% renamed**, **54.2% vF1 / 56.6% softF1** (`57.0%` vF1|renamed), **40.5% exact**, **28.9% propF1 / 31.0% softPropF1 / 37.8% unique-family propF1** (**52.8% propF1** on `hetero-hard`), **63.5% vF1** on multi-chunk ESM/Webpack 5 apps (**69.4%** on `multi_chunk_webpack5`), and **53.1% vF1** on real held-out Vite/Rollup OSS SPAs (React **62.1%**, SolidJS **46.4%**, Vue 3 **44.3%**, Vanilla TS **47.3%**, Vanilla SVG **46.0%**).
 - **Strictly unseen Wide Bench splits (zero training overlap):**
-  - **`v0` (17 apps):** **52.7% vF1 / 57.5% softF1**, **45.2% exact**, **40.8% prop F1** (45.0% softPropF1), **95.6% renamed**.
-  - **`dev-unseen` (13 apps):** **26.9% vF1 / 33.1% softF1** (+5.0 vs base), **28.1% `closure_advanced` prop F1 / 43.5% softPropF1**, **97.0% renamed** & **100.0% runtime load parity**.
-- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **96.2%** renamed (`2,271 / 2,360`), **44.6%** exact identifier match, **52.1%** strict subtoken F1 (**48.1%** exact / **53.6%** F1 on obfuscated apps).
+  - **`v0` (17 apps):** **52.7% vF1 / 57.5% softF1**, **45.4% exact**, **45.5% prop F1** (51.5% softPropF1), **95.6% renamed**.
+  - **`dev-unseen` (13 apps):** **31.0% vF1 / 37.0% softF1** (+9.1 vs base; **31.5% vF1 / 31.1% propF1** with `SOURCEMEDIC_CONSENSUS_N=3`), **28.1% `closure_advanced` prop F1 / 43.5% softPropF1**, **95.7% renamed** & **100.0% runtime load parity**.
+- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **96.3%** renamed (`2,272 / 2,360`), **45.0%** exact identifier match, **52.5%** strict subtoken F1 (**47.8%** exact / **53.3%** F1 on obfuscated apps).
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 
