@@ -302,6 +302,32 @@ export function identifyCompilerHelper(code) {
   if (/Object\.getOwnPropertySymbols/.test(s) && /propertyIsEnumerable/.test(s) && s.length < 700) {
     return { name: '_objectSpread', summary: 'SWC/Babel ES5 object spread helper' };
   }
+  // esbuild private-field & CJS/ESM runtime helpers (with canonical esbuild parameter names)
+  if (/throw\s+(?:new\s+)?TypeError\s*\(\s*[A-Za-z_$][\w$]*\s*\)/.test(s) && s.length < 140) {
+    return { name: '__typeError', summary: 'esbuild TypeError helper', params: ['msg'] };
+  }
+  if (/\.has\s*\([^)]+\)/.test(s) && /["']Cannot ["']/.test(s) && s.length < 220) {
+    return { name: '__accessCheck', summary: 'esbuild private member access check helper', params: ['obj', 'member', 'msg'] };
+  }
+  if (/["']read from private field["']/.test(s) && /\.get\s*\(/.test(s) && s.length < 280) {
+    return { name: '__privateGet', summary: 'esbuild private field getter helper', params: ['obj', 'member', 'getter'] };
+  }
+  if (/["']Cannot add the same private member more than once["']/.test(s) && /WeakSet/.test(s) && s.length < 320) {
+    return { name: '__privateAdd', summary: 'esbuild private field initializer helper', params: ['obj', 'member', 'value'] };
+  }
+  if (/["']write to private field["']/.test(s) && /\.set\s*\(/.test(s) && s.length < 300) {
+    return { name: '__privateSet', summary: 'esbuild private field setter helper', params: ['obj', 'member', 'value', 'setter'] };
+  }
+  if (/for\s*\(\s*(?:var|let|const)\s+[A-Za-z_$][\w$]*\s+in\s+[A-Za-z_$][\w$]*\s*\)/.test(s)
+      && /get\s*:/.test(s) && /enumerable\s*:\s*(?:!0|true)/.test(s) && s.length < 300) {
+    return { name: '__export', summary: 'esbuild ESM namespace getter export helper', params: ['target', 'all'] };
+  }
+  if (/getOwnPropertyNames/.test(s) && /getOwnPropertyDescriptor/.test(s) && /enumerable/.test(s) && s.length < 600) {
+    return { name: '__copyProps', summary: 'esbuild CJS/ESM property copy helper', params: ['to', 'from', 'except', 'desc'] };
+  }
+  if (/__esModule/.test(s) && /value\s*:\s*(?:!0|true)/.test(s) && s.length < 180) {
+    return { name: '__toCommonJS', summary: 'esbuild ESM-to-CommonJS wrapper helper', params: ['mod'] };
+  }
   return null;
 }
 
@@ -1168,4 +1194,343 @@ export function liftDeterministic(code, {simplify = true, normalizeCf = false, l
     if (j.ok && j.changed) { cur = j.code; stages.push('lift_jsx'); aliases = j.aliases; }
   }
   return {ok: true, code: cur, changed: cur !== code, stages, aliases};
+}
+
+/**
+ * AST-based canonical Webpack 5 runtime recognizer.
+ * Detects standard Webpack 5 bootstrap/chunk-loader bindings (`__webpack_require__`,
+ * `__webpack_modules__`, `__webpack_module_cache__`, `__webpack_exports__`, `webpackJsonpCallback`,
+ * `installedChunks`, `chunkLoadingGlobal`, `deferred`, `definition`, etc.) across both raw and
+ * lifted bundles, returning binding-offset-anchored rename proposals and per-unit roles/candidates.
+ */
+export function identifyWebpack5Runtime(code, unitSpans = {}) {
+  const empty = { runtimeRenames: [], knownCandidates: {}, rolesByUid: {} };
+  if (!code || typeof code !== 'string') return empty;
+  if (!code.includes('exports') && !code.includes('webpackChunk')) return empty;
+  let ast;
+  try {
+    ast = parse(code, {
+      sourceType: 'unambiguous',
+      errorRecovery: true,
+      plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'topLevelAwait', 'decorators-legacy'],
+    });
+  } catch {
+    return empty;
+  }
+
+  const byPos = new Map(); // declStart -> { from, to, pos, role }
+  const addBinding = (binding, to, role) => {
+    if (!binding || !binding.identifier || binding.identifier.start == null) return;
+    const from = binding.identifier.name;
+    if (!from || from === to) return;
+    const pos = binding.identifier.start;
+    if (!byPos.has(pos)) {
+      byPos.set(pos, { from, to, pos, role });
+    }
+  };
+  const addParam = (fnPath, idx, to, role) => {
+    const p = fnPath?.node?.params?.[idx];
+    if (p?.type === 'Identifier') {
+      addBinding(fnPath.scope.getOwnBinding(p.name), to, role);
+    }
+  };
+  const unitRoleBySpan = new Map(); // uid -> role
+  const unitEntries = Object.entries(unitSpans || {}).filter(([, sp]) => sp && Number.isInteger(sp.start) && Number.isInteger(sp.end));
+  const markEnclosingUnit = (start, end, role) => {
+    if (!Number.isInteger(start)) return;
+    for (const [uid, sp] of unitEntries) {
+      if (start >= sp.start && (end == null || end <= sp.end + 2)) {
+        if (!unitRoleBySpan.has(uid)) unitRoleBySpan.set(uid, role);
+      }
+    }
+  };
+
+  let wpRequireBinding = null;
+  let wpRequireName = null;
+
+  // Pass 1: Locate `__webpack_require__` function:
+  // `function r(id) { const cached = cache[id]; if (cached !== undefined) return cached.exports; const mod = cache[id] = { exports: {} }; modules[id](mod, mod.exports, r); return mod.exports; }`
+  traverse(ast, {
+    FunctionDeclaration(p) {
+      if (wpRequireBinding) return;
+      const fn = p.node;
+      if (!fn.id || fn.params.length !== 1 || fn.params[0]?.type !== 'Identifier') return;
+      const fnText = code.slice(fn.start, fn.end);
+      if (!/exports\s*:\s*\{\s*\}/.test(fnText) || !/\.exports/.test(fnText)) return;
+      const paramName = fn.params[0].name;
+      let cacheName = null;
+      let modulesName = null;
+      let cachedLocal = null;
+      let modLocal = null;
+      p.traverse({
+        VariableDeclarator(vp) {
+          if (vp.node.id?.type !== 'Identifier') return;
+          const init = vp.node.init;
+          if (init?.type === 'MemberExpression' && init.computed && init.object?.type === 'Identifier'
+              && init.property?.type === 'Identifier' && init.property.name === paramName) {
+            cachedLocal = vp.node.id.name;
+            cacheName = init.object.name;
+          } else if (init?.type === 'AssignmentExpression' && init.left?.type === 'MemberExpression'
+              && init.left.computed && init.left.object?.type === 'Identifier'
+              && init.left.property?.type === 'Identifier' && init.left.property.name === paramName
+              && init.right?.type === 'ObjectExpression'
+              && init.right.properties.some((pr) => pr.key?.name === 'exports')) {
+            modLocal = vp.node.id.name;
+            cacheName = cacheName || init.left.object.name;
+          }
+        },
+        CallExpression(cp) {
+          const cal = cp.node.callee;
+          if (cal?.type === 'MemberExpression' && cal.computed && cal.object?.type === 'Identifier'
+              && cal.property?.type === 'Identifier' && cal.property.name === paramName
+              && cp.node.arguments.length >= 2) {
+            modulesName = cal.object.name;
+          }
+        },
+      });
+      if (!cacheName || !modulesName || !modLocal) return;
+      wpRequireName = fn.id.name;
+      wpRequireBinding = p.parentPath.scope.getBinding(wpRequireName);
+      addBinding(wpRequireBinding, '__webpack_require__', 'webpack_require');
+      addParam(p, 0, 'moduleId', 'webpack_require');
+      if (cachedLocal) addBinding(p.scope.getOwnBinding(cachedLocal), 'cachedModule', 'webpack_require');
+      if (modLocal) addBinding(p.scope.getOwnBinding(modLocal), 'module', 'webpack_require');
+      const cacheB = p.parentPath.scope.getBinding(cacheName);
+      if (cacheB) {
+        addBinding(cacheB, '__webpack_module_cache__', 'webpack_module_cache');
+        markEnclosingUnit(cacheB.identifier.start, cacheB.identifier.end, 'webpack_module_cache: caches instantiated Webpack modules by ID');
+      }
+      const modB = p.parentPath.scope.getBinding(modulesName);
+      if (modB) {
+        addBinding(modB, '__webpack_modules__', 'webpack_modules');
+      }
+      markEnclosingUnit(fn.start, fn.end, 'webpack_require: loads and caches Webpack modules by numeric ID');
+    },
+  });
+
+  if (!wpRequireBinding) return empty;
+
+  const isReqMember = (node, propName) => (
+    node?.type === 'MemberExpression' && !node.computed
+    && node.object?.type === 'Identifier' && node.object.name === wpRequireName
+    && node.property?.type === 'Identifier' && node.property.name === propName
+  );
+  const isReqNestedMember = (node, p1, p2) => (
+    node?.type === 'MemberExpression' && !node.computed
+    && isReqMember(node.object, p1)
+    && node.property?.type === 'Identifier' && node.property.name === p2
+  );
+
+  // Pass 2: Recognize standard Webpack 5 helper assignments (`req.d`, `req.o`, `req.r`, `req.n`, `req.O`, `req.O.j`, JSONP chunk loader, `__webpack_exports__`)
+  traverse(ast, {
+    AssignmentExpression(p) {
+      const { left, right } = p.node;
+      // 2a. `req.d = (exports, definition) => { for (var key in definition) ... Object.defineProperty(exports, key, ...) }`
+      if (isReqMember(left, 'd') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length === 2) {
+        const fnPath = p.get('right');
+        const txt = code.slice(right.start, right.end);
+        if (txt.includes('defineProperty') && txt.includes('enumerable')) {
+          addParam(fnPath, 0, 'exports', 'webpack_define_exports');
+          addParam(fnPath, 1, 'definition', 'webpack_define_exports');
+          fnPath.traverse({
+            ForInStatement(fp) {
+              if (fp.node.left?.type === 'VariableDeclaration' && fp.node.left.declarations[0]?.id?.type === 'Identifier') {
+                const kn = fp.node.left.declarations[0].id.name;
+                addBinding(fp.scope.getBinding(kn), 'key', 'webpack_define_exports');
+              }
+            },
+          });
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_define_exports: defines enumerable getter properties on module exports');
+        }
+        return;
+      }
+
+      // 2b. `req.o = (obj, prop) => Object.prototype.hasOwnProperty.call(obj, prop)`
+      if (isReqMember(left, 'o') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length === 2) {
+        const fnPath = p.get('right');
+        const txt = code.slice(right.start, right.end);
+        if (txt.includes('hasOwnProperty')) {
+          addParam(fnPath, 0, 'obj', 'webpack_has_own_prop');
+          addParam(fnPath, 1, 'prop', 'webpack_has_own_prop');
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_has_own_prop: Object.prototype.hasOwnProperty wrapper');
+        }
+        return;
+      }
+
+      // 2c. `req.r = (exports) => { ... Symbol.toStringTag ... __esModule ... }`
+      if (isReqMember(left, 'r') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length === 1) {
+        const fnPath = p.get('right');
+        const txt = code.slice(right.start, right.end);
+        if (txt.includes('__esModule')) {
+          addParam(fnPath, 0, 'exports', 'webpack_make_namespace');
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_make_namespace: marks exports object with __esModule');
+        }
+        return;
+      }
+
+      // 2d. `req.n = (module) => { var getter = module && module.__esModule ? () => module.default : () => module; ... }`
+      if (isReqMember(left, 'n') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length === 1) {
+        const fnPath = p.get('right');
+        const txt = code.slice(right.start, right.end);
+        if (txt.includes('__esModule')) {
+          addParam(fnPath, 0, 'module', 'webpack_compat_default');
+          fnPath.traverse({
+            VariableDeclarator(vp) {
+              if (vp.node.id?.type === 'Identifier' && vp.node.init?.type === 'ConditionalExpression') {
+                addBinding(fnPath.scope.getOwnBinding(vp.node.id.name), 'getter', 'webpack_compat_default');
+              }
+            },
+          });
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_compat_default: gets default export for CJS/ESM compatibility');
+        }
+        return;
+      }
+
+      // 2e. `req.O = (result, chunkIds, fn, priority) => ...` inside deferred IIFE `const deferred = []`
+      if (isReqMember(left, 'O') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length >= 3) {
+        const fnPath = p.get('right');
+        const txt = code.slice(right.start, right.end);
+        if (txt.includes('.splice(') && txt.includes('.push(')) {
+          addParam(fnPath, 0, 'result', 'webpack_deferred_chunks');
+          addParam(fnPath, 1, 'chunkIds', 'webpack_deferred_chunks');
+          addParam(fnPath, 2, 'fn', 'webpack_deferred_chunks');
+          if (right.params.length >= 4) addParam(fnPath, 3, 'priority', 'webpack_deferred_chunks');
+          // Outer `const deferred = []` in parent IIFE
+          for (const [bName, b] of Object.entries(p.scope.bindings || {})) {
+            if (b.path?.node?.type === 'VariableDeclarator' && b.path.node.init?.type === 'ArrayExpression' && b.path.node.init.elements.length === 0) {
+              addBinding(b, 'deferred', 'webpack_deferred_chunks');
+            }
+          }
+          // Inner loop variables: outer for-loop `i`, destructured `[chunkIds, fn]`, `fulfilled = true`, inner for-loop `j`, `const r = fn()`
+          let forDepth = 0;
+          fnPath.traverse({
+            ForStatement: {
+              enter(fp) {
+                forDepth++;
+                if (fp.node.init?.type === 'VariableDeclaration' && fp.node.init.declarations[0]?.id?.type === 'Identifier') {
+                  const idxName = fp.node.init.declarations[0].id.name;
+                  addBinding(fp.scope.getBinding(idxName), forDepth === 1 ? 'i' : 'j', 'webpack_deferred_chunks');
+                }
+              },
+              exit() { forDepth--; },
+            },
+            VariableDeclarator(vp) {
+              if (vp.node.id?.type === 'ArrayPattern' && vp.node.id.elements.length >= 2) {
+                const [e0, e1] = vp.node.id.elements;
+                if (e0?.type === 'Identifier') addBinding(vp.scope.getBinding(e0.name), 'chunkIds', 'webpack_deferred_chunks');
+                if (e1?.type === 'Identifier') addBinding(vp.scope.getBinding(e1.name), 'fn', 'webpack_deferred_chunks');
+              } else if (vp.node.id?.type === 'Identifier') {
+                if (vp.node.init?.type === 'BooleanLiteral' && vp.node.init.value === true) {
+                  addBinding(vp.scope.getBinding(vp.node.id.name), 'fulfilled', 'webpack_deferred_chunks');
+                } else if (vp.node.init?.type === 'CallExpression' && vp.node.init.arguments.length === 0 && vp.node.init.callee?.type === 'Identifier') {
+                  addBinding(vp.scope.getBinding(vp.node.id.name), 'r', 'webpack_deferred_chunks');
+                }
+              }
+            },
+          });
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_deferred_chunks: executes deferred entry modules once chunks load (req.O)');
+        }
+        return;
+      }
+
+      // 2f. `req.O.j = chunkId => installedChunks[chunkId] === 0`
+      if (isReqNestedMember(left, 'O', 'j') && (right.type === 'ArrowFunctionExpression' || right.type === 'FunctionExpression') && right.params.length === 1) {
+        const fnPath = p.get('right');
+        addParam(fnPath, 0, 'chunkId', 'webpack_chunk_loader');
+        fnPath.traverse({
+          MemberExpression(mp) {
+            if (mp.node.computed && mp.node.object?.type === 'Identifier') {
+              const b = mp.scope.getBinding(mp.node.object.name);
+              if (b && b.path?.node?.type === 'VariableDeclarator' && b.path.node.init?.type === 'ObjectExpression') {
+                addBinding(b, 'installedChunks', 'webpack_chunk_loader');
+                markEnclosingUnit(b.identifier.start, b.identifier.end, 'webpack_chunk_loader: installed chunk status map');
+              }
+            }
+          },
+        });
+      }
+    },
+
+    VariableDeclarator(p) {
+      const { id, init } = p.node;
+      if (id?.type !== 'Identifier' || !init) return;
+      const b = p.scope.getOwnBinding(id.name);
+      if (!b) return;
+      const initText = code.slice(init.start, init.end);
+
+      // 2g. `const chunkLoadingGlobal = Array.isArray(self.webpackChunk...) ? ... : self.webpackChunk... = []` or `self.webpackChunk = self.webpackChunk || []`
+      if (/webpackChunk/.test(initText)) {
+        addBinding(b, 'chunkLoadingGlobal', 'webpack_chunk_loader');
+        markEnclosingUnit(p.node.start, p.node.end, 'webpack_chunk_loader: global Webpack JSONP chunk queue');
+        return;
+      }
+
+      // 2h. `let __webpack_exports__ = req.O(undefined, [...], () => req(...))`
+      if (init.type === 'CallExpression' && isReqMember(init.callee, 'O')) {
+        // Only at outer bootstrap IIFE scope (same scope as `wpRequireBinding`)
+        if (b.scope === wpRequireBinding.scope) {
+          addBinding(b, '__webpack_exports__', 'webpack_exports');
+          markEnclosingUnit(p.node.start, p.node.end, 'webpack_exports: entry module exports bootstrap');
+        }
+        return;
+      }
+
+      // 2i. `const webpackJsonpCallback = (parentChunkLoadingFunction, data) => { let [chunkIds, moreModules, runtime] = data; ... }`
+      if ((init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') && init.params.length === 2
+          && initText.includes(`${wpRequireName}.m[`) && initText.includes(`${wpRequireName}.O(`)) {
+        addBinding(b, 'webpackJsonpCallback', 'webpack_chunk_loader');
+        const fnPath = p.get('init');
+        addParam(fnPath, 0, 'parentChunkLoadingFunction', 'webpack_chunk_loader');
+        addParam(fnPath, 1, 'data', 'webpack_chunk_loader');
+        fnPath.traverse({
+          VariableDeclarator(vp) {
+            if (vp.node.id?.type === 'ArrayPattern' && vp.node.id.elements.length >= 2) {
+              const [e0, e1, e2] = vp.node.id.elements;
+              if (e0?.type === 'Identifier') addBinding(vp.scope.getBinding(e0.name), 'chunkIds', 'webpack_chunk_loader');
+              if (e1?.type === 'Identifier') addBinding(vp.scope.getBinding(e1.name), 'moreModules', 'webpack_chunk_loader');
+              if (e2?.type === 'Identifier') addBinding(vp.scope.getBinding(e2.name), 'runtime', 'webpack_chunk_loader');
+            } else if (vp.node.id?.type === 'Identifier') {
+              if (vp.node.init?.type === 'NumericLiteral' && vp.node.init.value === 0) {
+                addBinding(vp.scope.getBinding(vp.node.id.name), 'i', 'webpack_chunk_loader');
+              } else if (vp.node.init?.type === 'CallExpression' && vp.node.init.arguments.length === 1
+                  && vp.node.init.arguments[0]?.type === 'Identifier' && vp.node.init.arguments[0].name === wpRequireName) {
+                addBinding(vp.scope.getBinding(vp.node.id.name), 'result', 'webpack_chunk_loader');
+              }
+            }
+          },
+          ForInStatement(fp) {
+            if (fp.node.left?.type === 'Identifier') {
+              addBinding(fp.scope.getBinding(fp.node.left.name), 'moduleId', 'webpack_chunk_loader');
+            } else if (fp.node.left?.type === 'VariableDeclaration' && fp.node.left.declarations[0]?.id?.type === 'Identifier') {
+              addBinding(fp.scope.getBinding(fp.node.left.declarations[0].id.name), 'moduleId', 'webpack_chunk_loader');
+            }
+          },
+          AssignmentExpression(ap) {
+            // `r = a[l]` -> `chunkId = chunkIds[i]`
+            if (ap.node.left?.type === 'Identifier' && ap.node.right?.type === 'MemberExpression'
+                && ap.node.right.computed && ap.node.right.object?.type === 'Identifier'
+                && ap.node.right.property?.type === 'Identifier') {
+              const bObj = ap.scope.getBinding(ap.node.right.object.name);
+              if (bObj && byPos.get(bObj.identifier.start)?.to === 'chunkIds') {
+                addBinding(ap.scope.getBinding(ap.node.left.name), 'chunkId', 'webpack_chunk_loader');
+              }
+            }
+          },
+          CallExpression(cp) {
+            // `a.some(id => installedChunks[id] !== 0)`
+            if (cp.node.callee?.type === 'MemberExpression' && cp.node.callee.property?.name === 'some'
+                && cp.node.arguments[0]?.type === 'ArrowFunctionExpression' && cp.node.arguments[0].params.length === 1) {
+              const cbPath = cp.get('arguments.0');
+              addParam(cbPath, 0, 'id', 'webpack_chunk_loader');
+            }
+          },
+        });
+        markEnclosingUnit(p.node.start, p.node.end, 'webpack_chunk_loader: JSONP async chunk registration & installation callback');
+      }
+    },
+  });
+
+  const runtimeRenames = [...byPos.values()].sort((a, b) => a.pos - b.pos);
+  const rolesByUid = Object.fromEntries(unitRoleBySpan.entries());
+  return { runtimeRenames, knownCandidates: {}, rolesByUid };
 }

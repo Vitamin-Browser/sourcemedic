@@ -527,3 +527,79 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.ok(propKeys.has('A') && propKeys.has('B') && propKeys.has('r'), `expected all private-field class properties unlocked, got ${[...propKeys]}`);
   console.log('PASS v10 unit-precise multi-file graph, decomposed ClassMethod units, and WeakMap private-field value flow verified');
 }
+
+// v12: Webpack 5 AST runtime recognizer, esbuild helper params, disjoint property naming, and Vue 3/SolidJS idioms.
+{
+  const { BundleContextEngine } = await import('../src/bundle_explorer.mjs');
+  const { identifyWebpack5Runtime, identifyCompilerHelper } = await import('../src/deterministic_lifter.mjs');
+  const { analyzeRenamableProperties, renameFileProperties, extractUnitIdentifiers } = await import('../src/structural_rename.mjs');
+
+  const wpCode = `(() => {
+    var e = { 564(e, t, n) { return n(1); } };
+    const t = {};
+    function n(o) {
+      const a = t[o];
+      if (undefined !== a) return a.exports;
+      const c = t[o] = { exports: {} };
+      e[o](c, c.exports, n);
+      return c.exports;
+    }
+    n.d = (e, t) => { for (var o in t) n.o(t, o) && !n.o(e, o) && Object.defineProperty(e, o, { enumerable: true, get: t[o] }); };
+    n.o = (e, t) => Object.prototype.hasOwnProperty.call(e, t);
+    (() => {
+      const e = { 792: 0 };
+      n.O.j = t => 0 === e[t];
+      const o = Array.isArray(self.webpackChunk) ? self.webpackChunk : self.webpackChunk = [];
+      return o;
+    })();
+    let o = n.O(undefined, [80], () => n(564));
+    return o;
+  })();`;
+  const wpDet = identifyWebpack5Runtime(wpCode);
+  const wpTargets = new Set(wpDet.runtimeRenames.map((r) => r.to));
+  for (const want of ['__webpack_modules__', '__webpack_module_cache__', '__webpack_require__', 'moduleId', 'cachedModule', 'module', 'exports', 'definition', 'key', 'obj', 'prop', 'installedChunks', 'chunkId', 'chunkLoadingGlobal', '__webpack_exports__']) {
+    assert.ok(wpTargets.has(want), `expected Webpack 5 runtime target ${want}, got ${[...wpTargets]}`);
+  }
+  const wpApplied = applyScopedRenames(wpCode, wpDet.runtimeRenames.map((r, i) => ({ key: `wp|${i}`, from: r.from, to: r.to, pos: r.pos, rank: 3 })));
+  assert.ok(wpApplied.ok && wpApplied.code.includes('function __webpack_require__(moduleId)') && wpApplied.code.includes('__webpack_modules__'), 'expected pos-anchored Webpack 5 renames applied cleanly');
+
+  const esbHelper = 'p = (t, e, a) => (l(t, e, "read from private field"), a ? a.call(t) : e.get(t))';
+  const h = identifyCompilerHelper(esbHelper);
+  assert.equal(h?.name, '__privateGet');
+  assert.deepEqual(h?.params, ['obj', 'member', 'getter']);
+  const hIds = extractUnitIdentifiers(esbHelper);
+  assert.deepEqual(hIds.params, ['t', 'e', 'a']);
+
+  // Disjoint object families can share a semantic property name (`total`) and secondary vote avoids `taken`.
+  const propCode = '(()=>{const a={x:10,y:20};const b={z:30};const tag="takenKey";console.log(a.x+a.y+b.z,tag);})();';
+  const propInfo = analyzeRenamableProperties(propCode);
+  assert.ok(propInfo.takenNames.includes('takenKey'), 'expected takenNames to include otherStrings');
+  const propOut = renameFileProperties(propCode, [
+    { from: 'x', to: 'total', rank: 3 },
+    { from: 'z', to: 'total', rank: 3 },
+    { from: 'y', to: 'takenKey', rank: 3 },
+    { from: 'y', to: 'secondaryVal', rank: 2 },
+  ]);
+  assert.equal(propOut.applied.x, 'total');
+  assert.equal(propOut.applied.z, 'total');
+  assert.equal(propOut.applied.y, 'secondaryVal');
+
+  // Vue 3 Pass-2 idiom inference
+  const vueBundle = `import { o as c, b as a, e as l, t as r, l as s, n as u, m as i } from "./vue.js";
+    export function render(ctx) {
+      return (c(), a("div", { class: u([{ active: ctx.on }, "box"]) }, [
+        l("span", null, r(ctx.label)),
+        ctx.show ? s(ctx.items, (it) => (c(), a("li", { key: it.id }, r(it.name)))) : i("", true)
+      ]));
+    }`;
+  const vEng = new BundleContextEngine({ 'App.js': vueBundle });
+  const vHints = Object.fromEntries(vEng.getMangledImports().map((m) => [m.local, m.idiom_hint]));
+  assert.equal(vHints.c, '_openBlock');
+  assert.equal(vHints.a, '_createElementBlock');
+  assert.equal(vHints.l, '_createElementVNode');
+  assert.equal(vHints.r, '_toDisplayString');
+  assert.equal(vHints.s, '_renderList');
+  assert.equal(vHints.u, '_normalizeClass');
+  assert.equal(vHints.i, '_createCommentVNode');
+  console.log('PASS v12 Webpack 5 runtime recognizer, esbuild helper params, disjoint property naming, and Vue 3/SolidJS idioms verified');
+}

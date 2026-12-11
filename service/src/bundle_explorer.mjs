@@ -364,19 +364,23 @@ export function discoverUnits(ast) {
 export function detectWebpackRuntimeRole(code) {
   const s = String(code || '');
   if (!s || s.length > 2600) return null;
-  if (/\{\s*exports\s*:\s*\{\s*\}\s*\}/.test(s) && /\breturn\s+[a-zA-Z_$][\w$]*\[[a-zA-Z_$][\w$]*\]\s*\([^)]*\.exports/.test(s)) {
+  if (/exports\s*:\s*\{\s*\}/.test(s) && /\.exports\b/.test(s) && /\([a-zA-Z_$][\w$]*,\s*[a-zA-Z_$][\w$]*\.exports/.test(s)) {
     return 'webpack_require: loads and caches Webpack modules by numeric ID';
   }
   if (/Object\.defineProperty\s*\([^,]+,[^,]+,\s*\{\s*enumerable\s*:\s*(?:!0|true)\s*,\s*get\s*:/.test(s) && /for\s*\(\s*(?:var|let|const)\s+\w+\s+in\s+/.test(s)) {
     return 'webpack_define_exports: defines enumerable getter properties on module exports (o.d)';
   }
-  if (/Object\.prototype\.hasOwnProperty\.call\s*\(/.test(s) && s.length < 180) {
+  if (/Object\.prototype\.hasOwnProperty\.call\s*\(/.test(s) && s.length < 220) {
     return 'webpack_has_own_prop: Object.prototype.hasOwnProperty wrapper (o.o)';
   }
   if (/Symbol\.toStringTag/.test(s) && /__esModule/.test(s)) {
     return 'webpack_make_namespace: marks exports object with __esModule (o.r)';
   }
-  if (/webpackChunk/.test(s) && /splice|push|installedChunks/.test(s)) {
+  if (/\.O\s*=\s*\(/.test(s) && /\.splice\s*\(/.test(s) && /\.push\s*\(/.test(s)) {
+    return 'webpack_deferred_chunks: executes deferred entry modules once async chunks load (o.O)';
+  }
+  if ((/webpackChunk/.test(s) && /splice|push|installedChunks|Array\.isArray/.test(s))
+      || (/\.m\[[^\]]+\]\s*=/.test(s) && /\.O\s*\(/.test(s) && /\.some\s*\(/.test(s))) {
     return 'webpack_chunk_loader: JSONP async chunk registration & installation callback';
   }
   return null;
@@ -1786,10 +1790,169 @@ export class BundleContextEngine {
             }
           }
 
+          // 9. Vue 3 `_withModifiers(handler, ["prevent"|"stop"|...])`
+          const VUE_MODS = new Set(['stop', 'prevent', 'self', 'ctrl', 'shift', 'alt', 'meta', 'left', 'middle', 'right', 'exact', 'enter', 'tab', 'delete', 'esc', 'space', 'up', 'down', 'capture', 'once', 'passive']);
+          if (args.length === 2 && args[1]?.type === 'ArrayExpression' && args[1].elements.length >= 1) {
+            const vals = args[1].elements.map(isStringVal);
+            if (vals.every((v) => v && VUE_MODS.has(v))) {
+              recordHint(local, '_withModifiers', sample);
+              return;
+            }
+          }
+
+          // 10. Vue 3 `_withDirectives(vnode, [[dir, val, arg, mods]])`
+          if (args.length === 2 && args[1]?.type === 'ArrayExpression' && args[1].elements.length >= 1
+              && args[1].elements.every((el) => el?.type === 'ArrayExpression' && el.elements.length >= 1)) {
+            recordHint(local, '_withDirectives', sample);
+            return;
+          }
+
+          // 11. Vue 3 `_createCommentVNode("", true)` or `_createCommentVNode("v-if", true)`
+          if (args.length === 2 && args[1]?.type === 'BooleanLiteral' && args[1].value === true) {
+            const sv0 = isStringVal(args[0]);
+            if (sv0 === '' || sv0 === 'v-if') {
+              recordHint(local, '_createCommentVNode', sample);
+              return;
+            }
+          }
+
           // Always record at least a usage sample so the model sees how this mangled import is called
           recordHint(local, null, sample);
         },
       });
+
+      // Pass 2 (framework-conditioned high-precision Vue 3 & SolidJS idioms)
+      const knownHints = new Set([...hints.values()].map((h) => h.idiom_hint).filter(Boolean));
+      const isVueFile = knownHints.has('_openBlock') || knownHints.has('_createElementBlock') || knownHints.has('_createBlock') || knownHints.has('_withDirectives');
+      const isSolidFile = knownHints.has('_$template') || knownHints.has('_$createComponent') || knownHints.has('_$delegateEvents') || knownHints.has('createSignal');
+
+      if (isVueFile || isSolidFile) {
+        const localByHint = new Map();
+        for (const [loc, h] of hints.entries()) {
+          if (h.idiom_hint) localByHint.set(h.idiom_hint, loc);
+        }
+        const openBlockLocal = localByHint.get('_openBlock');
+        const createCompLocal = localByHint.get('_$createComponent');
+        const withDirLocal = localByHint.get('_withDirectives');
+        const directiveVars = new Set();
+        if (withDirLocal) {
+          traverse(ast, {
+            CallExpression(p) {
+              if (p.node.callee?.type === 'Identifier' && p.node.callee.name === withDirLocal && p.node.arguments[1]?.type === 'ArrayExpression') {
+                for (const el of p.node.arguments[1].elements) {
+                  if (el?.type === 'ArrayExpression' && el.elements[0]?.type === 'Identifier') {
+                    directiveVars.add(el.elements[0].name);
+                  }
+                }
+              }
+            },
+          });
+        }
+
+        traverse(ast, {
+          CallExpression(p) {
+            const callee = p.node.callee;
+            if (callee?.type !== 'Identifier' || !localSet.has(callee.name)) return;
+            const local = callee.name;
+            if (hints.get(local)?.idiom_hint) return;
+            const args = p.node.arguments || [];
+            const sample = snip(p.node);
+
+            if (isVueFile) {
+              // Vue `_resolveDirective("tooltip")` assigned to a var passed into `_withDirectives`
+              if (args.length === 1 && isStringVal(args[0]) && p.parentPath?.node?.type === 'VariableDeclarator'
+                  && p.parentPath.node.id?.type === 'Identifier' && directiveVars.has(p.parentPath.node.id.name)) {
+                recordHint(local, '_resolveDirective', sample);
+                return;
+              }
+              // Vue `_normalizeClass(...)` / `_normalizeStyle(...)` used as value of `{ class: fn(...) }` / `{ style: fn(...) }`
+              if (args.length === 1 && p.parentPath?.node?.type === 'ObjectProperty' && p.parentPath.node.value === p.node) {
+                const kName = p.parentPath.node.key?.name || p.parentPath.node.key?.value;
+                if (kName === 'class') { recordHint(local, '_normalizeClass', sample); return; }
+                if (kName === 'style') { recordHint(local, '_normalizeStyle', sample); return; }
+              }
+              // Vue `_renderList(items, (item) => (openBlock(), ...))`
+              if (args.length === 2 && openBlockLocal
+                  && (args[1]?.type === 'ArrowFunctionExpression' || args[1]?.type === 'FunctionExpression')) {
+                const bodyCode = code.slice(args[1].start, args[1].end);
+                if (new RegExp(`\\b${openBlockLocal}\\s*\\(\\s*\\)`).test(bodyCode)) {
+                  recordHint(local, '_renderList', sample);
+                  return;
+                }
+              }
+              // Vue `_createElementVNode("div", ...)` (not inside `(openBlock(), ...)`)
+              if (args.length >= 1 && args.length <= 5) {
+                const tag0 = isStringVal(args[0]);
+                if (tag0 && HTML_TAGS.has(tag0)) {
+                  recordHint(local, '_createElementVNode', sample);
+                  return;
+                }
+              }
+              // Vue `_toDisplayString(expr)` used as 3rd arg of createElementVNode/Block or inside TemplateLiteral/BinaryExpression '+'
+              if (args.length === 1 && !isStringVal(args[0])
+                  && args[0]?.type !== 'ArrowFunctionExpression' && args[0]?.type !== 'FunctionExpression'
+                  && (p.parentPath?.node?.type === 'TemplateLiteral'
+                      || (p.parentPath?.node?.type === 'BinaryExpression' && p.parentPath.node.operator === '+')
+                      || (p.parentPath?.node?.type === 'CallExpression' && p.parentPath.node.arguments[2] === p.node))) {
+                recordHint(local, '_toDisplayString', sample);
+                return;
+              }
+              // Vue `_withCtx(() => [...])` used as slot property value `{ default: fn(...) }`
+              if (args.length === 1 && (args[0]?.type === 'ArrowFunctionExpression' || args[0]?.type === 'FunctionExpression')
+                  && p.parentPath?.node?.type === 'ObjectProperty' && p.parentPath.node.value === p.node) {
+                const kName = p.parentPath.node.key?.name || p.parentPath.node.key?.value;
+                if (kName === 'default' || kName === 'header' || kName === 'footer' || kName === 'body') {
+                  recordHint(local, '_withCtx', sample);
+                  return;
+                }
+              }
+              // Vue `_createVNode(Comp, { ... })`
+              if (args.length >= 2 && args.length <= 5 && args[0]?.type === 'Identifier'
+                  && (args[1]?.type === 'ObjectExpression' || args[1]?.type === 'NullLiteral')
+                  && p.parentPath?.node?.type !== 'SequenceExpression') {
+                recordHint(local, '_createVNode', sample);
+                return;
+              }
+            }
+
+            if (isSolidFile) {
+              // SolidJS `_$insert(el, () => ...)` or `_$insert(el, _$createComponent(...))`
+              if (args.length >= 2 && args.length <= 4 && args[0]?.type === 'Identifier'
+                  && (args[1]?.type === 'ArrowFunctionExpression'
+                      || (createCompLocal && args[1]?.type === 'CallExpression' && args[1].callee?.name === createCompLocal))) {
+                recordHint(local, '_$insert', sample);
+                return;
+              }
+              // SolidJS `_$setAttribute(el, "attr", val)`
+              if (args.length === 3 && args[0]?.type === 'Identifier' && isStringVal(args[1])) {
+                recordHint(local, '_$setAttribute', sample);
+                return;
+              }
+              // SolidJS `createMemo(() => ...)` where returned binding is 0-arg called
+              if (args.length >= 1 && args.length <= 2
+                  && (args[0]?.type === 'ArrowFunctionExpression' || args[0]?.type === 'FunctionExpression')
+                  && (args[0].params || []).length === 0
+                  && p.parentPath?.node?.type === 'VariableDeclarator' && p.parentPath.node.id?.type === 'Identifier'
+                  && zeroArgCalled.has(p.parentPath.node.id.name)) {
+                recordHint(local, 'createMemo', sample);
+                return;
+              }
+              // SolidJS `onMount(async () => ...)`
+              if (args.length === 1 && (args[0]?.type === 'ArrowFunctionExpression' || args[0]?.type === 'FunctionExpression')
+                  && args[0].async && p.parentPath?.node?.type === 'ExpressionStatement') {
+                recordHint(local, 'onMount', sample);
+                return;
+              }
+              // SolidJS `_$effect(() => ...)` (statement call with sync 0-arg arrow/fn)
+              if (args.length === 1 && (args[0]?.type === 'ArrowFunctionExpression' || args[0]?.type === 'FunctionExpression')
+                  && !args[0].async && p.parentPath?.node?.type === 'ExpressionStatement') {
+                recordHint(local, '_$effect', sample);
+                return;
+              }
+            }
+          },
+        });
+      }
     }
     return hints;
   }

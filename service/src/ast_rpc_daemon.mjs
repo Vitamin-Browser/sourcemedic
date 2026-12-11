@@ -11,10 +11,10 @@ import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
 import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, serveFiles, makeEntry, fingerprint, FINGERPRINT_VERSION, nestedFunctions, adoptNames, fileKey } from './unit_fingerprint.mjs';
 import { buildShippedMap, buildReadableMap, checkNativeMap, libraryModuleMap, buildDisplaySliceMap, lexJs } from './source_map_tools.mjs';
-import { BundleContextEngine } from './bundle_explorer.mjs';
+import { BundleContextEngine, detectWebpackRuntimeRole } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
-import { liftDeterministic } from './deterministic_lifter.mjs';
+import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
@@ -578,6 +578,7 @@ async function dispatch(method, params = {}) {
       // Identify value-flow-proven safe minified property families touching each cluster so the
       // model knows which short keys are internal (safe to rename) vs. escaped/DOM/API keys.
       const propInfo = analyzeRenamableProperties(liftedCode, unitSpans);
+      const assignedPropFams = new Set();
       for (const pack of clusterPacks) {
         const seenFam = new Set();
         const clusterProps = [];
@@ -585,13 +586,104 @@ async function dispatch(method, params = {}) {
           for (const rec of propInfo.byUnit[u.unit_id] || []) {
             if (seenFam.has(rec.family)) continue;
             seenFam.add(rec.family);
+            assignedPropFams.add(rec.family);
             clusterProps.push(rec);
           }
         }
         clusterProps.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
         pack.renamable_properties = clusterProps.slice(0, 24);
+      }
+      // Attach any orphan safe property families (not covered by any unitSpan, e.g. top-level literals/handlers)
+      // to the largest cluster pack so no safe property family is ever invisible to the model.
+      const orphanPropFams = (propInfo.families || []).filter((f) => f && !assignedPropFams.has(f.family));
+      if (orphanPropFams.length && clusterPacks.length) {
+        const hostPack = clusterPacks.reduce((best, p) => ((p.units?.length || 0) > (best.units?.length || 0) ? p : best), clusterPacks[0]);
+        const existing = new Set((hostPack.renamable_properties || []).map((p) => p.family));
+        const merged = [...(hostPack.renamable_properties || [])];
+        for (const f of orphanPropFams) {
+          if (!existing.has(f.family)) {
+            merged.push(f);
+            existing.add(f.family);
+          }
+        }
+        merged.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
+        hostPack.renamable_properties = merged.slice(0, 24);
+      }
+      if (propInfo.takenNames?.length) {
+        for (const pack of clusterPacks) {
+          if (pack.renamable_properties?.length) {
+            pack.taken_prop_names = propInfo.takenNames;
+          }
+        }
+      }
+
+      // AST-based canonical Webpack 5 runtime detection: tag runtime roles on all matching units
+      // (including synthetic `__top_*` units) and pre-settle pure Webpack 5 runtime units via
+      // formal-equivalence-checked `known_candidates` so they get canonical names at 0 LLM cost.
+      const wp5 = identifyWebpack5Runtime(liftedCode, unitSpans);
+      if (wp5.runtimeRenames.length) {
+        const wpRenamed = applyScopedRenames(
+          liftedCode,
+          wp5.runtimeRenames.map((r, idx) => ({ key: `wp5|${idx}`, from: r.from, to: r.to, pos: r.pos, rank: 3 })),
+        );
+        if (wpRenamed.ok) {
+          for (const [uid, role] of Object.entries(wp5.rolesByUid)) {
+            const sp = unitSpans[uid];
+            if (!sp || !sp.code || (known.matches[uid] && known.matches[uid].length)) continue;
+            // Only pre-settle pure runtime units (skip mixed units that also contain DOM/user code).
+            if (/document\.|window\.|localStorage|addEventListener/.test(sp.code)) continue;
+            const ids = extractUnitIdentifiers(sp.code);
+            const allOrdered = (ids.ordered_bindings || []).map((b) => b.name);
+            const inUnitPositions = wp5.runtimeRenames.filter((r) => r.pos >= sp.start && r.pos < sp.end);
+            const coveredNames = new Set(inUnitPositions.map((r) => r.from));
+            const uncoveredMin = allOrdered.filter((nm) => nm && nm.length <= 2 && !coveredNames.has(nm));
+            if (inUnitPositions.length > 0 && uncoveredMin.length === 0) {
+              const s0 = wpRenamed.map(sp.start);
+              const s1 = wpRenamed.map(sp.end);
+              const candCode = wpRenamed.code.slice(s0, s1);
+              if (candCode && candCode !== sp.code) {
+                known.matches[uid] = [{ code: candCode, origin: 'webpack_runtime' }];
+              }
+            }
+          }
+        }
+      }
+
+      // Pre-settle recognized compiler runtime helpers (esbuild private-field/CJS helpers) with
+      // their canonical helper name and parameter names via formal-equivalence-checked `known_candidates`.
+      for (const [uid, sp] of Object.entries(unitSpans)) {
+        if (!sp || !sp.code || (known.matches[uid] && known.matches[uid].length)) continue;
+        const helper = identifyCompilerHelper(sp.code);
+        if (!helper || !Array.isArray(helper.params) || !helper.params.length) continue;
+        const ids = extractUnitIdentifiers(sp.code);
+        const renames = {};
+        const paramIds = ids.params || [];
+        for (let i = 0; i < Math.min(paramIds.length, helper.params.length); i++) {
+          const origP = paramIds[i];
+          if (origP && origP !== helper.params[i]) renames[origP] = helper.params[i];
+        }
+        const manifest = { restored_name: helper.name, renames };
+        const applied = applyUnitRenameManifest(sp.code, manifest);
+        if (applied?.tier === 'proven' && applied.code) {
+          let candCode = applied.code;
+          // For `c = (t) => ...` assignment-style declarator units, swap the LHS identifier so
+          // `assessUnit` inside `settle()` extracts `own_renames: { c: helper.name }` as well.
+          if (sp.name && sp.name !== helper.name && new RegExp(`^\\s*${sp.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`).test(candCode)) {
+            candCode = candCode.replace(new RegExp(`^(\\s*)${sp.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s*=)`), `$1${helper.name}$2`);
+          }
+          if (candCode !== sp.code) {
+            known.matches[uid] = [{ code: candCode, origin: 'compiler_helper' }];
+          }
+        }
+      }
+
+      for (const pack of clusterPacks) {
         // Known code that resembles a unit, and the names its module exported it under.
         for (const u of pack.units || []) {
+          if (!u.webpack_runtime_role) {
+            const role = wp5.rolesByUid[u.unit_id] || detectWebpackRuntimeRole(u.code || '');
+            if (role) u.webpack_runtime_role = role;
+          }
           if (knownHints[u.unit_id]) u.similar_known = knownHints[u.unit_id];
           const exported = prop.partition.exportNames?.[u.unit_id];
           if (exported) u.exported_as = exported;
@@ -623,6 +715,7 @@ async function dispatch(method, params = {}) {
         cluster_packs: clusterPacks,
         unit_spans: unitSpans,
         renamable_property_families: propInfo.families,
+        taken_prop_names: propInfo.takenNames || [],
         symbol_table: engine.symbolTable.toJSON(),
         type_registry: prop.typeRegistry.toJSON(),
         dom_event_graph: engine.domEventGraph.toJSON(),
@@ -808,16 +901,38 @@ function prepareAssembly(params) {
 
   // Names, resolved to bindings from each proposing unit's position; both versions must accept
   // the same set, and the verified one is checked over the whole file.
-  const proposalsFor = (version, keys) => (params.symbol_renames || [])
-    .filter(p => p && (!keys || keys.has(p.key)))
-    .map(p => ({ ...p, anchor: p.unit ? version.where[p.unit]?.start : undefined }))
-    .filter(p => !p.unit || p.anchor != null);
+  // Also re-detect canonical Webpack 5 runtime bindings directly on each spliced version so
+  // outer bootstrap bindings (`__webpack_modules__`, `chunkId` in `n.O.j`, mixed-unit `n.d`/`n.o`)
+  // get exact position-anchored rank-3 proposals immune to earlier unit splice length shifts.
+  const wpProposalsFor = (codeStr) => {
+    const det = identifyWebpack5Runtime(codeStr);
+    const occ = new Map();
+    const out = [];
+    for (const r of det.runtimeRenames) {
+      // Only target bindings that are still minified/disambiguated (`e`, `t_1`, etc.)
+      if (r.from.length > 2 && !/^[A-Za-z_$][\w$]{0,1}_\d+$/.test(r.from)) continue;
+      const sig = `${r.role}|${r.from}|${r.to}`;
+      const idx = occ.get(sig) || 0;
+      occ.set(sig, idx + 1);
+      out.push({ key: `wp5|${sig}|${idx}`, from: r.from, to: r.to, pos: r.pos, rank: 3 });
+    }
+    return out;
+  };
+  const wpVerified = wpProposalsFor(verified.code);
+  const wpDisplay = wpProposalsFor(display.code);
+  const proposalsFor = (version, wpList, keys) => [
+    ...(params.symbol_renames || [])
+      .filter(p => p && (!keys || keys.has(p.key)))
+      .map(p => ({ ...p, anchor: p.unit ? version.where[p.unit]?.start : undefined }))
+      .filter(p => !p.unit || p.anchor != null),
+    ...wpList.filter(p => !keys || keys.has(p.key)),
+  ];
   let keys = null;
   let rv;
   let rd;
   for (let round = 0; round < 3; round++) {
-    rv = applyScopedRenames(verified.code, proposalsFor(verified, keys), { foreignGlobals });
-    rd = applyScopedRenames(display.code, proposalsFor(display, new Set(Object.keys(rv.applied))), { foreignGlobals });
+    rv = applyScopedRenames(verified.code, proposalsFor(verified, wpVerified, keys), { foreignGlobals });
+    rd = applyScopedRenames(display.code, proposalsFor(display, wpDisplay, new Set(Object.keys(rv.applied))), { foreignGlobals });
     if (Object.keys(rd.applied).length === Object.keys(rv.applied).length) break;
     keys = new Set(Object.keys(rd.applied));
   }

@@ -2572,9 +2572,13 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const unattachedSet = new Set(unattached);
     sites.forEach((s, i) => {
       if (unattachedSet.has(i)) return;
-      const root = find(siteIds[i]);
-      let f = families.get(root);
-      if (!f) families.set(root, (f = { key: s.key, reason: globalReason(s.key), sites: [], seen: new Set() }));
+      const fRoot = find(siteIds[i]);
+      let f = families.get(fRoot);
+      if (!f) families.set(fRoot, (f = { key: s.key, reason: globalReason(s.key), sites: [], seen: new Set(), components: new Set() }));
+      for (const v of pts[s.recv]) {
+        if (v.prim) continue;
+        f.components.add(v === TOP ? -1 : root(v.id));
+      }
       f.reason ||= siteReason(s);
       if (!s.node) { f.reason ||= 'key_not_editable'; return; }
       const start = t.isStringLiteral(s.node) ? s.node.start + 1 : s.node.start;
@@ -2583,7 +2587,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       f.seen.add(start);
       f.sites.push({ start, end: t.isStringLiteral(s.node) ? s.node.end - 1 : s.node.end, quoted: t.isStringLiteral(s.node), shorthand: Boolean(s.shorthand), spec: s.spec ?? null });
     });
-    const out = [...families.values()].map(({ seen, ...f }) => ({ ...f, sites: f.sites.sort((a, b) => a.start - b.start) }));
+    const out = [...families.values()].map(({ seen, components, ...f }) => ({ ...f, components: [...components], sites: f.sites.sort((a, b) => a.start - b.start) }));
     out.unattached = unattached.map((i) => sites[i]).filter((s) => s.node).map((s) => ({ key: s.key, start: t.isStringLiteral(s.node) ? s.node.start + 1 : s.node.start }));
     return out;
   };

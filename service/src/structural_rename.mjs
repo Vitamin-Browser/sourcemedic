@@ -760,13 +760,33 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     return `${base}${i}`;
   };
 
+  // Index every binding by its declaration identifier start offset so exact `p.pos` proposals
+  // (e.g. deterministic Webpack 5 runtime bindings) resolve unambiguously across shadowed scopes.
+  const bindingByPos = new Map();
+  const indexScopeBindings = (sc) => {
+    for (const b of Object.values(sc.bindings || {})) {
+      if (b?.identifier?.start != null && !bindingByPos.has(b.identifier.start)) {
+        bindingByPos.set(b.identifier.start, b);
+      }
+    }
+  };
+  indexScopeBindings(program.scope);
+  for (const sc of scopes) indexScopeBindings(sc);
+
   // Resolve and pool.
   const skipped = {};
   const pools = new Map(); // binding -> {keys, votes: Map(name -> {rank, count})}
   for (const p of proposals) {
     if (!p || p.from === p.to) continue;
-    const scope = scopeAt(p.anchor);
-    const binding = p.anchor == null ? scope.getOwnBinding(p.from) : scope.getBinding(p.from);
+    let binding = null;
+    if (Number.isInteger(p.pos)) {
+      const exact = bindingByPos.get(p.pos);
+      if (exact && exact.identifier?.name === p.from) binding = exact;
+    }
+    if (!binding) {
+      const scope = scopeAt(p.anchor);
+      binding = p.anchor == null ? scope.getOwnBinding(p.from) : scope.getBinding(p.from);
+    }
     if (!binding) { skipped[p.key] = p.anchor == null ? 'not_a_program_binding' : 'not_a_binding'; continue; }
     if (!isUsableName(p.to)) { skipped[p.key] = 'unusable_name'; continue; }
     if (observed.has(binding)) { skipped[p.key] = observed.sourceSensitive ? 'source_text_observed' : 'name_observed'; continue; }
@@ -1231,7 +1251,10 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     byUnit[uid].sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
     if (byUnit[uid].length > maxPerCluster) byUnit[uid] = byUnit[uid].slice(0, maxPerCluster);
   }
-  return { families, byUnit };
+  const takenNames = [...new Set([...info.names, ...info.otherStrings, ...info.jsxAttributes])]
+    .filter((n) => typeof n === 'string' && /^[A-Za-z_$][\w$]{2,40}$/.test(n) && !looksMangledProp(n))
+    .sort();
+  return { families, byUnit, takenNames };
 }
 
 /**
@@ -1329,24 +1352,44 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
   }
   if (!votes.size) return same();
   let wanted = new Map(); // family index -> to
-  const targetOf = new Map(); // new name -> the key it is given to
-  const best = (vs) => [...vs].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count)[0];
+  const targetOwners = new Map(); // new name -> [{ from, components: Set }]
+  const rankedVotes = (vs) => [...vs].sort((a, b) => b[1].rank - a[1].rank || b[1].count - a[1].count);
+  const best = (vs) => rankedVotes(vs)[0];
   const order = [...votes].sort((a, b) => best(b[1])[1].rank - best(a[1])[1].rank || best(b[1])[1].count - best(a[1])[1].count);
+  const overlapsTarget = (to, from, fComps) => {
+    const prevList = targetOwners.get(to);
+    if (!prevList || !prevList.length) return false;
+    for (const prev of prevList) {
+      if (prev.from === from) continue;
+      // If either family has unknown/empty components or shares any object component, block collision.
+      if (!fComps.size || !prev.components.size) return true;
+      for (const c of fComps) if (prev.components.has(c)) return true;
+    }
+    return false;
+  };
   for (const [i, vs] of order) {
     const f = families[i];
     const from = f.key;
-    const [to] = best(vs);
-    let reason = null;
-    if (!looksMangledProp(from)) reason = 'not_minified';
-    else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
-    else if (taken.has(to) || reserved.has(to) || (targetOf.has(to) && targetOf.get(to) !== from)) reason = 'name_in_use';
-    else if (uncovered.has(from)) reason = 'unresolved_site';
-    else if (f.reason) reason = f.reason;
-    else if (!f.sites.length) reason = 'no_site';
-    else if (f.sites.some((x) => !editable(x.file))) reason = 'site_in_read_only_file';
-    if (reason) { if (vs.size && [...vs.values()].some((v) => v.rank >= 0)) skipped[from] ||= reason; continue; }
-    wanted.set(i, to);
-    targetOf.set(to, from);
+    const fComps = new Set(f.components || []);
+    let chosen = null;
+    let firstReason = null;
+    // Try candidate votes in rank/count order so a colliding #1 vote can fall back cleanly to #2.
+    for (const [to] of rankedVotes(vs)) {
+      let reason = null;
+      if (!looksMangledProp(from)) reason = 'not_minified';
+      else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
+      else if (taken.has(to) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
+      else if (uncovered.has(from)) reason = 'unresolved_site';
+      else if (f.reason) reason = f.reason;
+      else if (!f.sites.length) reason = 'no_site';
+      else if (f.sites.some((x) => !editable(x.file))) reason = 'site_in_read_only_file';
+      if (!reason) { chosen = to; break; }
+      firstReason ||= reason;
+      if (reason !== 'name_in_use' && reason !== 'unusable_name') break;
+    }
+    if (!chosen) { if (vs.size && [...vs.values()].some((v) => v.rank >= 0)) skipped[from] ||= firstReason; continue; }
+    wanted.set(i, chosen);
+    (targetOwners.get(chosen) || (targetOwners.set(chosen, []), targetOwners.get(chosen))).push({ from, components: fComps });
   }
   const textFor = (x, key, to) => (x.shorthand ? `${to}: ${key}` : x.spec === 'export' ? `${key} as ${to}` : x.spec === 'import' ? `${to} as ${key}` : to);
   for (let round = 0; round < rounds && wanted.size; round++) {
@@ -1526,6 +1569,9 @@ export function extractUnitIdentifiers(origCode) {
     const p = firstStmt.expression.properties[0];
     if (p?.type === 'ObjectMethod') rootFn = p;
     else if (p?.type === 'ObjectProperty' && (p.value?.type === 'FunctionExpression' || p.value?.type === 'ArrowFunctionExpression')) rootFn = p.value;
+  } else if (firstStmt?.type === 'ExpressionStatement' && firstStmt.expression?.type === 'AssignmentExpression'
+    && (firstStmt.expression.right?.type === 'FunctionExpression' || firstStmt.expression.right?.type === 'ArrowFunctionExpression')) {
+    rootFn = firstStmt.expression.right;
   }
   if (rootFn) {
     for (const p of rootFn.params || []) {
