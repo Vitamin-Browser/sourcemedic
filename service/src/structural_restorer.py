@@ -226,7 +226,14 @@ class StructuralRestorer:
                 return "rename_manifest"
         return "rewrite"
 
-    def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None, *, mode: str = "rewrite") -> dict[str, Any]:
+    def _sample(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None, *, mode: str = "rewrite", temperature: float | None = None, num_samples: int = 1) -> dict[str, Any]:
+        samples_list = self._sample_many(
+            messages, unit_ids, pack, screenshot_path,
+            mode=mode, temperature=temperature, num_samples=num_samples,
+        )
+        return samples_list[0] if samples_list else {"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}
+
+    def _sample_many(self, messages: list[dict[str, Any]], unit_ids: list[str], pack: dict[str, Any], screenshot_path: str | None, *, mode: str = "rewrite", temperature: float | None = None, num_samples: int = 1) -> list[dict[str, Any]]:
         unit_bindings = {
             str(u["unit_id"]): [
                 str(b["id"]) for b in ((u.get("identifiers") or {}).get("ordered_bindings") or [])
@@ -247,33 +254,34 @@ class StructuralRestorer:
             if self.use_guided
             else None
         )
-        # Scale output token budget to the units requested so small clusters cannot ramble into an RPC timeout
-        # while medium/large clusters always have generous headroom for valid JSON output.
         requested = set(unit_ids)
         unit_chars = sum(len(u.get("elided_code") or u.get("code") or "") for u in (pack.get("units") or []) if u.get("unit_id") in requested)
         if mode == "rename_manifest":
             call_max_tokens = min(self.max_tokens, max(3584, 512 * len(unit_ids) + 1800))
         else:
             call_max_tokens = min(self.max_tokens, max(2560, int(unit_chars * 1.5) + 1800))
+        eff_temp = self.temperature if temperature is None else float(temperature)
         try:
             samples = self.client.sample_json(
                 messages=messages,
                 json_schema=schema,
                 image_path=screenshot_path,
-                temperature=self.temperature,
+                temperature=eff_temp,
                 max_tokens=call_max_tokens,
-                num_samples=1,
+                num_samples=max(1, int(num_samples)),
             )
         except TimeoutError:
-            return {"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}
-        sample = samples[0] if samples else {}
-        parsed = sample.get("parsed") if isinstance(sample.get("parsed"), dict) else {}
-        return {
-            "parsed": parsed,
-            "raw": str(sample.get("raw") or json.dumps(parsed)),
-            "prompt_tokens": int(sample.get("prompt_tokens") or 0),
-            "tokens": int(sample.get("tokens") or 0),
-        }
+            return [{"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}]
+        out: list[dict[str, Any]] = []
+        for s in (samples or []):
+            parsed = s.get("parsed") if isinstance(s.get("parsed"), dict) else {}
+            out.append({
+                "parsed": parsed,
+                "raw": str(s.get("raw") or json.dumps(parsed)),
+                "prompt_tokens": int(s.get("prompt_tokens") or 0),
+                "tokens": int(s.get("tokens") or 0),
+            })
+        return out or [{"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}]
 
     def _assess(self, unit: dict[str, Any], original: str, candidate: Any, *, renamable_keys: list[str] | None = None) -> dict[str, Any]:
         cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
@@ -1301,17 +1309,67 @@ class StructuralRestorer:
                 if not packs_by_cid.get(c["id"], {}).get("units"):
                     dirty.pop(c["id"], None)
 
+        _SUBTOK_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|$)|\d+")
+
+        def _subtoks(ident: str) -> list[str]:
+            return [tok.lower() for tok in _SUBTOK_RE.findall(str(ident or "")) if tok]
+
+        def _pair_f1(a: str, b: str) -> float:
+            if a == b:
+                return 1.0
+            ta, tb = _subtoks(a), _subtoks(b)
+            if not ta or not tb:
+                return 0.0
+            ca, cb = Counter(ta), Counter(tb)
+            ov = sum((ca & cb).values())
+            return (2.0 * ov) / (len(ta) + len(tb))
+
+        def _consensus_pick(names: list[str]) -> str:
+            """Pick majority-vote or subtoken-F1 medoid across N candidate names (index 0 = greedy anchor)."""
+            clean = [n for n in names if isinstance(n, str) and n.strip()]
+            if not clean:
+                return ""
+            if len(clean) == 1:
+                return clean[0]
+            counts = Counter(clean)
+            top_name, top_cnt = counts.most_common(1)[0]
+            if top_cnt * 2 > len(clean):
+                return top_name
+            best_name = clean[0]
+            best_score = -1.0
+            for idx, cand in enumerate(clean):
+                sc = sum(_pair_f1(cand, other) for other in clean) + (0.05 if idx == 0 else 0.0)
+                if sc > best_score:
+                    best_score = sc
+                    best_name = cand
+            return best_name
+
+        consensus_n = max(1, int(os.environ.get("SOURCEMEDIC_CONSENSUS_N") or 1))
+        consensus_temp = float(os.environ.get("SOURCEMEDIC_CONSENSUS_TEMP") or 0.50)
+
         def process_cluster(cid: str, pack: dict[str, Any]) -> dict[str, Any]:
             units = pack["units"]
             unit_ids = [u["unit_id"] for u in units]
             c_mode = self._effective_cluster_mode(pack)
             messages = build_cluster_messages(pack, mode=c_mode)
-            sample = self._sample(messages, unit_ids, pack, screenshot_path, mode=c_mode)
-            local_calls = 1
+            if consensus_n > 1:
+                # Sample 1 greedy anchor + (N-1) batched low-temp draws concurrently for subtoken-medoid consensus
+                with ThreadPoolExecutor(max_workers=2) as cpool:
+                    f_greedy = cpool.submit(self._sample_many, messages, unit_ids, pack, screenshot_path, mode=c_mode, temperature=0.0, num_samples=1)
+                    f_div = cpool.submit(self._sample_many, messages, unit_ids, pack, screenshot_path, mode=c_mode, temperature=consensus_temp, num_samples=consensus_n - 1)
+                    all_samples = f_greedy.result() + f_div.result()
+                sample = all_samples[0]
+                local_calls = 2
+                local_prompt_tokens = sum(s.get("prompt_tokens", 0) for s in all_samples)
+                local_tokens = sum(s.get("tokens", 0) for s in all_samples)
+            else:
+                sample = self._sample(messages, unit_ids, pack, screenshot_path, mode=c_mode)
+                all_samples = [sample]
+                local_calls = 1
+                local_prompt_tokens = sample.get("prompt_tokens", 0)
+                local_tokens = sample["tokens"]
             local_repairs = 0
-            local_prompt_tokens = sample.get("prompt_tokens", 0)
-            local_tokens = sample["tokens"]
-            parsed = sample["parsed"]
+            parsed = dict(sample["parsed"]) if isinstance(sample.get("parsed"), dict) else {}
 
             def candidates(resp: dict[str, Any]) -> dict[str, Any]:
                 got = resp.get("units") if isinstance(resp.get("units"), dict) else {}
@@ -1322,6 +1380,79 @@ class StructuralRestorer:
             renamable_keys = [p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")]
             cands = candidates(parsed)
             assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid], renamable_keys=renamable_keys) for uid in unit_ids}
+
+            if len(all_samples) > 1:
+                # Assess diverse draws and form per-binding & per-property subtoken-medoid consensus
+                per_uid_pool: dict[str, list[dict[str, Any]]] = {uid: [assessed[uid]] for uid in unit_ids}
+                for extra_s in all_samples[1:]:
+                    ec = candidates(extra_s.get("parsed") or {})
+                    for uid in unit_ids:
+                        if ec.get(uid) is not None:
+                            per_uid_pool[uid].append(self._assess(by_id[uid], originals[uid], ec[uid], renamable_keys=renamable_keys))
+                for uid in unit_ids:
+                    pool_a = per_uid_pool[uid]
+                    best_rank = max(TIER_RANK[tier_of(a)] for a in pool_a)
+                    top_a = [a for a in pool_a if TIER_RANK[tier_of(a)] == best_rank]
+                    if len(top_a) >= 2 and best_rank >= TIER_RANK["names_only"]:
+                        emitted = by_id[uid].get("emitted_name") or ""
+                        own_votes = [(a.get("own_renames") or {}).get(emitted) for a in top_a if (a.get("own_renames") or {}).get(emitted)]
+                        cons_own = _consensus_pick(own_votes) if own_votes else None
+                        all_loc_keys: list[str] = []
+                        for a in top_a:
+                            for k in (a.get("local_renames") or {}):
+                                if k not in all_loc_keys:
+                                    all_loc_keys.append(k)
+                        cons_renames = {}
+                        for k in all_loc_keys:
+                            votes = [(a.get("local_renames") or {}).get(k) for a in top_a if (a.get("local_renames") or {}).get(k)]
+                            if votes:
+                                cons_renames[k] = _consensus_pick(votes)
+                        all_prop_keys: list[str] = []
+                        for a in top_a:
+                            for k in (a.get("prop_proposals") or {}):
+                                if k not in all_prop_keys:
+                                    all_prop_keys.append(k)
+                        cons_props = {}
+                        for k in all_prop_keys:
+                            votes = [(a.get("prop_proposals") or {}).get(k) for a in top_a if (a.get("prop_proposals") or {}).get(k)]
+                            if votes:
+                                cons_props[k] = _consensus_pick(votes)
+                        cons_cand = {"restored_name": cons_own, "renames": cons_renames, "prop_renames": cons_props}
+                        cons_a = self._assess(by_id[uid], originals[uid], cons_cand, renamable_keys=renamable_keys)
+                        best_single = max(top_a, key=lambda a: (len(a.get("local_renames") or {}) + len(a.get("own_renames") or {}), 1 if a is pool_a[0] else 0))
+                        cons_cnt = len(cons_a.get("local_renames") or {}) + len(cons_a.get("own_renames") or {})
+                        best_cnt = len(best_single.get("local_renames") or {}) + len(best_single.get("own_renames") or {})
+                        if TIER_RANK[tier_of(cons_a)] >= TIER_RANK[tier_of(best_single)] and cons_cnt >= best_cnt:
+                            # Preserve callee_proposals consensus from top_a
+                            cal_keys = []
+                            for a in top_a:
+                                for k in (a.get("callee_proposals") or {}):
+                                    if k not in cal_keys:
+                                        cal_keys.append(k)
+                            cons_cals = {k: _consensus_pick([(a.get("callee_proposals") or {}).get(k) for a in top_a if (a.get("callee_proposals") or {}).get(k)]) for k in cal_keys}
+                            if cons_cals:
+                                cons_a["callee_proposals"] = {**cons_cals, **(cons_a.get("callee_proposals") or {})}
+                            assessed[uid] = cons_a
+                        elif best_single is not assessed[uid]:
+                            assessed[uid] = best_single
+                # Consensus over cluster-level `property_names` and `callee_hints`
+                prop_votes: dict[str, list[str]] = {}
+                for s_item in all_samples:
+                    for fid, raw_pn in ((s_item.get("parsed") or {}).get("property_names") or {}).items():
+                        pn = raw_pn.get("name") if isinstance(raw_pn, dict) else raw_pn
+                        if isinstance(pn, str) and pn.strip():
+                            prop_votes.setdefault(str(fid), []).append(pn.strip())
+                if prop_votes:
+                    parsed["property_names"] = {fid: _consensus_pick(vs) for fid, vs in prop_votes.items()}
+                callee_votes_map: dict[str, list[str]] = {}
+                for s_item in all_samples:
+                    for csym, raw_h in ((s_item.get("parsed") or {}).get("callee_hints") or {}).items():
+                        cn = raw_h.get("name") if isinstance(raw_h, dict) else raw_h
+                        if isinstance(cn, str) and cn.strip():
+                            callee_votes_map.setdefault(str(csym), []).append(cn.strip())
+                if callee_votes_map:
+                    parsed["callee_hints"] = {csym: _consensus_pick(vs) for csym, vs in callee_votes_map.items()}
+
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
             _DISAMBIG_RE = re.compile(r"^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$")

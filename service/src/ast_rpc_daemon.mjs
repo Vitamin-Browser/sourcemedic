@@ -511,7 +511,13 @@ async function dispatch(method, params = {}) {
         // Recover top-level non-function statements & inline event listeners (`addEventListener("click", (e) => ...)`)
         // that `functionsOnly` left uncovered so they are restored and verified alongside named functions.
         const clusteredUids = new Set(clusterPacks.flatMap((p) => (p.units || []).map((u) => u.unit_id)));
-        const clusteredSpans = [...clusteredUids].map((uid) => unitSpans[uid]).filter(Boolean);
+        const helperUids = Object.entries(unitSpans)
+          .filter(([, sp]) => {
+            const h = sp?.code ? identifyCompilerHelper(sp.code) : null;
+            return Boolean(h && Array.isArray(h.params) && h.params.length);
+          })
+          .map(([uid]) => uid);
+        const clusteredSpans = [...new Set([...clusteredUids, ...helperUids])].map((uid) => unitSpans[uid]).filter(Boolean);
         const topUnits = extractTopLevelUnits(liftedCode, clusteredSpans, {
           filename,
           maxUnitChars: Math.min(6000, Number(params.max_cluster_chars || 6000)),
