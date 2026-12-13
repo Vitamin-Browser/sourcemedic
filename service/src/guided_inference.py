@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""SourceMedic's model clients: guided JSON sampling with per-token confidences, and Tinker chat.
+"""SourceMedic's model clients: guided JSON sampling with per-token confidences, Pi providers, and Tinker chat.
 
-Two backends, one interface (`make_model_client`):
+Three backends, one interface (`make_model_client`):
   1. `openai_compat`: any OpenAI-compatible `/v1/chat/completions` server: vLLM, SGLang, llama.cpp
                       `llama-server`, Ollama (`/v1`), Gemini's OpenAI endpoint, OpenAI, or Vitamin's
                       local model proxy. Strict `json_schema` response formats (grammar-constrained on
                       vLLM/SGLang/llama.cpp) and `logprobs`; a server that rejects an optional field gets
                       the request again without it (`OPTIONAL_FIELD_STAGES`).
-  2. `tinker`       : Thinking Machines Tinker `SamplingClient` (Inkling-2-Mini + PEFT LoRA; parallel
+  2. `pi`           : Pi (`@earendil-works/pi-ai`) providers via a persistent Node worker: Claude Pro/Max,
+                      ChatGPT, GitHub Copilot, Gemini, xAI, DeepSeek, etc., reusing Vitamin's shared
+                      `~/.sliverback/pi-accounts` OAuth/API-key credentials and `cloud.json` selection.
+  3. `tinker`       : Thinking Machines Tinker `SamplingClient` (Inkling-2-Mini + PEFT LoRA; parallel
                       samples with exact per-token logprobs). It is the one backend that is not an HTTP
                       chat server, so it renders prompts itself with the model's cookbook renderer.
 
@@ -661,7 +664,7 @@ def parse_chat_response(
     return {"message": message, "finish_reason": finish_reason, "unparsed_tool_calls": unparsed, "raw": raw}
 
 
-BACKENDS = ("openai_compat", "tinker")
+BACKENDS = ("openai_compat", "tinker", "pi")
 
 
 def _image_rgb(image_path: str | None, max_dim: int = 1280) -> Any:
@@ -1149,14 +1152,219 @@ class TinkerClient(RenderedChatClient):
         return out
 
 
+class PiClient(_ModelClient):
+    """Sampling through `@earendil-works/pi-ai` via a persistent Node worker (`pi_inference_worker.mjs`).
+
+    Reuses Vitamin's shared `pi-accounts` credentials (Claude Pro/Max, ChatGPT, Copilot, API keys, ...)
+    with `proper-lockfile` locking so OAuth token refreshes stay safe alongside a running Vitamin daemon.
+    """
+
+    backend = "pi"
+    guided_decoding = False
+
+    def __init__(
+        self,
+        *,
+        provider: str = "",
+        model: str = "",
+        api_key: str = "",
+        base_url: str = "",
+        pi_accounts_dir: str = "",
+        effort: float = 0.0,
+        timeout_s: float = 240.0,
+        **_ignored: Any,
+    ) -> None:
+        from collections import deque
+        from pathlib import Path
+        import subprocess
+        import threading
+
+        self._lock = threading.Lock()
+        self._next_id = 1
+        self._proc: subprocess.Popen[str] | None = None
+        self._errors: deque[str] = deque(maxlen=16)
+        self.effort = float(effort or 0.0)
+        self.timeout_s = max(5.0, float(timeout_s))
+        self._worker_script = Path(__file__).resolve().parent / "pi_inference_worker.mjs"
+        self._worker_cwd = Path(__file__).resolve().parents[1]
+        self._worker_args = [
+            "node",
+            str(self._worker_script),
+        ]
+        if str(provider or "").strip():
+            self._worker_args.extend(["--provider", str(provider).strip()])
+        if str(model or "").strip():
+            self._worker_args.extend(["--model", str(model).strip()])
+        if str(api_key or "").strip():
+            self._worker_args.extend(["--api-key", str(api_key).strip()])
+        if str(base_url or "").strip():
+            self._worker_args.extend(["--base-url", str(base_url).strip()])
+        if str(pi_accounts_dir or "").strip():
+            self._worker_args.extend(["--pi-accounts-dir", str(pi_accounts_dir).strip()])
+
+        info = self._rpc("info", {}, timeout_s=30.0)
+        self.provider = str(info.get("provider") or provider or "")
+        self.model = str(info.get("model") or model or "")
+        self.context_window = int(info.get("context_window") or 0)
+
+    def _spawn(self) -> None:
+        import subprocess
+        import threading
+
+        self._errors.clear()
+        proc = subprocess.Popen(
+            self._worker_args,
+            cwd=str(self._worker_cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        self._proc = proc
+
+        def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            with proc.stderr:
+                for line in proc.stderr:
+                    self._errors.append(line.rstrip()[-500:])
+
+        threading.Thread(target=_drain_stderr, name="pi-worker-stderr", daemon=True).start()
+
+    def _rpc(self, method: str, params: dict[str, Any], *, timeout_s: float) -> dict[str, Any]:
+        import queue
+        import threading
+
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._close_unlocked()
+                self._spawn()
+            proc = self._proc
+            assert proc is not None and proc.stdin is not None and proc.stdout is not None
+            req_id = self._next_id
+            self._next_id += 1
+            payload = json.dumps({"id": req_id, "method": method, "params": params}, ensure_ascii=False)
+            reply_q: queue.Queue[str | Exception] = queue.Queue(maxsize=1)
+
+            def _roundtrip() -> None:
+                try:
+                    proc.stdin.write(payload + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                    reply_q.put(line if line else RuntimeError("Pi inference worker closed its output"))
+                except Exception as exc:
+                    reply_q.put(exc)
+
+            t = threading.Thread(target=_roundtrip, name="pi-worker-rpc", daemon=True)
+            t.start()
+            try:
+                line = reply_q.get(timeout=max(1.0, float(timeout_s)))
+            except queue.Empty as exc:
+                detail = "\n".join(self._errors)
+                self._close_unlocked()
+                raise TimeoutError(f"Pi inference {method!r} timed out" + (f": {detail}" if detail else "")) from exc
+            if isinstance(line, Exception):
+                detail = "\n".join(self._errors)
+                self._close_unlocked()
+                raise RuntimeError(f"Pi inference {method!r} failed: {line}" + (f"\n{detail}" if detail else "")) from line
+            try:
+                response = json.loads(line)
+            except ValueError as exc:
+                detail = "\n".join(self._errors)
+                self._close_unlocked()
+                raise RuntimeError(f"Invalid JSON from Pi inference worker: {exc}" + (f"\n{detail}" if detail else "")) from exc
+            if response.get("id") != req_id:
+                self._close_unlocked()
+                raise RuntimeError("Mismatched Pi inference worker response ID")
+            if not response.get("ok"):
+                raise RuntimeError(str(response.get("error") or "pi_inference_failed"))
+            result = response.get("result")
+            return result if isinstance(result, dict) else {}
+
+    def _close_unlocked(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_unlocked()
+
+    def sample_manifest(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        json_schema: dict[str, Any] | None = None,
+        image_path: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 2048,
+        num_samples: int = 1,
+        top_logprobs: int = 0,
+    ) -> list[dict[str, Any]]:
+        rgb = _image_rgb(image_path)
+        if rgb is not None:
+            import base64
+            import io
+            buf = io.BytesIO()
+            rgb.save(buf, format="PNG", optimize=True)
+            url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+            messages = _attach_to_first_user(messages, [{"type": "image_url", "image_url": {"url": url}}])
+        want = max(1, int(num_samples))
+        out: list[dict[str, Any]] = []
+        for idx in range(want):
+            res = self._rpc(
+                "complete",
+                {
+                    "messages": messages,
+                    "temperature": float(temperature),
+                    "max_tokens": int(max_tokens),
+                    "effort": self.effort,
+                    "timeout_ms": int(self.timeout_s * 1000),
+                },
+                timeout_s=self.timeout_s + 10.0,
+            )
+            txt = str(res.get("text") or "")
+            obj, ok = parse_manifest_json(txt)
+            prompt_tokens = int(res.get("prompt_tokens") or 0)
+            completion_tokens = int(res.get("completion_tokens") or 0) or max(1, len(txt) // 4)
+            out.append({
+                "manifest": obj,
+                "json_ok": ok,
+                "confidences": {},
+                "name_logprobs": {},
+                "symbol_alternatives": {},
+                "prompt_tokens": prompt_tokens if idx == 0 else 0,
+                "tokens": completion_tokens,
+                "raw": txt,
+            })
+        return out
+
+
 def make_model_client(backend: str, **kwargs: Any) -> _ModelClient:
-    """The client for `backend` (`openai_compat` or `tinker`); keyword arguments a backend does not use
-    are ignored (`model`, `checkpoint`, `base_url`, `api_key`, `effort`, `max_retries`, `tinker_timeout_s`)."""
+    """The client for `backend` (`openai_compat`, `pi` or `tinker`); keyword arguments a backend does not use
+    are ignored (`provider`, `model`, `checkpoint`, `base_url`, `api_key`, `pi_accounts_dir`, `effort`, `max_retries`, `tinker_timeout_s`)."""
     name = str(backend or "").strip().lower()
     if name == "openai_compat":
         return OpenAICompatClient(**kwargs)
+    if name == "pi":
+        return PiClient(**kwargs)
     if name == "tinker":
         return TinkerClient(**kwargs)
     raise ValueError(
         f"Unsupported backend {backend!r}: use 'openai_compat' (vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI "
-        "or any OpenAI-compatible server, with --base-url) or 'tinker'")
+        "or any OpenAI-compatible server, with --base-url), 'pi' (Vitamin's Pi provider accounts, e.g. Claude, "
+        "ChatGPT, Copilot), or 'tinker'")

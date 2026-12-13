@@ -45,14 +45,26 @@ SERVICE_NAME = "sourcemedic"
 DEFAULT_MODEL = DEFAULT_TINKER_BASE_MODEL
 
 
-def _resolve_backend(raw_backend: str, *, base_url: str = "", checkpoint: str = "") -> str:
-    """`openai_compat` or `tinker`. `auto` picks Tinker only when no `--base-url` is given and a Tinker key or
-    checkpoint is; otherwise an OpenAI-compatible server (by default vLLM on :8000)."""
+def _resolve_backend(
+    raw_backend: str,
+    *,
+    base_url: str = "",
+    checkpoint: str = "",
+    provider: str = "",
+    pi_accounts_dir: str = "",
+) -> str:
+    """`openai_compat`, `pi` or `tinker`. `auto` picks `pi` when `--provider` / `--pi-accounts-dir` is
+    set, `tinker` when no `--base-url` is given and a Tinker key or checkpoint is, otherwise an
+    OpenAI-compatible server (by default vLLM on :8000)."""
     b = str(raw_backend or "auto").strip().lower()
     if b and b != "auto":
         if b not in BACKENDS:
-            raise ValueError(f"Unsupported --backend {raw_backend!r}: use openai_compat (with --base-url) or tinker")
+            raise ValueError(f"Unsupported --backend {raw_backend!r}: use openai_compat (with --base-url), pi, or tinker")
         return b
+    if not base_url and (
+        provider or pi_accounts_dir or os.environ.get("SOURCEMEDIC_PROVIDER") or os.environ.get("SOURCEMEDIC_PI_ACCOUNTS_DIR")
+    ):
+        return "pi"
     if not base_url and (checkpoint or os.environ.get("SOURCEMEDIC_CHECKPOINT") or os.environ.get("TINKER_CHECKPOINT")
                          or os.environ.get("TINKER_API_KEY")):
         return "tinker"
@@ -156,11 +168,24 @@ class ModelServerRuntime:
                 self.release_manifest = None
         raw_base_url = str(getattr(args, "base_url", "") or os.environ.get("SOURCEMEDIC_BASE_URL") or "").strip()
         raw_ckpt = str(getattr(args, "athelas_checkpoint", "") or "").strip()
-        self.backend = _resolve_backend(str(getattr(args, "backend", "auto") or "auto"), base_url=raw_base_url, checkpoint=raw_ckpt)
-        self.base_url = raw_base_url or DEFAULT_BASE_URL
+        self.provider = str(getattr(args, "provider", "") or os.environ.get("SOURCEMEDIC_PROVIDER") or "").strip()
+        self.pi_accounts_dir = str(
+            getattr(args, "pi_accounts_dir", "")
+            or os.environ.get("SOURCEMEDIC_PI_ACCOUNTS_DIR")
+            or os.environ.get("VITAMIN_PI_ACCOUNTS_DIR")
+            or ""
+        ).strip()
+        self.backend = _resolve_backend(
+            str(getattr(args, "backend", "auto") or "auto"),
+            base_url=raw_base_url,
+            checkpoint=raw_ckpt,
+            provider=self.provider,
+            pi_accounts_dir=self.pi_accounts_dir,
+        )
+        self.base_url = raw_base_url or (DEFAULT_BASE_URL if self.backend == "openai_compat" else "")
         self.api_key = str(getattr(args, "api_key", "") or os.environ.get("SOURCEMEDIC_UPSTREAM_API_KEY") or "").strip()
         raw_model = str(getattr(args, "model", "") or os.environ.get("SOURCEMEDIC_MODEL") or "").strip()
-        # An OpenAI-compatible server is asked which model it serves (`auto`).
+        # OpenAI-compatible and Pi backends discover the model automatically when omitted (`auto`).
         self.base_model = raw_model or (DEFAULT_MODEL if self.backend == "tinker" else "auto")
         raw_effort = getattr(args, "effort", None)
         if raw_effort is None:
@@ -194,7 +219,12 @@ class ModelServerRuntime:
         self.map_service = MapService(
             get_client=self.get_client, mock_mode=self.mock_mode, max_tokens=self.max_tokens, indexes=self.indexes,
             index_dir=self.index_dir, index_read_only=self.index_read_only, cluster_mode=self.cluster_mode,
-            provenance={"checkpoint": self.checkpoint or None, "backend": self.backend, "base_model": self.base_model})
+            provenance={
+                "checkpoint": self.checkpoint or None,
+                "backend": self.backend,
+                "base_model": self.base_model,
+                **({"provider": self.provider} if self.provider else {}),
+            })
 
         if not self.mock_mode:
             # Initialize the inference client eagerly so authentication or configuration errors fail at startup.
@@ -220,13 +250,19 @@ class ModelServerRuntime:
             if self._client is None:
                 self._client = make_model_client(
                     backend=self.backend,
+                    provider=self.provider,
                     model=self.base_model,
                     checkpoint=self.checkpoint,
                     base_url=self.base_url,
                     api_key=self.api_key,
+                    pi_accounts_dir=self.pi_accounts_dir,
                     effort=self.effort,
                 )
-                if self.base_model == "auto" and getattr(self._client, "model", ""):
+                if getattr(self._client, "provider", ""):
+                    self.provider = str(self._client.provider)
+                    if hasattr(self, "map_service") and isinstance(self.map_service.provenance, dict):
+                        self.map_service.provenance["provider"] = self.provider
+                if getattr(self._client, "model", "") and (self.base_model == "auto" or self.backend == "pi"):
                     self.base_model = str(self._client.model)
                     if hasattr(self, "map_service") and isinstance(self.map_service.provenance, dict):
                         self.map_service.provenance["base_model"] = self.base_model
@@ -281,6 +317,7 @@ class ModelServerRuntime:
             "loaded": True if self.mock_mode else loaded,
             "ready": self.mock_mode or ready,
             "backend": self.backend,
+            **({"provider": self.provider} if self.provider else {}),
         }
         return {
             "ok": True,
@@ -655,10 +692,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["auto", *BACKENDS],
         default=os.environ.get("SOURCEMEDIC_BACKEND", "auto"),
         help="openai_compat: any OpenAI-compatible server at --base-url (vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI); "
-             "tinker: Tinker sampling. Default auto: tinker when TINKER_API_KEY or a checkpoint is set and no --base-url, "
-             "else openai_compat (vLLM on :8000)",
+             "pi: Pi provider accounts (Claude, ChatGPT, Copilot, ... via ~/.sliverback/pi-accounts); "
+             "tinker: Tinker sampling. Default auto: pi when --provider/--pi-accounts-dir is set, tinker when "
+             "TINKER_API_KEY or a checkpoint is set and no --base-url, else openai_compat (vLLM on :8000)",
     )
-    ap.add_argument("--model", default="", help="Served model name (default: asked from the server's /v1/models, else Vitamin-Browser/athelas-26b; Inkling-2-Mini on Tinker)")
+    ap.add_argument("--provider", default="", help="Pi provider ID for --backend pi (e.g. anthropic, openai, github-copilot; default: Vitamin's cloud.json / connected pi-accounts)")
+    ap.add_argument("--pi-accounts-dir", default="", help="Directory holding Pi provider credentials for --backend pi (default: $SLIVERBACK_HOME/pi-accounts or ~/.sliverback/pi-accounts)")
+    ap.add_argument("--model", default="", help="Served model name (default: asked from the server's /v1/models, Vitamin's light/main model on Pi, or Inkling-2-Mini on Tinker; supports provider/model and Anthropic aliases haiku/sonnet/opus)")
     ap.add_argument("--athelas-only", action="store_true", help=argparse.SUPPRESS)  # accepted for compatibility; always on
     ap.add_argument("--athelas-checkpoint", "--checkpoint", default="", help="Tinker checkpoint URI for the Athelas adapter (or SOURCEMEDIC_CHECKPOINT / TINKER_CHECKPOINT)")
     ap.add_argument("--allow-base-model", action="store_true", help="Explicitly use the unadapted Tinker base when no Athelas checkpoint is supplied")
