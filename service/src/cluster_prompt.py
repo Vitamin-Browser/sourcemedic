@@ -93,8 +93,8 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
     """Build the canonical [system, user] messages for a `GlobalBeliefPropagator` cluster pack.
 
     Sections are strictly ordered from most static -> most dynamic to maximize KV prefix cache
-    hit rates across clusters, multi-file waves, and repair turns on vLLM, SGLang, Tinker,
-    OpenAI, and Gemini:
+    hit rates across clusters, multi-file waves, and repair turns on Tinker and on
+    OpenAI-compatible servers (vLLM, SGLang, llama.cpp, OpenAI, Gemini):
       1. Page-level context (`## Page & UI Context`) — identical across every file & cluster on the page
       2. File-level context (`## Entry / Bootstrap Context`) — identical across clusters in one file
       3. Module-level context (`## Module`) — identical across clusters in one module

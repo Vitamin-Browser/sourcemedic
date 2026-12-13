@@ -9,7 +9,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'src'))
-from guided_inference import UnifiedManifestClient
+from guided_inference import TinkerClient
 
 TEACHER='tinker://829ae968-2e70-5905-8688-d1b596e3ee2e:train:0/sampler_weights/athelas-26b-v11-sampler'
 STUDENT='tinker://9cacbec8-2d24-5f9d-9620-a702e2f931b4:train:0/sampler_weights/athelas-v13-recovery-rl-step16-sampler'
@@ -23,8 +23,8 @@ def main():
     cases=[('closure',select(r for r in old if r.get('source_kind')=='v11_closure_multifile_bundle'and r.get('validation',{}).get('runtime')=='passed')),
         ('wasm',select(r for r in followup if r.get('followup_stratum')=='anonymous_wasm')),
         ('pins',select(r for r in followup if r.get('followup_stratum')=='pins'))]
-    teacher=UnifiedManifestClient(checkpoint=TEACHER,tinker_timeout_s=180)
-    student=UnifiedManifestClient(checkpoint=STUDENT,tinker_timeout_s=180)
+    teacher=TinkerClient(checkpoint=TEACHER,tinker_timeout_s=180)
+    student=TinkerClient(checkpoint=STUDENT,tinker_timeout_s=180)
     report={'teacher':TEACHER,'student':STUDENT,'training_updates_performed':0,'correctness_rewards_used':False,
         'purpose':'API and token-alignment compatibility probe on existing training items; not a model-quality evaluation','cases':[]}
     output=ROOT/'runs/athelas-reference-distillation';output.mkdir(exist_ok=True)

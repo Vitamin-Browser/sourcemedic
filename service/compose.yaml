@@ -11,7 +11,7 @@ services:
     build: .
     image: sourcemedic:local
     command:
-      - --backend=${SOURCEMEDIC_BACKEND:-vllm}
+      - --backend=openai_compat
       - --base-url=${SOURCEMEDIC_UPSTREAM_URL:-http://vllm:8000}
       - --model=${SOURCEMEDIC_MODEL:-auto}
     environment:

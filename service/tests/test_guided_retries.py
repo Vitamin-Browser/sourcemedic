@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from guided_inference import UnifiedManifestClient  # noqa: E402
+from guided_inference import make_model_client  # noqa: E402
 
 
 class Overloaded(BaseHTTPRequestHandler):
@@ -32,7 +32,7 @@ class RetryTests(unittest.TestCase):
         Overloaded.calls = 0
 
     def client(self, **kw):
-        return UnifiedManifestClient(backend="vllm", base_url=f"http://127.0.0.1:{self.server.server_port}", **kw)
+        return make_model_client("openai_compat", base_url=f"http://127.0.0.1:{self.server.server_port}", **kw)
 
     def test_overload_is_retried_with_backoff(self):
         with patch("guided_inference.time.sleep") as sleep:

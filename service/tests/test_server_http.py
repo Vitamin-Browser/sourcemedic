@@ -229,17 +229,20 @@ class ReleaseErgonomicsTests(unittest.TestCase):
 
         clean_env = {"TINKER_API_KEY": "", "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "OPENAI_API_KEY": "", "SOURCEMEDIC_CHECKPOINT": "", "TINKER_CHECKPOINT": ""}
         with patch.dict("os.environ", clean_env, clear=False):
-            self.assertEqual(server._resolve_backend("auto"), "vllm")
-            self.assertEqual(server._resolve_backend("auto", base_url="http://127.0.0.1:8000"), "vllm")
+            self.assertEqual(server._resolve_backend("auto"), "openai_compat")
+            self.assertEqual(server._resolve_backend("auto", base_url="http://127.0.0.1:8000"), "openai_compat")
             self.assertEqual(server._resolve_backend("auto", checkpoint="tinker://x"), "tinker")
+            self.assertEqual(server._resolve_backend("openai_compat"), "openai_compat")
+            with self.assertRaises(ValueError):
+                server._resolve_backend("vllm")
         with patch.dict("os.environ", {**clean_env, "TINKER_API_KEY": "tk"}, clear=False):
             self.assertEqual(server._resolve_backend("auto"), "tinker")
-        with patch.dict("os.environ", {**clean_env, "GEMINI_API_KEY": "gk"}, clear=False):
-            self.assertEqual(server._resolve_backend("auto"), "gemini")
+            # A server named explicitly wins over a Tinker key in the environment.
+            self.assertEqual(server._resolve_backend("auto", base_url="http://127.0.0.1:8000"), "openai_compat")
 
     def test_vllm_model_auto_discovery_and_staged_400_fallback_preserves_json_schema(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from guided_inference import UnifiedModelClient
+        from guided_inference import make_model_client
 
         seen_payloads = []
 
@@ -287,7 +290,7 @@ class ReleaseErgonomicsTests(unittest.TestCase):
         self.addCleanup(httpd.shutdown)
         base_url = f"http://127.0.0.1:{httpd.server_address[1]}"
 
-        client = UnifiedModelClient(backend="vllm", model="auto", base_url=base_url, effort=0.0)
+        client = make_model_client("openai_compat", model="auto", base_url=base_url, effort=0.0)
         self.assertEqual(client.model, "Vitamin-Browser/athelas-26b")
         schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
         out = client.sample_json(messages=[{"role": "user", "content": "hi"}], json_schema=schema)
@@ -303,7 +306,7 @@ class ReleaseErgonomicsTests(unittest.TestCase):
     def test_prompt_prefix_caching_order_and_multiturn_image_stability(self):
         import tempfile
         from cluster_prompt import build_cluster_messages
-        from guided_inference import UnifiedModelClient
+        from guided_inference import _attach_to_first_user, _image_rgb
 
         ui_ctx = {"title": "Planner", "meta_description": "Release tracker", "page_url": "https://example.test/", "has_live_screenshot": True}
         pack_a = {
@@ -333,10 +336,11 @@ class ReleaseErgonomicsTests(unittest.TestCase):
             import base64
             tmp.write(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
             tmp.flush()
-            client = UnifiedModelClient(backend="vllm", model="test", base_url="http://127.0.0.1:9999")
-            pass1 = client._attach_image_to_messages(msgs_a, tmp.name)
+            image = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}}]
+            self.assertEqual(_image_rgb(tmp.name).size, (1, 1))
+            pass1 = _attach_to_first_user(msgs_a, image)
             repair_hist = msgs_a + [{"role": "assistant", "content": "{}"}, {"role": "user", "content": "fix unit"}]
-            pass2 = client._attach_image_to_messages(repair_hist, tmp.name)
+            pass2 = _attach_to_first_user(repair_hist, image)
             self.assertEqual(pass2[0], pass1[0])
             self.assertEqual(pass2[1], pass1[1])
             self.assertIsInstance(pass2[3]["content"], str)

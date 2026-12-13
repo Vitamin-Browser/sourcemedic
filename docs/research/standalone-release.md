@@ -223,7 +223,7 @@ To build an operator installation from this checkout, run
 `python3 scripts/build_sourcemedic_runtime.py /tmp/sourcemedic-service` with a
 fresh destination. Inside it, install the Node dependencies with `npm ci`,
 install `requirements.txt` in a Python virtual environment, then launch
-`python serve.py --backend vllm --model MODEL --base-url INFERENCE_SERVER`.
+`python serve.py --backend openai_compat --model MODEL --base-url INFERENCE_SERVER`.
 The URL is the inference server root. Use `--mock-mode` to check connectivity.
 Tinker additionally needs `tinker` and `tinker-cookbook`. Runtime parity needs
 the Linux isolation tools described in the integration guide. The assembled tree

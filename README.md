@@ -87,7 +87,7 @@ The Athelas-26B rank-32 LoRA adapter (`adapter_config.json` + `adapter_model.saf
 hf download vitamin-browser/athelas-26b --local-dir ./athelas-26b-lora
 ```
 
-You can also run SourceMedic against any local or hosted OpenAI-compatible, vLLM, SGLang, Ollama, llama.cpp, or Gemini backend:
+Anything else goes through one OpenAI-compatible interface (`--backend openai_compat`, the default when `--base-url` is given): vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI, or any server speaking `/v1/chat/completions`:
 
 ```sh
 # Local GPU vLLM / SGLang (e.g. thinkingmachines/Inkling-2-Mini via vLLM nightly recipe):
@@ -96,10 +96,11 @@ You can also run SourceMedic against any local or hosted OpenAI-compatible, vLLM
 # Docker Compose with local GPU vLLM sidecar (defaults to thinkingmachines/Inkling-2-Mini):
 SOURCEMEDIC_API_KEY=... docker compose -f service/compose.yaml --profile vllm up --build
 
-# Ollama, llama.cpp, Gemini, or OpenAI:
-.venv/bin/python serve.py --backend ollama --model inkling-2-mini
-GEMINI_API_KEY=... .venv/bin/python serve.py --backend gemini --model gemini-2.5-flash
-OPENAI_API_KEY=... .venv/bin/python serve.py --backend openai --model gpt-4.1-mini
+# Ollama, llama.cpp, Gemini, or OpenAI (their OpenAI-compatible endpoints):
+.venv/bin/python serve.py --base-url http://127.0.0.1:11434/v1 --model inkling-2-mini
+.venv/bin/python serve.py --base-url http://127.0.0.1:8080
+.venv/bin/python serve.py --base-url https://generativelanguage.googleapis.com/v1beta/openai --api-key "$GEMINI_API_KEY" --model gemini-2.5-flash
+.venv/bin/python serve.py --base-url https://api.openai.com/v1 --api-key "$OPENAI_API_KEY" --model gpt-4.1-mini
 ```
 
 **Option C — Try immediately with zero LLM (`--mock-mode`):**

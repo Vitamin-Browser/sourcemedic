@@ -1,5 +1,30 @@
 # Changelog
 
+## service 0.1.0-alpha.3 (unreleased)
+
+- **One model interface besides Tinker.** The service's model clients are `openai_compat` and `tinker`
+  (`guided_inference.make_model_client(backend, ...)`, classes `OpenAICompatClient` and `TinkerClient`).
+  vLLM, SGLang, llama.cpp, Ollama, Gemini and OpenAI are all reached through their OpenAI-compatible
+  `/v1/chat/completions` with `--backend openai_compat --base-url ...` (see docs/deployment.md for each
+  server's URL). The separate `vllm`, `sglang`, `llamacpp`, `ollama` (native `/api/chat`), `gemini`
+  (native `generateContent`) and `openai` backends, and the llama.cpp GBNF `grammar` option (unused), are
+  gone; the server refuses those names with a hint. `auto` picks `openai_compat` whenever `--base-url` is
+  given, `tinker` when a Tinker key or checkpoint is set, else `openai_compat` against vLLM on :8000; the
+  `GEMINI_API_KEY` / `OPENAI_API_KEY` / `OLLAMA_HOST` / `VLLM_BASE_URL` autodetection is gone.
+- An OpenAI-compatible server that refuses an optional field with HTTP 400 gets the request again
+  without the field its error names (else `chat_template_kwargs`, `reasoning_effort`, `logprobs`, and last
+  the strict JSON schema, which becomes JSON mode). A server that ignores `n` is asked again for the rest.
+- `TinkerClient.sample_chat`: OpenAI chat completions with tools on Tinker. Messages and `tools` are
+  rendered in the model renderer's own tool format and the reply is parsed back into OpenAI `tool_calls`
+  (`finish_reason` `tool_calls` / `stop` / `length`); a tool call that cannot be parsed comes back as text
+  with a note. A forced `tool_choice` raises `tool_choice_unsupported`; a prompt that fills the context
+  raises `ContextWindowExceededError` (`context_length_exceeded`). `DEFAULT_CHAT_MAX_TOKENS` is 8192.
+- `StructuralRestorer` sends the JSON schema when the client constrains decoding (`client.guided_decoding`).
+- `RenderedChatClient`: the chat rendering, parsing and sample recording `TinkerClient` is built on, for any
+  client that samples tokens itself (subclasses implement only the sampling; Vitamin's Fireworks free-tier client
+  is one), and `load_cookbook_renderer(model)`.
+- Removed: `UnifiedManifestClient` / `UnifiedModelClient` (use `make_model_client`).
+
 ## service 0.1.0-alpha.2 / js-ast 0.1.0-alpha.0 (2026-12-09)
 
 - The service's JS normalizer (`service/src/js_normalizer.mjs`) is gone. The `normalized-map` path now uses the new shared package `@vitamin-browser/js-ast` (`js-ast/`), the engine Sliverback and Vitamin run on, with `protectedRenameBindings` and `holdSourceRegions: true`. Stringified functions are still printed exactly as shipped. The normalized text now follows that engine:

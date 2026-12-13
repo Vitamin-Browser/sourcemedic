@@ -11,7 +11,7 @@ context packs, prompts, and JSON Schema with `research/` training):
      - Pops highest-priority dirty cluster (DOM/JSX event roots & exports first)
      - Builds canonical multimodal prompt (`build_cluster_messages`) + strict JSON Schema
        (`build_cluster_restoration_schema`)
-     - Calls `UnifiedModelClient.sample_json(...)` with optional live screenshot
+     - Calls the model client's `sample_json(...)` with optional live screenshot
      - Assesses every unit (`structural-verify-unit`): a rewrite is kept when it is proven
        equivalent (exactly or modulo canonical form) or passes the sandboxed differential; otherwise
        the model's names are kept on the original structure. Units that fell short get one repair
@@ -198,7 +198,7 @@ class StructuralRestorer:
         self.max_repairs = max(0, int(max_repairs))
         self.allow_tested = bool(allow_tested)
         self.temperature = float(temperature)
-        self.use_guided = getattr(client, "backend", "") in ("vllm", "sglang", "openai", "llamacpp", "ollama", "gemini")
+        self.use_guided = bool(getattr(client, "guided_decoding", False))
         raw_mode = str(cluster_mode or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "auto").strip().lower()
         self.cluster_mode = raw_mode if raw_mode in ("auto", "rewrite", "rename_manifest") else "auto"
 

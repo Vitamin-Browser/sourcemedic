@@ -43,7 +43,7 @@ TINKER_API_KEY=... .venv/bin/python serve.py --backend tinker --effort 0.5
 
 `--backend tinker` automatically resolves the public `tinker://` **Athelas-26B** checkpoint from `service/config/release_manifest.json` (`tinker://f43627e1-9152-5107-b9a1-925cae1a1892:train:0/sampler_weights/athelas-26b`). Override with `--checkpoint` / `SOURCEMEDIC_CHECKPOINT`, or pass `--allow-base-model` to run on the unadapted base model.
 
-For a local GPU **vLLM** or **SGLang** server, point SourceMedic at the server root without the `/v1` suffix. When `--model` is omitted, SourceMedic queries `GET /v1/models` automatically:
+Every other model runs behind one OpenAI-compatible interface, `--backend openai_compat`: vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI, or any server with `/v1/chat/completions`. Give the server with `--base-url` (with or without `/v1`; a URL ending in `/v1` or `/openai` is used as the API root) and its key with `--api-key` / `SOURCEMEDIC_UPSTREAM_API_KEY`. When `--model` is omitted, SourceMedic asks `GET /v1/models`. For a local GPU **vLLM** or **SGLang** server:
 
 ```sh
 # 1. Serve base Inkling-2-Mini (requires vLLM nightly — see https://recipes.vllm.ai/thinkingmachines/Inkling-2-Mini)
@@ -53,20 +53,27 @@ vllm serve thinkingmachines/Inkling-2-Mini \
   --max-model-len 32768 \
   --limit-mm-per-prompt '{"image":1}'
 
-# 2. Start SourceMedic (auto-detects --backend vllm on :8000 and the served model):
+# 2. Start SourceMedic (openai_compat against :8000, asking the server for its model):
 .venv/bin/python serve.py --base-url http://127.0.0.1:8000
 ```
 
-For local consumer hardware, `--backend ollama` (default `http://127.0.0.1:11434`, e.g. `--model inkling-2-mini`) and `--backend llamacpp` (default `http://127.0.0.1:8080`) work out of the box, and `--backend gemini` / `--backend openai` read `GEMINI_API_KEY` / `OPENAI_API_KEY`.
+Other servers:
+
+| Server | `--base-url` |
+| --- | --- |
+| llama.cpp `llama-server` | `http://127.0.0.1:8080` |
+| Ollama | `http://127.0.0.1:11434/v1` (e.g. `--model inkling-2-mini`) |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` (`--api-key "$GEMINI_API_KEY"`) |
+| OpenAI | `https://api.openai.com/v1` (`--api-key "$OPENAI_API_KEY"`) |
 
 When `--backend` is omitted (`auto`), SourceMedic selects:
-1. `vllm` if `--base-url` / `SOURCEMEDIC_BASE_URL` is set,
+1. `openai_compat` if `--base-url` / `SOURCEMEDIC_BASE_URL` is set,
 2. `tinker` if `TINKER_API_KEY` or `--checkpoint` / `SOURCEMEDIC_CHECKPOINT` is set,
-3. `gemini` if `GEMINI_API_KEY` / `GOOGLE_API_KEY` is set,
-4. `openai` if `OPENAI_API_KEY` is set,
-5. otherwise `vllm` against `http://127.0.0.1:8000`.
+3. otherwise `openai_compat` against vLLM at `http://127.0.0.1:8000`.
 
-The upstream needs to support the chat-completions fields used by the service (structured JSON schema; `logprobs` is optional and degrades cleanly without dropping JSON-schema decoding). A compatible endpoint can still propose poor names or invalid code, which verification then refuses. Map a small asset with `mode: "recovered"` to check the full inference and verification path. On a live service, HTTP 200 on the health route confirms the server responds. Model `ready` tracks the most recent recovery.
+Older backend names (`vllm`, `sglang`, `llamacpp`, `ollama`, `gemini`, `openai`) are refused with this hint: use `--backend openai_compat` with the server's `--base-url`.
+
+The upstream needs to support the chat-completions fields used by the service. A server that refuses an optional field with HTTP 400 gets the request again without it: the field the error names first, otherwise `chat_template_kwargs`, then `reasoning_effort`, then `logprobs`, and only last the strict JSON schema (replaced by plain JSON mode). A server that ignores `n` is asked again for the remaining samples. A compatible endpoint can still propose poor names or invalid code, which verification then refuses. Map a small asset with `mode: "recovered"` to check the full inference and verification path. On a live service, HTTP 200 on the health route confirms the server responds. Model `ready` tracks the most recent recovery.
 
 ## Check runtime isolation
 

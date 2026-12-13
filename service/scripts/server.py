@@ -2,8 +2,9 @@
 """SourceMedic HTTP service (default `127.0.0.1:47822`).
 
 Routes: `GET /v1/health`, `GET /metrics`, and `POST /v1/map` (whole-bundle structural restoration
-and validated Source Map v3 generation). Inference uses Tinker, vLLM / SGLang / OpenAI-compatible
-servers, llama.cpp or Ollama, or zero-network `--mock-mode` (native + Layer-1 lifted maps).
+and validated Source Map v3 generation). Inference uses any OpenAI-compatible server
+(`--backend openai_compat`: vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI), Tinker (`--backend tinker`),
+or zero-network `--mock-mode` (native + Layer-1 lifted maps).
 """
 
 from __future__ import annotations
@@ -33,11 +34,11 @@ from map_service import (  # noqa: E402
     PayloadTooLargeError,
     check_runtime_isolation,
 )
+from guided_inference import BACKENDS, make_model_client  # noqa: E402
 from model_release import (  # noqa: E402
     DEFAULT_TINKER_BASE_MODEL,
     resolve_athelas_checkpoint,
     resolve_default_effort,
-    resolve_hf_model,
 )
 
 SERVICE_NAME = "sourcemedic"
@@ -45,28 +46,20 @@ DEFAULT_MODEL = DEFAULT_TINKER_BASE_MODEL
 
 
 def _resolve_backend(raw_backend: str, *, base_url: str = "", checkpoint: str = "") -> str:
+    """`openai_compat` or `tinker`. `auto` picks Tinker only when no `--base-url` is given and a Tinker key or
+    checkpoint is; otherwise an OpenAI-compatible server (by default vLLM on :8000)."""
     b = str(raw_backend or "auto").strip().lower()
     if b and b != "auto":
+        if b not in BACKENDS:
+            raise ValueError(f"Unsupported --backend {raw_backend!r}: use openai_compat (with --base-url) or tinker")
         return b
-    if base_url:
-        return "vllm"
-    if checkpoint or os.environ.get("SOURCEMEDIC_CHECKPOINT") or os.environ.get("TINKER_CHECKPOINT") or os.environ.get("TINKER_API_KEY"):
+    if not base_url and (checkpoint or os.environ.get("SOURCEMEDIC_CHECKPOINT") or os.environ.get("TINKER_CHECKPOINT")
+                         or os.environ.get("TINKER_API_KEY")):
         return "tinker"
-    if os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"):
-        return "gemini"
-    if os.environ.get("OPENAI_API_KEY"):
-        return "openai"
-    return "vllm"
+    return "openai_compat"
 
 
-def _default_base_url(backend: str) -> str:
-    if backend in ("vllm", "sglang"):
-        return os.environ.get("SOURCEMEDIC_BASE_URL") or os.environ.get("VLLM_BASE_URL") or "http://127.0.0.1:8000"
-    if backend == "ollama":
-        return os.environ.get("SOURCEMEDIC_BASE_URL") or os.environ.get("OLLAMA_HOST") or "http://127.0.0.1:11434"
-    if backend == "llamacpp":
-        return os.environ.get("SOURCEMEDIC_BASE_URL") or "http://127.0.0.1:8080"
-    return os.environ.get("SOURCEMEDIC_BASE_URL") or ""
+DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 
 def _env(name: str, legacy: str | None = None, default: str = "") -> str:
@@ -143,13 +136,6 @@ ALLOWED_CORS_ORIGIN_RE = re.compile(
     re.IGNORECASE,
 )
 
-def _normalize_backend_name(backend: str) -> str:
-    b = str(backend or "tinker").strip().lower()
-    if b == "openai_compat":
-        return "openai"
-    return b
-
-
 class ModelServerRuntime:
     """Thread-safe inference client, request handler and metrics collector."""
 
@@ -171,20 +157,11 @@ class ModelServerRuntime:
         raw_base_url = str(getattr(args, "base_url", "") or os.environ.get("SOURCEMEDIC_BASE_URL") or "").strip()
         raw_ckpt = str(getattr(args, "athelas_checkpoint", "") or "").strip()
         self.backend = _resolve_backend(str(getattr(args, "backend", "auto") or "auto"), base_url=raw_base_url, checkpoint=raw_ckpt)
-        self.client_backend = _normalize_backend_name(self.backend)
-        self.base_url = raw_base_url or _default_base_url(self.client_backend)
+        self.base_url = raw_base_url or DEFAULT_BASE_URL
         self.api_key = str(getattr(args, "api_key", "") or os.environ.get("SOURCEMEDIC_UPSTREAM_API_KEY") or "").strip()
         raw_model = str(getattr(args, "model", "") or os.environ.get("SOURCEMEDIC_MODEL") or "").strip()
-        if raw_model:
-            self.base_model = raw_model
-        elif self.client_backend == "tinker":
-            self.base_model = DEFAULT_MODEL
-        elif self.client_backend == "ollama":
-            self.base_model = "athelas-26b"
-        elif self.client_backend in ("vllm", "sglang", "openai", "llamacpp"):
-            self.base_model = "auto"
-        else:
-            self.base_model = resolve_hf_model("", release_manifest=self.release_manifest_path or None)
+        # An OpenAI-compatible server is asked which model it serves (`auto`).
+        self.base_model = raw_model or (DEFAULT_MODEL if self.backend == "tinker" else "auto")
         raw_effort = getattr(args, "effort", None)
         if raw_effort is None:
             env_eff = os.environ.get("SOURCEMEDIC_EFFORT", "").strip()
@@ -193,10 +170,10 @@ class ModelServerRuntime:
         self.max_tokens = max(256, int(getattr(args, "max_tokens", 8192) or 8192))
         self.checkpoint = raw_ckpt
         if not self.mock_mode:
-            if self.client_backend == "tinker" and self.base_model != DEFAULT_MODEL and not self.checkpoint:
+            if self.backend == "tinker" and self.base_model != DEFAULT_MODEL and not self.checkpoint:
                 raise ValueError("A custom Tinker model requires an explicit --athelas-checkpoint")
             self.checkpoint = resolve_athelas_checkpoint(
-                self.checkpoint, backend=self.client_backend,
+                self.checkpoint, backend=self.backend,
                 release_manifest=self.release_manifest_path or None,
                 allow_base_model=bool(getattr(args, "allow_base_model", False)))
         self._client: Any = None
@@ -241,10 +218,8 @@ class ModelServerRuntime:
             return None
         with self._client_lock:
             if self._client is None:
-                from guided_inference import UnifiedModelClient
-
-                self._client = UnifiedModelClient(
-                    backend=self.client_backend,
+                self._client = make_model_client(
+                    backend=self.backend,
                     model=self.base_model,
                     checkpoint=self.checkpoint,
                     base_url=self.base_url,
@@ -677,16 +652,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--port", type=int, default=47822, help="Bind port (default: 47822)")
     ap.add_argument(
         "--backend",
-        choices=["auto", "tinker", "openai_compat", "openai", "gemini", "vllm", "sglang", "llamacpp", "ollama"],
+        choices=["auto", *BACKENDS],
         default=os.environ.get("SOURCEMEDIC_BACKEND", "auto"),
-        help="Inference backend (default: auto — uses vllm if --base-url is set, tinker if TINKER_API_KEY/--checkpoint is set, gemini/openai if API keys are set, else vllm on :8000)",
+        help="openai_compat: any OpenAI-compatible server at --base-url (vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI); "
+             "tinker: Tinker sampling. Default auto: tinker when TINKER_API_KEY or a checkpoint is set and no --base-url, "
+             "else openai_compat (vLLM on :8000)",
     )
-    ap.add_argument("--model", default="", help="Served model name or HF repo (default: auto-detected from /v1/models on HTTP backends -> Vitamin-Browser/athelas-26b; Inkling-2-Mini on Tinker)")
+    ap.add_argument("--model", default="", help="Served model name (default: asked from the server's /v1/models, else Vitamin-Browser/athelas-26b; Inkling-2-Mini on Tinker)")
     ap.add_argument("--athelas-only", action="store_true", help=argparse.SUPPRESS)  # accepted for compatibility; always on
     ap.add_argument("--athelas-checkpoint", "--checkpoint", default="", help="Tinker checkpoint URI for the Athelas adapter (or SOURCEMEDIC_CHECKPOINT / TINKER_CHECKPOINT)")
     ap.add_argument("--allow-base-model", action="store_true", help="Explicitly use the unadapted Tinker base when no Athelas checkpoint is supplied")
-    ap.add_argument("--base-url", default="", help="Upstream base URL for openai_compat/vllm/sglang/llamacpp/ollama, without /v1 (default: :8000 for vllm/sglang, :8080 for llamacpp, :11434 for ollama)")
-    ap.add_argument("--api-key", default="", help="Optional API key for upstream HTTP backends (or SOURCEMEDIC_UPSTREAM_API_KEY)")
+    ap.add_argument("--base-url", default="", help="OpenAI-compatible server (or SOURCEMEDIC_BASE_URL), with or without /v1: e.g. http://127.0.0.1:8000 (vLLM, the default), http://127.0.0.1:8080 (llama.cpp), http://127.0.0.1:11434/v1 (Ollama), https://generativelanguage.googleapis.com/v1beta/openai (Gemini), https://api.openai.com/v1")
+    ap.add_argument("--api-key", default="", help="API key for the OpenAI-compatible server (or SOURCEMEDIC_UPSTREAM_API_KEY)")
     ap.add_argument(
         "--inbound-api-key",
         default="",

@@ -118,7 +118,7 @@ class MapTests(unittest.TestCase):
 
     def test_structural_recovered_map_for_the_shipped_bytes(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         status, body = self.post(url, {"code": SHIPPED, "filename": "app.min.js"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["origin"], "recovered")
@@ -132,7 +132,7 @@ class MapTests(unittest.TestCase):
 
     def test_restored_property_keys_are_renamed_across_the_file(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         code = "function g(b){return b.h*b.w}var r={h:2,w:3};console.log(g(r));\n"
         status, body = self.post(url, {"code": code, "filename": "app.min.js"})
         self.assertEqual(status, 200, body)
@@ -144,7 +144,7 @@ class MapTests(unittest.TestCase):
 
     def test_an_app_renames_keys_across_its_scripts(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         # `r` is made in one script and read by `g` in another; the page's inline script reads `g`.
         lib = "function g(b){return b.h*b.w}\n"
         main = "var r={h:2,w:3};console.log(g(r));\n"
@@ -191,7 +191,7 @@ class MapTests(unittest.TestCase):
             ["node", "-e", "const r=require('esbuild').buildSync({entryPoints:[process.argv[1]],bundle:true,minify:true,format:'iife',target:'es2015',write:false,absWorkingDir:process.argv[2]});process.stdout.write(r.outputFiles[0].text)",
              str(tmp / "main.js"), str(tmp)], cwd=service, check=True, capture_output=True, text=True).stdout
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture", "--library-index", str(index)])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture", "--library-index", str(index)])
         status, body = self.post(url, {"code": built, "filename": "site.min.js"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["origin"], "recovered")
@@ -210,7 +210,7 @@ class MapTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         cache = tmp / "cache.jsonl"
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture", "--recovery-cache", str(cache)])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture", "--recovery-cache", str(cache)])
         status, first = self.post(url, {"code": SHIPPED, "filename": "one.min.js"})
         self.assertEqual(status, 200, first)
         self.assertGreaterEqual(first["stats"]["units_published"], 1)
@@ -223,7 +223,7 @@ class MapTests(unittest.TestCase):
 
     def test_a_new_build_reuses_the_previous_recovery_of_unchanged_units(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         first = "function a(b){return b+1}function g(b){return b.h*b.w}console.log(a(2),g({h:1,w:2}));\n"
         status, one = self.post(url, {"code": first, "filename": "app.min.js"})
         self.assertEqual(status, 200, one)
@@ -258,7 +258,7 @@ class MapTests(unittest.TestCase):
     def test_a_rewrite_that_changes_behaviour_never_reaches_the_map(self):
         # The fixture model rewrites every unit other than `a` as `return 0`.
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         StructuralClusterUpstream.prompts.clear()
         code = "function a(b){return b+1}function c(d){return d*3}console.log(a(c(2)));\n"
         status, body = self.post(url, {"code": code, "filename": "app.min.js", "max_repairs": 1})
@@ -278,7 +278,7 @@ class MapTests(unittest.TestCase):
 
     def test_page_and_dom_trigger_evidence_reaches_the_cluster_prompt(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         StructuralClusterUpstream.prompts.clear()
         code = 'function a(b){return b+1}document.getElementById("add").addEventListener("click",function(){a(2)});'
         page = {"html": '<title>Counter</title><button id="add" aria-label="Add one">+</button>', "url": "https://example.test/"}
@@ -293,7 +293,7 @@ class MapTests(unittest.TestCase):
 
     def test_runtime_parity_through_structural_map(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        runtime, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        runtime, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         if not runtime.isolation.get("available"):
             self.skipTest("Bubblewrap isolation unavailable on this host")
         status, body = self.post(
@@ -352,21 +352,31 @@ class MapTests(unittest.TestCase):
         self.assertIn('"h":"rowHeight"', user_text)
         self.assertNotIn("unused", user_text)
 
-    def test_gemini_backend_and_token_accounting(self):
+    def test_gemini_openai_endpoint_fallbacks_and_token_accounting(self):
+        """Gemini (like Ollama and llama.cpp) is reached through its OpenAI-compatible endpoint: the API
+        root in --base-url is kept, fields it refuses are dropped, and it answering once for `n` is fine."""
         captured = []
 
-        class GeminiUpstream(BaseHTTPRequestHandler):
+        class GeminiOpenAIUpstream(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                captured.append({"path": self.path, "key": self.headers.get("x-goog-api-key"), "body": req})
-                prompt_text = json.dumps(req.get("contents") or [])
-                unit_ids = list((((req.get("generationConfig") or {}).get("responseJsonSchema") or {})
-                                 .get("properties") or {}).get("units", {}).get("properties", {}).keys())
+                captured.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": req})
+                refused = next((k for k in ("chat_template_kwargs", "logprobs") if k in req), None)
+                if refused:
+                    raw = json.dumps({"error": {"message": f'Invalid JSON payload received. Unknown name "{refused}": Cannot find field.'}}).encode()
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                schema = ((req.get("response_format") or {}).get("json_schema") or {}).get("schema") or {}
+                unit_ids = list(((schema.get("properties") or {}).get("units", {}).get("properties", {})).keys())
                 if not unit_ids:
-                    unit_ids = re.findall(r"### Unit `([^`]+)`", prompt_text)
+                    unit_ids = re.findall(r"### Unit `([^`]+)`", json.dumps(req.get("messages") or []))
                 units_out = {}
                 for uid in unit_ids:
                     emitted = uid.split("::", 1)[-1].split("@", 1)[0]
@@ -375,16 +385,11 @@ class MapTests(unittest.TestCase):
                         "summary": f"Restored {emitted}",
                         "code": "function addOne(amount) {\n  return amount + 1;\n}" if emitted == "a" else f"function {emitted}() {{ return 0; }}",
                     }
-                reply = {
-                    "module_path": "src/app.js",
-                    "module_summary": "Arithmetic module",
-                    "units": units_out,
-                    "type_names": {},
-                    "callee_hints": {},
-                }
+                reply = {"module_path": "src/app.js", "module_summary": "Arithmetic module", "units": units_out,
+                         "type_names": {}, "callee_hints": {}}
                 raw = json.dumps({
-                    "candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}],
-                    "usageMetadata": {"promptTokenCount": 321, "candidatesTokenCount": 42, "thoughtsTokenCount": 8},
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(reply)}}],
+                    "usage": {"prompt_tokens": 321, "completion_tokens": 50},
                 }).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -392,18 +397,21 @@ class MapTests(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(raw)
 
-        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), GeminiUpstream), self)
-        _, url = self.start(["--backend", "gemini", "--base-url", upstream, "--api-key", "gem-test-key",
-                             "--model", "gemini-4-hydrogen", "--effort", "0.25"])
+        upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), GeminiOpenAIUpstream), self)
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream + "/v1beta/openai",
+                             "--api-key", "gem-test-key", "--model", "gemini-4-hydrogen", "--effort", "0.25"])
         status, body = self.post(url, {"code": SHIPPED, "filename": "app.min.js"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["origin"], "recovered")
         self.assertIn("function addOne(amount)", body["source_map"]["sourcesContent"][0])
         self.assertEqual(body["stats"]["prompt_tokens"], 321)
         self.assertEqual(body["stats"]["tokens"], 50)
-        self.assertEqual(captured[0]["path"], "/v1beta/models/gemini-4-hydrogen:generateContent")
-        self.assertEqual(captured[0]["key"], "gem-test-key")
-        self.assertEqual(captured[0]["body"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
+        self.assertEqual(captured[0]["path"], "/v1beta/openai/chat/completions")
+        self.assertEqual(captured[0]["auth"], "Bearer gem-test-key")
+        accepted = captured[-1]["body"]
+        self.assertEqual(accepted["reasoning_effort"], "low")
+        self.assertEqual(accepted["response_format"]["type"], "json_schema")
+        self.assertNotIn("logprobs", accepted)
 
     def test_colliding_webpack_modules_keep_isolated_names_and_high_token_coverage(self):
         wp_bundle = (
@@ -487,7 +495,7 @@ class MapTests(unittest.TestCase):
                 self.wfile.write(raw)
 
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), MockServer), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "mock"])
         status, body = self.post(url, {"code": wp_bundle, "filename": "app.js"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["origin"], "recovered")
@@ -552,7 +560,7 @@ class MapTests(unittest.TestCase):
                 self.wfile.write(raw)
 
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), ManifestUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock", "--cluster-mode", "rename_manifest"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "mock", "--cluster-mode", "rename_manifest"])
         status, body = self.post(url, {"code": code, "filename": "dims.js"})
         self.assertEqual(status, 200, body)
         self.assertEqual(body["origin"], "recovered")
@@ -607,7 +615,7 @@ class MapTests(unittest.TestCase):
                 self.wfile.write(raw)
 
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), AutoUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "mock"])
         status, body = self.post(url, {"code": "function c(d){return d*3}console.log(c(2));\n", "filename": "math.js", "max_repairs": 1})
         self.assertEqual(status, 200, body)
         self.assertEqual([c["is_manifest"] for c in calls], [False, True])
@@ -632,7 +640,7 @@ class MapTests(unittest.TestCase):
 
     def test_reflection_rewriter_unlocks_name_toString_and_global_accessor_in_map(self):
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), StructuralClusterUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "fixture"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "fixture"])
         code = (
             'const root = Function("return this")();\n'
             'function a(b){return b+1}\n'
@@ -711,7 +719,7 @@ class MapTests(unittest.TestCase):
                 self.wfile.write(raw)
 
         upstream = serve(ThreadingHTTPServer(("127.0.0.1", 0), PageWideUpstream), self)
-        _, url = self.start(["--backend", "vllm", "--base-url", upstream, "--model", "mock"])
+        _, url = self.start(["--backend", "openai_compat", "--base-url", upstream, "--model", "mock"])
         math_js = "function g(o){return o.w*o.h}function k(){return 1}\n"
         ui_js = 'function r(b){return g(b)}document.getElementById("calc").addEventListener("click",function(){console.log(r({w:3,h:4}))});\n'
         page = {"html": '<script>k();</script><button id="calc" aria-label="Calculate Area">Calc</button><div id="out"></div>', "url": "https://example.test/"}
