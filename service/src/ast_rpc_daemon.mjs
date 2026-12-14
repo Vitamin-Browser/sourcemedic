@@ -4,7 +4,10 @@
  * `node_rpc_pool.py`. One request per line on stdin (`{"id", "method", "params"}`), one response
  * per line on stdout. Methods are the `case` labels of `handle` below.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import readline from 'node:readline';
+import { pathToFileURL } from 'node:url';
 import { normalizeJs } from '@vitamin-browser/js-ast';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
@@ -280,7 +283,7 @@ function composeMaps(outer, inner) {
   }
 }
 
-async function dispatch(method, params = {}) {
+export async function dispatch(method, params = {}) {
   switch (method) {
     case 'ping':
       return { ok: true, pong: true };
@@ -1176,20 +1179,38 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   };
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  let req;
+/** Serve line-delimited JSON-RPC on stdin/stdout (what `node_rpc_pool.py` talks to). */
+export function serveStdio(input = process.stdin, output = process.stdout) {
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  rl.on('line', async (line) => {
+    if (!line.trim()) return;
+    let req;
+    try {
+      req = JSON.parse(line);
+    } catch (err) {
+      output.write(JSON.stringify({ id: null, ok: false, error: `bad_json: ${err.message}` }) + '\n');
+      return;
+    }
+    try {
+      const result = await dispatch(req.method, req.params || {});
+      output.write(JSON.stringify({ id: req.id, ok: true, result }) + '\n');
+    } catch (err) {
+      output.write(JSON.stringify({ id: req.id, ok: false, error: String(err?.message || err) }) + '\n');
+    }
+  });
+  return rl;
+}
+
+function isMainScript() {
+  // Bundled into another program (one file for every module), this module is never the script.
+  if (!process.argv[1] || path.basename(process.argv[1]) !== 'ast_rpc_daemon.mjs') return false;
+  if (typeof import.meta.url !== 'string' || !import.meta.url.startsWith('file:')) return false;
   try {
-    req = JSON.parse(line);
-  } catch (err) {
-    process.stdout.write(JSON.stringify({ id: null, ok: false, error: `bad_json: ${err.message}` }) + '\n');
-    return;
+    return import.meta.url === pathToFileURL(fs.realpathSync(path.resolve(process.argv[1]))).href;
+  } catch {
+    return false;
   }
-  try {
-    const result = await dispatch(req.method, req.params || {});
-    process.stdout.write(JSON.stringify({ id: req.id, ok: true, result }) + '\n');
-  } catch (err) {
-    process.stdout.write(JSON.stringify({ id: req.id, ok: false, error: String(err?.message || err) }) + '\n');
-  }
-});
+}
+
+// Started as a script (the Python pool's warm workers): serve stdin. Imported: only `dispatch`.
+if (isMainScript()) serveStdio();

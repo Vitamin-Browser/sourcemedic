@@ -346,5 +346,13 @@ class ReleaseErgonomicsTests(unittest.TestCase):
             self.assertIsInstance(pass2[3]["content"], str)
 
 
+class BindHostAuthTests(unittest.TestCase):
+    def test_an_empty_host_binds_every_interface_so_post_routes_need_a_key(self):
+        for host, loopback in (("127.0.0.1", True), ("localhost", True), ("::1", True), ("", False), ("0.0.0.0", False)):
+            runtime = server.ModelServerRuntime(server.parse_args(["--mock-mode", "--no-default-index", "--port", "0", "--host", host]))
+            self.assertEqual(runtime.is_loopback, loopback, host)
+            self.assertEqual(runtime.is_request_authorized({})[0], loopback, host)
+
+
 if __name__ == "__main__":
     unittest.main()

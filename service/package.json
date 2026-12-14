@@ -1,7 +1,7 @@
 {
   "name": "@vitamin-browser/sourcemedic-service",
-  "version": "0.1.0-alpha.3",
-  "description": "SourceMedic verification service engine: source-map, deobfuscation and equivalence/runtime-parity checks (Node) plus the Python map service and HTTP server",
+  "version": "0.1.0-alpha.4",
+  "description": "SourceMedic's service: the /v1/map HTTP server, structural restoration and model clients in Node (no Python needed), plus the source-map, deobfuscation and equivalence/runtime-parity engine. The Python server remains for the Tinker backend and training.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -10,6 +10,7 @@
   },
   "exports": {
     "./package.json": "./package.json",
+    "./server": "./scripts/server.mjs",
     "./*": "./src/*"
   },
   "files": [
@@ -21,7 +22,9 @@
     "scripts/build_library_index.mjs",
     "serve.py",
     "requirements.txt",
-    "requirements-tinker.txt"
+    "requirements-tinker.txt",
+    "serve.mjs",
+    "scripts/server.mjs"
   ],
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
@@ -48,12 +51,17 @@
     "webcrack": "^2.16.0"
   },
   "scripts": {
-    "test": "node tests/test_js_normalizer.mjs && node tests/test_source_maps.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_js_canonicalizer.mjs && node tests/test_formal_checker_feedback.mjs && node tests/test_structural_rename.mjs && node tests/test_unit_differential.mjs && node tests/test_dom_event_scope.mjs && node tests/test_bundle_explorer.mjs && node tests/test_dom_cluster_topdown.mjs && node tests/test_global_recovery.mjs && node tests/test_three_layer_pipeline.mjs && node tests/test_value_flow.mjs && node tests/test_unit_fingerprint.mjs",
+    "test": "node tests/test_js_normalizer.mjs && node tests/test_source_maps.mjs && node tests/test_property_observability.mjs && node tests/test_sourcemedic_release.mjs && node tests/test_js_canonicalizer.mjs && node tests/test_formal_checker_feedback.mjs && node tests/test_structural_rename.mjs && node tests/test_unit_differential.mjs && node tests/test_dom_event_scope.mjs && node tests/test_bundle_explorer.mjs && node tests/test_dom_cluster_topdown.mjs && node tests/test_global_recovery.mjs && node tests/test_three_layer_pipeline.mjs && node tests/test_value_flow.mjs && node tests/test_unit_fingerprint.mjs && node tests/test_prompt_parity.mjs && node tests/test_guided_retries.mjs && node tests/test_guided_chat_tools.mjs && node tests/test_pi_backend.mjs && node tests/test_server_http.mjs && node tests/test_map_service.mjs && node tests/test_map_parity.mjs",
     "dev:link": "node scripts/dev-link.mjs link",
     "dev:unlink": "node scripts/dev-link.mjs unlink",
-    "dev:status": "node scripts/dev-link.mjs status"
+    "dev:status": "node scripts/dev-link.mjs status",
+    "test:parity:live": "SOURCEMEDIC_PARITY_LIVE=1 node tests/test_map_parity.mjs",
+    "parity:fixtures": "node tests/generate_map_parity_fixtures.mjs && python3 tests/fixtures/generate_prompt_parity.py"
   },
   "devLinks": {
     "@vitamin-browser/js-ast": "../js-ast"
+  },
+  "bin": {
+    "sourcemedic-serve": "serve.mjs"
   }
 }

@@ -43,65 +43,70 @@ const oneObserved = 'function a( b ){return b+1}function c(d){return d}console.l
 assert.equal(checkJsFormalEquivalence(oneObserved, oneObserved.replace('(d){return d}', '(value){return value}')).formally_equivalent, true);
 console.log('PASS reflection and unresolved dynamic property guards');
 
-assert.equal(checkRuntimeParity('console.log(1)', 'console.log(1)').identical, true);
-assert.equal(checkRuntimeParity('throw new Error("a")', 'throw new Error("b")').identical, false);
-assert.equal(checkRuntimeParity('setTimeout(()=>{throw new Error("a")},0)', 'setTimeout(()=>{throw new Error("b")},0)').identical, false);
-assert.equal(checkRuntimeParity('module.exports={a:1}', 'module.exports={a:2}').identical, false);
-assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>2').status, 'excluded');
+// Runtime parity runs code only inside Linux Bubblewrap; elsewhere (macOS) it reports isolation_unavailable.
+const sandboxed = !String(checkRuntimeParity('1', '1').orig_error || '').startsWith('isolation_unavailable');
+if (!sandboxed) console.log('SKIP runtime parity checks: Linux Bubblewrap is not available here');
+if (sandboxed) assert.equal(checkRuntimeParity('console.log(1)', 'console.log(1)').identical, true);
+if (sandboxed) assert.equal(checkRuntimeParity('throw new Error("a")', 'throw new Error("b")').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('setTimeout(()=>{throw new Error("a")},0)', 'setTimeout(()=>{throw new Error("b")},0)').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('module.exports={a:1}', 'module.exports={a:2}').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>2').status, 'excluded');
 const probes = { functionProbes: [{ target: 'module.exports', args: [] }] };
-assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>2', probes).identical, false);
-assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>1', probes).identical, true);
-assert.equal(checkRuntimeParity('export function add(){return 1}', 'export function add(){return 2}').status, 'excluded');
+if (sandboxed) assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>2', probes).identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('module.exports=()=>1', 'module.exports=()=>1', probes).identical, true);
+if (sandboxed) assert.equal(checkRuntimeParity('export function add(){return 1}', 'export function add(){return 2}').status, 'excluded');
 const esmProbes = { functionProbes: [{ target: 'globalThis.__wd_esm_exports["add"]', args: [] }] };
-assert.equal(checkRuntimeParity('export function add(){return 1}', 'export function add(){return 2}', esmProbes).identical, false);
-assert.equal(checkRuntimeParity('export const total=1', 'export const total=2').identical, false);
-assert.equal(checkRuntimeParity('console.log(0.00000001)', 'console.log(0.00000002)').identical, false);
-assert.equal(checkRuntimeParity('console.log(NaN)', 'console.log("NaN")').identical, false);
-assert.equal(checkRuntimeParity('console.log(Array(1001).fill(1))', 'console.log(Array(1001).fill(1))').status, 'excluded');
+if (sandboxed) assert.equal(checkRuntimeParity('export function add(){return 1}', 'export function add(){return 2}', esmProbes).identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('export const total=1', 'export const total=2').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('console.log(0.00000001)', 'console.log(0.00000002)').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('console.log(NaN)', 'console.log("NaN")').identical, false);
+if (sandboxed) assert.equal(checkRuntimeParity('console.log(Array(1001).fill(1))', 'console.log(Array(1001).fill(1))').status, 'excluded');
 console.log('PASS runtime failures, CommonJS values and callable probes');
 
-assert.equal(executeInParitySandbox('console.log(console.log.constructor("return process")().version)').ok, false);
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sourcemedic-host-secret-'));
-try {
-  const secretPath = path.join(directory, 'secret');
-  fs.writeFileSync(secretPath, 'host-only');
-  process.env.SOURCEMEDIC_TEST_SECRET = 'host-only';
-  // Sandboxed code reaching for the host through constructor escapes finds nothing.
-  const result = runIsolated('runtime', { code: `
-    let out = 'isolated';
-    try {
-      const p = console.log.constructor('return process')();
-      const f = p.getBuiltinModule('fs');
-      if (p.env.SOURCEMEDIC_TEST_SECRET) out = 'credential_leaked';
-      try { f.readFileSync(${JSON.stringify(secretPath)}); out = 'filesystem_leaked'; } catch {}
-      f.writeFileSync('/tmp/sourcemedic-worker-write', 'private');
-    } catch {}
-    console.log(out);`, options: {} });
-  assert.deepEqual(result.logs.at(-1), ['log', 'isolated']);
-  assert.equal(fs.existsSync('/tmp/sourcemedic-worker-write'), false);
-  const start = Date.now();
-  assert.throws(() => runIsolated('runtime', { code: 'while(true){}', options: { timeoutMs: 60000 } }, { timeoutMs: 200 }));
-  assert.ok(Date.now() - start < 3000, 'Parent wall-clock deadline must terminate the isolated process tree');
-  // Embedders run their own checks behind the same boundary, but only modules of the runtime.
-  assert.equal(runIsolated('module', { module: 'deterministic_lifter.mjs', export: 'liftDeterministic', args: ['var a=!0'] }).code, 'var a = true;');
-  for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'deterministic_lifter.mjs', export: 'a.b' }]) {
-    assert.throws(() => runIsolated('module', { ...bad, args: [] }), /invalid_module_call/);
+if (sandboxed) assert.equal(executeInParitySandbox('console.log(console.log.constructor("return process")().version)').ok, false);
+if (sandboxed) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sourcemedic-host-secret-'));
+  try {
+    const secretPath = path.join(directory, 'secret');
+    fs.writeFileSync(secretPath, 'host-only');
+    process.env.SOURCEMEDIC_TEST_SECRET = 'host-only';
+    // Sandboxed code reaching for the host through constructor escapes finds nothing.
+    const result = runIsolated('runtime', { code: `
+      let out = 'isolated';
+      try {
+        const p = console.log.constructor('return process')();
+        const f = p.getBuiltinModule('fs');
+        if (p.env.SOURCEMEDIC_TEST_SECRET) out = 'credential_leaked';
+        try { f.readFileSync(${JSON.stringify(secretPath)}); out = 'filesystem_leaked'; } catch {}
+        f.writeFileSync('/tmp/sourcemedic-worker-write', 'private');
+      } catch {}
+      console.log(out);`, options: {} });
+    assert.deepEqual(result.logs.at(-1), ['log', 'isolated']);
+    assert.equal(fs.existsSync('/tmp/sourcemedic-worker-write'), false);
+    const start = Date.now();
+    assert.throws(() => runIsolated('runtime', { code: 'while(true){}', options: { timeoutMs: 60000 } }, { timeoutMs: 200 }));
+    assert.ok(Date.now() - start < 3000, 'Parent wall-clock deadline must terminate the isolated process tree');
+    // Embedders run their own checks behind the same boundary, but only modules of the runtime.
+    assert.equal(runIsolated('module', { module: 'deterministic_lifter.mjs', export: 'liftDeterministic', args: ['var a=!0'] }).code, 'var a = true;');
+    for (const bad of [{ module: '../package.json', export: 'x' }, { module: '/etc/passwd.mjs', export: 'x' }, { module: 'deterministic_lifter.mjs', export: 'a.b' }]) {
+      assert.throws(() => runIsolated('module', { ...bad, args: [] }), /invalid_module_call/);
+    }
+    // An embedder's own module runs from the directory it binds; nothing beside that directory is visible.
+    const embedder = path.join(directory, 'embedder');
+    fs.mkdirSync(embedder);
+    fs.writeFileSync(path.join(embedder, 'probe.mjs'), `import fs from 'node:fs';
+      export function probe(x) {
+        let secret = 'hidden';
+        try { secret = fs.readFileSync(${JSON.stringify(secretPath)}, 'utf8'); } catch {}
+        return { doubled: x * 2, secret };
+      }`);
+    assert.deepEqual(runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [21] }, { moduleDir: embedder }),
+      { doubled: 42, secret: 'hidden' });
+    assert.throws(() => runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [] }), /isolated_execution_failed/);
+    assert.throws(() => runIsolated('runtime', { code: '', options: {} }, { moduleDir: embedder }), /invalid_module_dir/);
+  } finally {
+    delete process.env.SOURCEMEDIC_TEST_SECRET;
+    fs.rmSync(directory, { recursive: true, force: true });
   }
-  // An embedder's own module runs from the directory it binds; nothing beside that directory is visible.
-  const embedder = path.join(directory, 'embedder');
-  fs.mkdirSync(embedder);
-  fs.writeFileSync(path.join(embedder, 'probe.mjs'), `import fs from 'node:fs';
-    export function probe(x) {
-      let secret = 'hidden';
-      try { secret = fs.readFileSync(${JSON.stringify(secretPath)}, 'utf8'); } catch {}
-      return { doubled: x * 2, secret };
-    }`);
-  assert.deepEqual(runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [21] }, { moduleDir: embedder }),
-    { doubled: 42, secret: 'hidden' });
-  assert.throws(() => runIsolated('module', { module: 'probe.mjs', export: 'probe', args: [] }), /isolated_execution_failed/);
-  assert.throws(() => runIsolated('runtime', { code: '', options: {} }, { moduleDir: embedder }), /invalid_module_dir/);
-} finally {
-  delete process.env.SOURCEMEDIC_TEST_SECRET;
-  fs.rmSync(directory, { recursive: true, force: true });
-}
-console.log('PASS host filesystem/environment isolation, private writes and deadline');
+  console.log('PASS host filesystem/environment isolation, private writes and deadline');
+} else console.log('SKIP host isolation checks: Linux Bubblewrap is not available here');

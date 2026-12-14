@@ -155,7 +155,8 @@ class ModelServerRuntime:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
         self.mock_mode = bool(args.mock_mode)
-        self.bind_host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1").strip()
+        # The host the socket really binds: an empty host is every interface, so not loopback.
+        self.bind_host = str(getattr(args, "host", "127.0.0.1")).strip()
         self.is_loopback = self.bind_host in ("127.0.0.1", "localhost", "::1")
         self.inbound_api_key = str(
             getattr(args, "inbound_api_key", "") or _env("API_KEY", "MODEL_API_KEY")
