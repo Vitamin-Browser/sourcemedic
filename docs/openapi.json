@@ -188,6 +188,85 @@
         ]
       }
     },
+      "/v1/map/verify": {
+        "post": {
+          "summary": "Statically verify a contributed map",
+          "description": "Checks that a sourcemedic.map.v1 answer someone else produced (with their own model) is a heal of the request's code: a successful, well-formed answer; a valid Source Map v3 that maps every shipped token to a like token and every shipped identifier to its counterpart; and a recovered program that is the shipped program (or SourceMedic's deterministic lift of it) with only names changed, globals and minified property-key families renamed only where SourceMedic's own analyses allow, plain ASCII new names, and no added comments. No model is called and nothing is executed. 200 with verified false when the answer does not pass; `response` (only when verified) is the answer as a cache should keep it, without the contributor's free-form report, statistics and provenance.",
+          "security": [
+            {},
+            {
+              "bearer": []
+            }
+          ],
+          "requestBody": {
+            "required": true,
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifyRequest"
+                }
+              }
+            }
+          },
+          "responses": {
+            "200": {
+              "description": "The verdict",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/VerifyResponse"
+                  }
+                }
+              }
+            },
+            "400": {
+              "description": "Malformed JSON, a body that is not {request, response}, or a request /v1/map would refuse (error prefixed `request: `)",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "401": {
+              "description": "Missing or invalid Bearer key",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "413": {
+              "description": "Body over SOURCEMEDIC_MAX_BODY_BYTES",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            },
+            "503": {
+              "description": "Busy (server_busy) or shutting down (server_draining). Safe to retry.",
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "$ref": "#/components/schemas/Error"
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            {
+              "$ref": "#/components/parameters/RequestId"
+            }
+          ]
+        }
+      },
     "/metrics": {
       "get": {
         "summary": "Prometheus metrics",
@@ -518,6 +597,168 @@
       }
     },
     "schemas": {
+        "VerifyRequest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "request",
+            "response"
+          ],
+          "properties": {
+            "request": {
+              "description": "The /v1/map request body that was healed",
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MapRequest"
+                },
+                {
+                  "$ref": "#/components/schemas/AppMapRequest"
+                }
+              ]
+            },
+            "response": {
+              "description": "The sourcemedic.map.v1 answer to it (origin recovered or normalized)",
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MapResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/AppMapResponse"
+                }
+              ]
+            }
+          }
+        },
+        "VerifyResponse": {
+          "type": "object",
+          "required": [
+            "ok",
+            "verified",
+            "checks",
+            "reasons"
+          ],
+          "properties": {
+            "ok": {
+              "const": true
+            },
+            "verified": {
+              "type": "boolean"
+            },
+            "checks": {
+              "type": "object",
+              "properties": {
+                "size": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "response": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "source_map": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "identifiers": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "comments": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "rename_check": {
+                  "enum": [
+                    "passed",
+                    "failed",
+                    "not_run"
+                  ]
+                },
+                "assets": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "filename": {
+                        "type": "string"
+                      },
+                      "baseline": {
+                        "enum": [
+                          "shipped",
+                          "lifted",
+                          "normalized"
+                        ]
+                      },
+                      "sources": {
+                        "type": "integer"
+                      },
+                      "coverage": {
+                        "type": "number"
+                      },
+                      "identifiers_renamed": {
+                        "type": "integer"
+                      },
+                      "properties_renamed": {
+                        "type": "integer"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "maxItems": 24,
+              "items": {
+                "type": "object",
+                "required": [
+                  "check",
+                  "code"
+                ],
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "asset": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "response": {
+              "description": "Only when verified: the answer to cache",
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/MapResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/AppMapResponse"
+                }
+              ]
+            }
+          }
+        },
       "MapRequest": {
         "type": "object",
         "properties": {

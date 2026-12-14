@@ -19,6 +19,7 @@ import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
+import { verifyContributionRpc } from './contribution_verifier.mjs';
 import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parse as babelParse } from '@babel/parser';
 import generateModule from '@babel/generator';
@@ -859,6 +860,9 @@ export async function dispatch(method, params = {}) {
       return { ok: true, ...scriptGlobals(String(params.code || '')) };
     case 'verify-runtime':
       return checkRuntimeParity(params.orig_code || '', params.ren_code || '', params.options || {});
+    case 'verify-contribution':
+      // `POST /v1/map/verify`: a contributed `/v1/map` answer, checked statically (no model, nothing run).
+      return verifyContributionRpc(params);
     default:
       return { ok: false, error: `Unknown RPC method: ${method}` };
   }

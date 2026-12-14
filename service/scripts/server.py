@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """SourceMedic HTTP service (default `127.0.0.1:47822`).
 
-Routes: `GET /v1/health`, `GET /metrics`, and `POST /v1/map` (whole-bundle structural restoration
-and validated Source Map v3 generation). Inference uses any OpenAI-compatible server
+Routes: `GET /v1/health`, `GET /metrics`, `POST /v1/map` (whole-bundle structural restoration
+and validated Source Map v3 generation), and `POST /v1/map/verify` (static check of a contributed map). Inference uses any OpenAI-compatible server
 (`--backend openai_compat`: vLLM, SGLang, llama.cpp, Ollama, Gemini, OpenAI), Tinker (`--backend tinker`),
 or zero-network `--mock-mode` (native + Layer-1 lifted maps).
 """
@@ -436,6 +436,13 @@ class ModelServerRuntime:
         out = get_rpc_pool().call("index-publish", {"file": str(target), "entries": entries})
         return {"ok": bool(out.get("ok")), "added": int(out.get("added") or 0)}
 
+    def handle_verify(self, body: dict[str, Any]) -> dict[str, Any]:
+        """`POST /v1/map/verify {request, response}`: a contributed map, checked statically by the
+        Node side (`verify-contribution`, the code the Node server runs). `{ok: false, error}` is a
+        malformed body (HTTP 400)."""
+        from node_rpc_pool import get_rpc_pool
+        return get_rpc_pool().call("verify-contribution", body)
+
     def handle_map(self, body: dict[str, Any]) -> dict[str, Any]:
         # `{assets: [...]}` maps an app's scripts together; otherwise one asset.
         if isinstance(body, dict) and "assets" in body:
@@ -613,15 +620,16 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if path in ("/v1/index/lookup", "/v1/index/publish", "/v1/index/files") and runtime.index_dir:
                 self._handle_index(path)
                 return
-            if path != "/v1/map":
+            if path not in ("/v1/map", "/v1/map/verify"):
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other", close_conn=True)
                 return
             route = path
+            verify = route == "/v1/map/verify"
             if runtime.draining:
                 self._send_json(503, {"ok": False, "error": "server_draining"}, route, close_conn=True)
                 return
             hosted_request = self.headers.get("X-Vitamin-Production-Inference") == "1"
-            if hosted_request and (runtime.mock_mode or not runtime.inbound_api_key):
+            if not verify and hosted_request and (runtime.mock_mode or not runtime.inbound_api_key):
                 self._send_json(503, {"ok": False, "error": "hosted_inference_unavailable"}, route, close_conn=True)
                 return
             try:
@@ -640,6 +648,24 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                 self._send_json(503, {"ok": False, "error": "server_busy"}, route, close_conn=True)
                 return
             runtime.begin_request()
+            if verify:
+                # Static checks only: no model call, nothing counted as inference.
+                try:
+                    out = runtime.handle_verify(body)
+                    self._send_json(400 if out.get("ok") is False else 200, out, route)
+                except PayloadTooLargeError as exc:
+                    self._payload_too_large(exc, route)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                    self.error_code = "client_disconnected"
+                    self._log(499, route)
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                    self._send_json(500, {"ok": False, "error": err_msg}, route)
+                finally:
+                    runtime.end_request()
+                    runtime.request_semaphore.release()
+                return
             try:
                 out = runtime.handle_map(body)
                 # An app request succeeds when any of its assets was mapped; each result says which.

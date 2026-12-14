@@ -102,6 +102,38 @@ try {
     console.log('PASS metrics count responses');
   }
 
+  // A contributed map is verified statically: same auth as /v1/map, 200 with a verdict, 400 when malformed.
+  {
+    const { url } = await start([], { SOURCEMEDIC_API_KEY: 'k1' });
+    const auth = { Authorization: 'Bearer k1' };
+    const shipped = 'function a(b){return b+1}console.log(a(2));\n';
+    const request = { code: shipped, filename: 'app.min.js' };
+    const recovered = 'function addOne(amount) {\n  return amount + 1;\n}\nconsole.log(addOne(2));';
+    const { buildShippedMap } = await import('../src/source_map_tools.mjs');
+    const response = {
+      schema_version: 'sourcemedic.map.v1', filename: 'app.min.js', model: 'athelas-26b', ok: true, origin: 'recovered',
+      source_map: buildShippedMap({ shipped, file: 'app.min.js', modules: [{ path: 'src/app.js', code: recovered }] }).map,
+    };
+    assert.equal((await call(`${url}/v1/map/verify`, { request, response })).status, 401);
+    let r = await call(`${url}/v1/map/verify`, { request, response }, auth);
+    let body = JSON.parse(r.text);
+    assert.deepEqual([r.status, body.ok, body.verified], [200, true, true]);
+    assert.equal(body.response.source_map.sourcesContent[0], recovered);
+    const tampered = { ...response, source_map: { ...response.source_map, sourcesContent: [recovered.replace('+ 1', '- 1')] } };
+    r = await call(`${url}/v1/map/verify`, { request, response: tampered }, auth);
+    body = JSON.parse(r.text);
+    assert.deepEqual([r.status, body.ok, body.verified, 'response' in body], [200, true, false, false]);
+    assert.ok(body.reasons.length);
+    for (const [bad, error] of [
+      [{ request }, 'response is required'], [{ request: 'x', response }, 'request must be a JSON object'],
+      [{ request: { code: 1 }, response }, 'request: code must be a nonempty string'], [{ request, response, x: 1 }, 'unknown verify field: x'],
+    ]) {
+      r = await call(`${url}/v1/map/verify`, bad, auth);
+      assert.deepEqual([r.status, JSON.parse(r.text)], [400, { ok: false, error }], JSON.stringify(bad));
+    }
+    console.log('PASS a contributed map is verified statically');
+  }
+
   // Draining rejects new work.
   {
     const { url, runtime } = await start();
@@ -207,7 +239,7 @@ try {
   // OpenAPI parity.
   {
     const spec = JSON.parse(fs.readFileSync(path.join(SERVICE, '..', 'docs', 'openapi.json'), 'utf8'));
-    assert.deepEqual(new Set(Object.keys(spec.paths)), new Set(['/v1/health', '/v1/map', '/metrics', '/v1/index/lookup', '/v1/index/publish', '/v1/index/files']));
+    assert.deepEqual(new Set(Object.keys(spec.paths)), new Set(['/v1/health', '/v1/map', '/v1/map/verify', '/metrics', '/v1/index/lookup', '/v1/index/publish', '/v1/index/files']));
     const { url } = await start();
     const wrong = { string: 7, boolean: 'yes', integer: 1.5, number: 'nan', object: [], array: {} };
     for (const [name, schema] of Object.entries(spec.components.schemas.MapRequest.properties)) {

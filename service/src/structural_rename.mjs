@@ -967,7 +967,7 @@ export function looksMangledProp(name) {
  * Where property names are written: member properties (`o.h`, `o["h"]`), keys of object literals,
  * patterns and classes. `shorthand` keys share their text with a binding (`{h}`).
  */
-function propertySites(ast) {
+export function propertySites(ast) {
   const sites = [];
   const jsxAttributes = new Set();
   const otherStrings = new Set();

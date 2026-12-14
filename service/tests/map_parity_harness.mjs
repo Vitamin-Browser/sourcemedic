@@ -303,6 +303,14 @@ export async function buildCases() {
   const fp = fingerprint('function a(b){return b*2}');
   const indexEntry = { fp, code: 'function double(value){return value*2}', origin: 'cache' };
   const json = (body, extra = {}) => ({ method: 'POST', path: '/v1/map', headers: [['Content-Type', 'application/json'], ...(extra.headers || [])], body });
+  const verify = (body, headers = []) => ({ method: 'POST', path: '/v1/map/verify', headers: [['Content-Type', 'application/json'], ...headers], body });
+  // The body of an earlier case's request; an earlier answer with its recovered code rewritten.
+  const requestOf = (name) => cases.find((c) => c.name === name).request.body;
+  const tamper = (body, edit) => {
+    const res = JSON.parse(body);
+    res.source_map.sourcesContent = res.source_map.sourcesContent.map(edit);
+    return res;
+  };
   const withPng = (body, png) => ({ method: 'POST', path: '/v1/map', headers: [['Content-Type', 'application/json']], bodyRecipe: { kind: 'json_png', json: body, field: 'screenshot_data_url', png } });
   const cases = [
     // Recovery of real-looking minified code.
@@ -339,6 +347,20 @@ export async function buildCases() {
     { name: 'model_answers_garbage', server: 'open', request: json({ code: 'function z(y){return "__GARBAGE__"+y}console.log(z(1));\n', filename: 'garbage.js' }) },
     { name: 'upstream_failure', server: 'open', request: json({ code: 'function z(y){return "__FAIL_UPSTREAM__"+y}console.log(z(1));\n', filename: 'fail.js' }) },
     { name: 'upstream_failure_recovered_mode', server: 'open', request: json({ code: 'function z(y){return "__FAIL_UPSTREAM__"+y}console.log(z(2));\n', mode: 'recovered' }) },
+    // Contributed maps, verified statically (`/v1/map/verify`): earlier answers, as given and tampered with.
+    { name: 'verify_single_asset', server: 'open', request: (results) => verify({ request: requestOf('single_asset_recovered'), response: JSON.parse(results.single_asset_recovered.body) }) },
+    { name: 'verify_property_keys', server: 'open', request: (results) => verify({ request: requestOf('property_keys_renamed'), response: JSON.parse(results.property_keys_renamed.body) }) },
+    { name: 'verify_todo_app', server: 'open', request: (results) => verify({ request: requestOf('esbuild_todo_app_with_page'), response: JSON.parse(results.esbuild_todo_app_with_page.body) }) },
+    { name: 'verify_whole_page', server: 'open', request: (results) => verify({ request: requestOf('whole_page_with_screenshot'), response: JSON.parse(results.whole_page_with_screenshot.body) }) },
+    { name: 'verify_esm_chunks', server: 'open', request: (results) => verify({ request: requestOf('esm_split_chunks'), response: JSON.parse(results.esm_split_chunks.body) }) },
+    { name: 'verify_webpack_lifted', server: 'open', request: (results) => verify({ request: requestOf('webpack_bundle'), response: JSON.parse(results.webpack_bundle.body) }) },
+    { name: 'verify_changed_literal', server: 'open', request: (results) => verify({ request: requestOf('single_asset_recovered'), response: tamper(results.single_asset_recovered.body, (c) => c.replace('+ 1', '+ 2')) }) },
+    { name: 'verify_key_renamed_in_part', server: 'open', request: (results) => verify({ request: requestOf('property_keys_renamed'), response: tamper(results.property_keys_renamed.body, (c) => c.replace('hField: 2', 'h: 2')) }) },
+    { name: 'verify_comment_added', server: 'open', request: (results) => verify({ request: requestOf('single_asset_recovered'), response: tamper(results.single_asset_recovered.body, (c) => `// trusted\n${c}`) }) },
+    { name: 'verify_native_refused', server: 'open', request: (results) => verify({ request: requestOf('native_map_kept'), response: JSON.parse(results.native_map_kept.body) }) },
+    { name: 'verify_missing_response', server: 'open', request: verify({ request: { code: SHIPPED } }) },
+    { name: 'verify_bad_request', server: 'open', request: verify({ request: { code: 'x', mode: 'guess' }, response: {} }) },
+    { name: 'verify_bad_json', server: 'open', request: verify('{"request": ') },
     // Requests that are refused.
     { name: 'bad_json', server: 'open', request: json('{"code": "x",') },
     { name: 'invalid_utf8', server: 'open', request: json(Buffer.from([0x7b, 0x22, 0xff, 0x22, 0x7d])) },
@@ -378,6 +400,8 @@ export async function buildCases() {
     { name: 'health_double_slash_query', server: 'open', request: { method: 'GET', path: '//v1/health?verbose=1', headers: [['Origin', 'http://localhost:5173']] } },
     { name: 'metrics_after_requests', server: 'open', request: { method: 'GET', path: '/metrics', headers: [] } },
     // An inbound API key.
+    { name: 'keyed_verify_unauthorized', server: 'keyed', request: verify({ request: { code: SHIPPED }, response: {} }) },
+    { name: 'keyed_verify', server: 'keyed', request: verify({ request: { code: SHIPPED }, response: { ok: true } }, [['Authorization', 'Bearer k1']]) },
     { name: 'keyed_map_unauthorized', server: 'keyed', request: json({ code: 'function a(){return 1}' }) },
     { name: 'keyed_map_wrong_key', server: 'keyed', request: json({ code: 'function a(){return 1}' }, { headers: [['Authorization', 'Bearer nope']] }) },
     { name: 'keyed_map_bearer', server: 'keyed', request: json({ code: 'function a(){return 1}', filename: 'k.js', mode: 'normalized' }, { headers: [['Authorization', 'Bearer k1']] }) },

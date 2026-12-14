@@ -2,7 +2,7 @@
 /** SourceMedic HTTP service (default `127.0.0.1:47822`): the Node port of `scripts/server.py`.
  *
  * Routes: `GET /v1/health`, `GET /metrics`, `POST /v1/map` (whole-bundle structural restoration and
- * validated Source Map v3 generation) and, with `--serve-index`, `POST /v1/index/{lookup,publish,files}`.
+ * validated Source Map v3 generation), `POST /v1/map/verify` (static check of a contributed map) and, with `--serve-index`, `POST /v1/index/{lookup,publish,files}`.
  * Inference uses any OpenAI-compatible server (`--backend openai_compat`: vLLM, SGLang, llama.cpp,
  * Ollama, Gemini, OpenAI), Vitamin's Pi provider accounts (`--backend pi`), or zero-network
  * `--mock-mode` (native + Layer-1 lifted maps). Tinker needs the Python server (`serve.py`).
@@ -615,6 +615,13 @@ export class ModelServerRuntime {
     return { ok: truthy(out.ok), added: Math.trunc(Number(out.added || 0)) };
   }
 
+  /** `POST /v1/map/verify {request, response}`: a contributed map, checked statically by the Node
+   * side (the same `verify-contribution` method the Python server calls). `{ok: false, error}` is a
+   * malformed body (HTTP 400). */
+  async handleVerify(body) {
+    return getRpcPool().call('verify-contribution', body);
+  }
+
   async handleMap(body) {
     // `{assets: [...]}` maps an app's scripts together; otherwise one asset.
     if (isDict(body) && Object.hasOwn(body, 'assets')) return this.mapService.mapApp(body);
@@ -827,17 +834,18 @@ function makeHandler(runtime, { accessLog, extraCors, limits }) {
       sendJson(200, result, route);
       return;
     }
-    if (pathOnly !== '/v1/map') {
+    if (pathOnly !== '/v1/map' && pathOnly !== '/v1/map/verify') {
       sendJson(404, { ok: false, error: 'not_found' }, 'other', { closeConn: true });
       return;
     }
     const route = pathOnly;
+    const verify = route === '/v1/map/verify';
     if (runtime.draining) {
       sendJson(503, { ok: false, error: 'server_draining' }, route, { closeConn: true });
       return;
     }
     const hostedRequest = headers['x-vitamin-production-inference'] === '1';
-    if (hostedRequest && (runtime.mockMode || !runtime.inboundApiKey)) {
+    if (!verify && hostedRequest && (runtime.mockMode || !runtime.inboundApiKey)) {
       sendJson(503, { ok: false, error: 'hosted_inference_unavailable' }, route, { closeConn: true });
       return;
     }
@@ -856,6 +864,20 @@ function makeHandler(runtime, { accessLog, extraCors, limits }) {
       return;
     }
     runtime.inFlight += 1;
+    if (verify) {
+      // Static checks only: no model call, nothing counted as inference.
+      try {
+        const result = await runtime.handleVerify(body);
+        sendJson(result.ok === false ? 400 : 200, result, route);
+      } catch (exc) {
+        if (exc instanceof PayloadTooLargeError) payloadTooLarge(exc, route);
+        else sendJson(500, { ok: false, error: errorText(exc) }, route);
+      } finally {
+        runtime.inFlight -= 1;
+        runtime.requestSemaphore.release();
+      }
+      return;
+    }
     try {
       const result = await runtime.handleMap(body);
       // An app request succeeds when any of its assets was mapped; each result says which.

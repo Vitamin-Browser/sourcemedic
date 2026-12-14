@@ -1,5 +1,6 @@
 """HTTP contract of the standalone SourceMedic service (`/v1/health`, `/v1/map`, `/metrics`)."""
 import json
+import subprocess
 import sys
 import threading
 import unittest
@@ -87,6 +88,38 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
         self.assertIn('sourcemedic_http_responses_total{route="/v1/map",status="200"} 1', text)
         self.assertIn('sourcemedic_http_responses_total{route="/v1/map",status="400"} 1', text)
         self.assertIn("sourcemedic_runtime_isolation_available 0", text)
+
+    def test_a_contributed_map_is_verified_statically(self):
+        _, url = self.start(SOURCEMEDIC_API_KEY="k1")
+        auth = {"Authorization": "Bearer k1"}
+        shipped = "function a(b){return b+1}console.log(a(2));\n"
+        request = {"code": shipped, "filename": "app.min.js"}
+        recovered = "function addOne(amount) {\n  return amount + 1;\n}\nconsole.log(addOne(2));"
+        # A heal as a contributor's SourceMedic builds it: the recovered program and a map from the shipped code.
+        script = ("import { buildShippedMap } from './src/source_map_tools.mjs';"
+                  "const [s, r] = JSON.parse(process.argv[1]);"
+                  "process.stdout.write(JSON.stringify(buildShippedMap({ shipped: s, file: 'app.min.js', modules: [{ path: 'src/app.js', code: r }] }).map));")
+        source_map = json.loads(subprocess.run(["node", "--input-type=module", "-e", script, json.dumps([shipped, recovered])],
+                                               cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True).stdout)
+        response = {"schema_version": "sourcemedic.map.v1", "filename": "app.min.js", "model": "athelas-26b", "ok": True,
+                    "origin": "recovered", "source_map": source_map}
+        self.assertEqual(self.call(url + "/v1/map/verify", {"request": request, "response": response})[0], 401)
+        status, _, text = self.call(url + "/v1/map/verify", {"request": request, "response": response}, auth)
+        body = json.loads(text)
+        self.assertEqual((status, body["ok"], body["verified"]), (200, True, True), body.get("reasons"))
+        self.assertEqual(body["response"]["source_map"]["sourcesContent"], [recovered])
+        tampered = dict(response, source_map=dict(source_map, sourcesContent=[recovered.replace("+ 1", "- 1")]))
+        status, _, text = self.call(url + "/v1/map/verify", {"request": request, "response": tampered}, auth)
+        body = json.loads(text)
+        self.assertEqual((status, body["ok"], body["verified"], "response" in body), (200, True, False, False))
+        self.assertTrue(body["reasons"])
+        for bad, error in (
+            ({"request": request}, "response is required"), ({"request": "x", "response": response}, "request must be a JSON object"),
+            ({"request": {"code": 1}, "response": response}, "request: code must be a nonempty string"),
+            ({"request": request, "response": response, "x": 1}, "unknown verify field: x"),
+        ):
+            status, _, text = self.call(url + "/v1/map/verify", bad, auth)
+            self.assertEqual((status, json.loads(text)), (400, {"ok": False, "error": error}), bad)
 
     def test_draining_rejects_new_work(self):
         runtime, url = self.start()
@@ -188,7 +221,7 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
     spec = json.loads((Path(__file__).resolve().parents[2] / "docs/openapi.json").read_text())
 
     def test_documented_paths_are_exactly_the_served_ones(self):
-        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/metrics", "/v1/index/lookup", "/v1/index/publish", "/v1/index/files"})
+        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/v1/map/verify", "/metrics", "/v1/index/lookup", "/v1/index/publish", "/v1/index/files"})
 
     def test_documented_field_types_match_server_validation(self):
         _, url = self.start()
