@@ -437,6 +437,8 @@ export function serverEnv(extra = {}) {
     SOURCEMEDIC_CORS_ORIGINS: 'https://app.example.test',
     SOURCEMEDIC_ACCESS_LOG: '0',
     SOURCEMEDIC_RPC_WORKERS: '3',
+    // No sandboxed code execution on any platform, so fixtures recorded on macOS hold on Linux.
+    SOURCEMEDIC_ISOLATION: 'off',
     ...extra,
   };
 }

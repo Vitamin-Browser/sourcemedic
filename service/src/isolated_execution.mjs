@@ -50,7 +50,9 @@ export const isIsolatedWorker = () => process.env.SOURCEMEDIC_ISOLATED_WORKER ==
  * embedder run an exported function of its own module file in that directory instead of one of the
  * runtime's: the directory and its node_modules are bound read-only at their host paths. */
 export function runIsolated(operation, payload, { timeoutMs = 10000, moduleDir = null } = {}) {
-  if (process.platform !== 'linux') throw new Error('isolation_unavailable: Linux Bubblewrap is required for code execution');
+  // SOURCEMEDIC_ISOLATION=off: behave as on a platform without Bubblewrap (tests that must give the
+  // same answers on macOS and Linux; it only ever turns execution off).
+  if (process.platform !== 'linux' || process.env.SOURCEMEDIC_ISOLATION === 'off') throw new Error('isolation_unavailable: Linux Bubblewrap is required for code execution');
   const args = ['--unshare-all', '--unshare-user', '--disable-userns', '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/tmp',
     '--setenv', 'SOURCEMEDIC_ISOLATED_WORKER', '1'];
