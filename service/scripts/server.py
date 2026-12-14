@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hmac
+import socketserver
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -667,6 +668,14 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        # http.server looks up the host's fully qualified name here (socket.getfqdn), a reverse DNS
+        # query that can take ~30 s (e.g. behind Tailscale's resolver) for a name nothing uses.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = port
 
     def __init__(self, server_address: tuple[str, int], RequestHandlerClass: type[BaseHTTPRequestHandler], max_workers: int = MAX_CONNECTIONS) -> None:
         self._executor = ThreadPoolExecutor(max_workers=max(2, int(max_workers)), thread_name_prefix="sourcemedic-http")
