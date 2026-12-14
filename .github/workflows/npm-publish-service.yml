@@ -30,7 +30,37 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # Whether this push releases: the package's version isn't on npm yet (and, for a tag push, the tag
+  # names that version). Bump the version on main and it publishes; no tag needed.
+  check:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: version
+        working-directory: service
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          name="$(node -p "require('./package.json').name")"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "service-v$version" ]]; then
+            echo "::error::Release tag must be service-v$version"; exit 1
+          fi
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already on npm: nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
     if: github.event_name != 'workflow_dispatch' || inputs.dist_tag_version == ''
     runs-on: ubuntu-24.04
@@ -56,11 +86,11 @@ jobs:
       - run: npm pack --dry-run
 
   publish:
-    needs: verify
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/service-v')
+    needs: [check, verify]
+    if: github.event_name == 'push' && needs.check.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
     defaults:
       run:
@@ -79,7 +109,8 @@ jobs:
         run: |
           git merge-base --is-ancestor HEAD origin/main
           version="$(node -p "require('./package.json').version")"
-          if [[ "$GITHUB_REF_NAME" != "service-v$version" ]]; then
+          echo "RELEASE_TAG=service-v$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "service-v$version" ]]; then
             echo "::error::Release tag must be service-v$version"
             exit 1
           fi
@@ -89,6 +120,11 @@ jobs:
           esac
       - name: Publish with npm Trusted Publishing
         run: npm publish --access public --tag "$NPM_DIST_TAG"
+      - name: Tag the release (when published from main)
+        if: github.ref_type != 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/$RELEASE_TAG" -f sha="$GITHUB_SHA"
 
   # Move a dist-tag through Trusted Publishing (no OTP):
   # `gh workflow run npm-publish-service.yml -f dist_tag_version=<version> -f dist_tag=latest`.
