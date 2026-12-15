@@ -1433,7 +1433,7 @@ export function checkMultiChunkFormalEquivalence(modules = [], { bundler = 'roll
   };
 }
 
-if (process.argv[1] && process.argv[1].endsWith('formal_equivalence_checker.mjs')) {
+if (typeof process !== 'undefined' && process.argv?.[1] && process.argv[1].endsWith('formal_equivalence_checker.mjs')) {
   const raw = fs.readFileSync(0, 'utf8');
   const req = raw.trim() ? JSON.parse(raw) : {};
   const res = req.mode === 'page'

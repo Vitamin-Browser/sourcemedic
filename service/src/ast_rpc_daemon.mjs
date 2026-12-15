@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { normalizeJs } from '@vitamin-browser/js-ast';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
-import { checkRuntimeParity } from './runtime_parity_verifier.mjs';
+import { checkRuntimeParity } from '#runtime-parity';
 import { matchUnits, priorResolver, shippedSpans, createResolver, serveLookup, serveFiles, makeEntry, fingerprint, FINGERPRINT_VERSION, nestedFunctions, adoptNames, fileKey } from './unit_fingerprint.mjs';
 import { buildShippedMap, buildReadableMap, checkNativeMap, libraryModuleMap, buildDisplaySliceMap, lexJs } from './source_map_tools.mjs';
 import { BundleContextEngine, detectWebpackRuntimeRole } from './bundle_explorer.mjs';
@@ -1207,7 +1207,7 @@ export function serveStdio(input = process.stdin, output = process.stdout) {
 
 function isMainScript() {
   // Bundled into another program (one file for every module), this module is never the script.
-  if (!process.argv[1] || path.basename(process.argv[1]) !== 'ast_rpc_daemon.mjs') return false;
+  if (typeof process === 'undefined' || !process.argv?.[1] || path.basename(process.argv[1]) !== 'ast_rpc_daemon.mjs') return false;
   if (typeof import.meta.url !== 'string' || !import.meta.url.startsWith('file:')) return false;
   try {
     return import.meta.url === pathToFileURL(fs.realpathSync(path.resolve(process.argv[1]))).href;

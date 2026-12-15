@@ -8,7 +8,7 @@
 // made through stubs and the arguments after the call (mutation) must match. `Math.random` and
 // `Date.now` are pinned. A test only counts when the original returned normally on enough inputs.
 import vm from 'node:vm';
-import { isIsolatedWorker, runIsolated } from './isolated_execution.mjs';
+import { isIsolatedWorker, runIsolated } from '#isolated-execution';
 
 const PRELUDE = `
 const __log = [];

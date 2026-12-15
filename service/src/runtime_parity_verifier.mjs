@@ -19,7 +19,7 @@
 import vm from 'node:vm';
 import { createUtf8Classes } from './utf8_codec.mjs';
 import { parse } from '@babel/parser';
-import { runIsolated, isIsolatedWorker } from './isolated_execution.mjs';
+import { runIsolated, isIsolatedWorker } from '#isolated-execution';
 
 function createMockDomSandbox() {
   const logs = [];

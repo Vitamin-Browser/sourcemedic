@@ -8,9 +8,27 @@
     "url": "git+https://github.com/Vitamin-Browser/sourcemedic.git",
     "directory": "service"
   },
+  "imports": {
+    "#isolated-execution": {
+      "workerd": "./src/isolated_execution_stub.mjs",
+      "worker": "./src/isolated_execution_stub.mjs",
+      "default": "./src/isolated_execution.mjs"
+    },
+    "#runtime-parity": {
+      "workerd": "./src/runtime_parity_stub.mjs",
+      "worker": "./src/runtime_parity_stub.mjs",
+      "default": "./src/runtime_parity_verifier.mjs"
+    },
+    "#unit-differential": {
+      "workerd": "./src/unit_differential_stub.mjs",
+      "worker": "./src/unit_differential_stub.mjs",
+      "default": "./src/unit_differential.mjs"
+    }
+  },
   "exports": {
     "./package.json": "./package.json",
     "./server": "./scripts/server.mjs",
+    "./worker": "./src/worker.mjs",
     "./*": "./src/*"
   },
   "files": [

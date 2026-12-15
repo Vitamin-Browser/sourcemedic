@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runIsolated } from './isolated_execution.mjs';
+import { runIsolated } from '#isolated-execution';
 import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
@@ -85,7 +85,7 @@ export function checkRuntimeIsolation() {
   } catch (error) {
     return { available: false, error: `${error?.name || 'Error'}: ${error?.message ?? error}`.slice(0, 300) };
   }
-  return { available: true, node: process.version, checked_ms: pyFloat(pyRound(now() - t0, 1)) };
+  return { available: true, node: typeof process !== 'undefined' ? process.version : 'worker', checked_ms: pyFloat(pyRound(now() - t0, 1)) };
 }
 
 /** `base64.b64decode(s, validate=False)`: characters outside the alphabet are skipped, padding must
@@ -156,14 +156,17 @@ export function decodeScreenshotDataUrl(dataUrl, { maxImagePixels = imageLimits.
   } catch {
     return null;
   }
-  const file = tempPath(info.format === 'png' ? '.png' : info.ext);
-  try {
-    fs.writeFileSync(file, out, { mode: 0o600, flag: 'wx' });
-  } catch {
-    try { fs.unlinkSync(file); } catch { /* none */ }
-    return null;
+  if (typeof fs?.writeFileSync === 'function') {
+    const file = tempPath(info.format === 'png' ? '.png' : info.ext);
+    try {
+      fs.writeFileSync(file, out, { mode: 0o600, flag: 'wx' });
+      return file;
+    } catch {
+      try { fs.unlinkSync(file); } catch { /* none */ }
+    }
   }
-  return file;
+  const mime = info.format === 'png' ? 'image/png' : (info.mime || 'image/png');
+  return `data:${mime};base64,${Buffer.from(out).toString('base64')}`;
 }
 
 /** Reject raw `screenshot_path` over HTTP and decode `screenshot_data_url` (any size the body limit allows). */
@@ -179,7 +182,7 @@ export function decodeHttpScreenshot(body) {
 }
 
 function unlinkQuietly(file) {
-  if (!file) return;
+  if (!file || String(file).startsWith('data:')) return;
   try { fs.unlinkSync(file); } catch { /* gone */ }
 }
 
@@ -320,7 +323,7 @@ const latency = (t0) => pyFloat(pyRound(now() - t0, 2));
 export class MapService {
   constructor({
     getClient, mockMode = false, maxTokens = 4096, provenance = null, isolation = null, indexes = null, indexDir = '',
-    indexReadOnly = null, clusterMode = 'auto', rpc = null,
+    indexReadOnly = null, clusterMode = 'auto', rpc = null, resolveIndexes = null,
   } = {}) {
     this.getClient = getClient;
     this.mockMode = Boolean(mockMode);
@@ -334,6 +337,8 @@ export class MapService {
     this.indexDir = String(indexDir || '');
     this.indexReadOnly = new Set(indexReadOnly || ['public']);
     this.rpc = rpc;
+    // Optional custom resolver factory `(indexSpec, body) => resolver[]` (e.g. Cloudflare D1 unit index).
+    this.resolveIndexes = typeof resolveIndexes === 'function' ? resolveIndexes : null;
   }
 
   _rpc(rpc) {
@@ -343,6 +348,10 @@ export class MapService {
   /** The configured resolvers, plus the hosted namespaces the request names. */
   indexesFor(body) {
     const index = or(own(body, 'index'), {});
+    if (this.resolveIndexes && truthy(index)) {
+      const custom = this.resolveIndexes(index, body);
+      if (Array.isArray(custom)) return [...this.indexes, ...custom];
+    }
     // Without a hosted index there are no namespaces to read: the request maps as usual.
     if (!truthy(index) || !this.indexDir) return this.indexes;
     const root = this.indexDir;

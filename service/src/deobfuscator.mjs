@@ -6,7 +6,7 @@ import * as parser from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import * as t from '@babel/types';
 import generateModule from '@babel/generator';
-import { runIsolated } from './isolated_execution.mjs';
+import { runIsolated } from '#isolated-execution';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 
 const traverse = traverseModule.default || traverseModule;

@@ -23,7 +23,7 @@ import generateModule from '@babel/generator';
 import { checkJsFormalEquivalence } from './formal_equivalence_checker.mjs';
 import { canonicalizeJs } from './js_canonicalizer.mjs';
 import { lexJs, alignTokens } from './source_map_tools.mjs';
-import { verifyUnitDifferential } from './unit_differential.mjs';
+import { verifyUnitDifferential } from '#unit-differential';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 import { analyzeValueFlow } from './value_flow.mjs';

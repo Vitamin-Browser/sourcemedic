@@ -16,7 +16,9 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { pyRoundInt } from './py_compat.mjs';
 
-export const SERVICE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const SERVICE_DIR = typeof import.meta?.url === 'string' && import.meta.url.startsWith('file:')
+  ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  : '.';
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -416,6 +418,7 @@ export function imageRgb(imagePath, maxDim = 1280) {
 
 /** The screenshot as the `data:` URL the OpenAI-compatible and Pi clients attach, or null. */
 export function imageDataUrl(imagePath, maxDim = 1280) {
+  if (typeof imagePath === 'string' && imagePath.startsWith('data:image/')) return imagePath;
   const img = imageRgb(imagePath, maxDim);
   if (!img) return null;
   if (img.bytes) return `data:${img.mime};base64,${img.bytes.toString('base64')}`;
