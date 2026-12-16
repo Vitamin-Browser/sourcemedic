@@ -9,12 +9,13 @@
 // requests recorded from Python). JS-side names are camelCase; JSON sent over HTTP and the keys of
 // returned samples are exactly Python's.
 
+import path from 'node:path';
 import { parseClusterJson as parseManifestJson } from './cluster_prompt.mjs';
-import { attachToFirstUser, modelContextWindow } from './guided_schema.mjs';
+import { attachToFirstUser } from './guided_schema.mjs';
 import {
-  isDict, pyFloatOf, pyGet, pyInt, pyLen, pyOr, pyStr, pyStrip, pyTruthy,
+  isDict, pyFloatOf, pyGet, pyInt, pyLen, pyMax2, pyOr, pyRepr, pyStr, pyStrip,
 } from './py_compat.mjs';
-import { imageDataUrl } from './screenshot_image.mjs';
+import { SERVICE_DIR, imageDataUrl } from './screenshot_image.mjs';
 import {
   ContextWindowExceededError,
   DEFAULT_HF_MODEL,
