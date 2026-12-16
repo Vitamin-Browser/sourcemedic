@@ -59,7 +59,7 @@ export function runIsolated(operation, payload, { timeoutMs = 10000, moduleDir =
   for (const dir of ['/usr', '/lib', '/lib64', '/bin']) {
     if (fs.existsSync(dir)) args.push('--ro-bind', dir, dir);
   }
-  args.push('--dir', '/app', '--ro-bind', path.join(ROOT, 'src'), '/app/src');
+  args.push('--dir', '/app', '--ro-bind', path.join(ROOT, 'package.json'), '/app/package.json', '--ro-bind', path.join(ROOT, 'src'), '/app/src');
   if (fs.existsSync(OWN_NODE_MODULES)) args.push('--ro-bind', OWN_NODE_MODULES, '/app/node_modules');
   if (HOIST_NODE_MODULES) args.push('--ro-bind', HOIST_NODE_MODULES, '/node_modules');
   const embedderArgs = [];
