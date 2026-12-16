@@ -2039,15 +2039,33 @@ export class StructuralRestorer {
     }
     if (!units.length) return 0;
     let added = 0;
+    let cachedEntries = null;
+    const entriesForRemote = async () => {
+      if (cachedEntries) return cachedEntries;
+      const fps = listOr(own(await this.rpc.call('fingerprint', { codes: units.map((u) => u.code) }), 'fingerprints'));
+      const entries = [];
+      for (let i = 0; i < Math.min(fps.length, units.length); i++) {
+        if (truthy(fps[i])) entries.push({ fp: fps[i], code: units[i].readable, origin: 'cache' });
+      }
+      cachedEntries = entries;
+      return entries;
+    };
     for (const spec of targets) {
       let out;
-      if (truthy(own(spec, 'url'))) {
-        const fps = listOr(own(await this.rpc.call('fingerprint', { codes: units.map((u) => u.code) }), 'fingerprints'));
-        const entries = [];
-        for (let i = 0; i < Math.min(fps.length, units.length); i++) {
-          if (truthy(fps[i])) entries.push({ fp: fps[i], code: units[i].readable, origin: 'cache' });
+      if (typeof own(spec, 'publish') === 'function') {
+        const entries = await entriesForRemote();
+        if (entries.length) {
+          try {
+            const count = await spec.publish(entries);
+            out = { added: typeof count === 'number' ? count : pyInt(or(own(count, 'added'), 0)) };
+          } catch {
+            out = { added: 0 };
+          }
+        } else {
+          out = { added: 0 };
         }
-        out = await this.rpc.call('index-publish-remote', { spec, entries });
+      } else if (truthy(own(spec, 'url'))) {
+        out = await this.rpc.call('index-publish-remote', { spec, entries: await entriesForRemote() });
       } else {
         out = await this.rpc.call('index-publish', { file: own(spec, 'path') ?? null, units });
       }

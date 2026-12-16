@@ -15,6 +15,12 @@ export class LocalRpc {
   /** `call(method, params)` → the handler's result (a promise). */
   async call(method, params = {}) {
     const request = JSON.parse(JSON.stringify(params ?? {}, undefinedAsNull));
+    // Preserve live in-process index resolvers (e.g. Cloudflare D1 unit index) whose
+    // `lookup`/`files`/`publish` functions do not survive JSON serialization.
+    if (Array.isArray(params?.indexes) && Array.isArray(request?.indexes)) {
+      request.indexes = params.indexes.map((spec, i) =>
+        (spec && typeof spec.lookup === 'function' ? spec : request.indexes[i]));
+    }
     let result;
     try {
       result = await dispatch(method, request);

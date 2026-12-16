@@ -496,6 +496,66 @@ try {
     assert.equal(uiRes.verification.source_map, 'passed');
     console.log('PASS whole page map propagates across files and jointly renames shared globals');
   }
+
+  {
+    // In-process custom resolver (`resolveIndexes`, as used by Cloudflare Worker + D1):
+    // functions on the resolver must survive LocalRpc and both publish and reuse units.
+    const { MapService, OpenAICompatClient, FingerprintIndex } = await import('../src/worker.mjs');
+    const store = new FingerprintIndex();
+    let calls = 0;
+    const modelUrl = await upstream((body) => {
+      calls++;
+      const units = {};
+      for (const uid of unitIdsOf(body)) {
+        units[uid] = { restored_name: 'sumPair', summary: 'Adds two values.', code: 'function sumPair(left, right) { return left + right; }' };
+      }
+      return { module_path: 'src/math.js', module_summary: 'Math helpers', units, type_names: {}, callee_hints: {} };
+    });
+    const resolver = {
+      name: 'in-memory-custom',
+      kind: 'index',
+      async lookup(fps) {
+        return fps.map((fp) => (fp ? store.lookup(fp) : []));
+      },
+      async files() { return {}; },
+      async publish(entries) {
+        let added = 0;
+        for (const e of entries) {
+          if (e?.fp?.exact && e?.code) {
+            store.add({ fp: e.fp, code: e.code, origin: e.origin || 'cache', ref: null, pos: null });
+            added++;
+          }
+        }
+        return added;
+      },
+    };
+    const svc = new MapService({
+      getClient: async () => new OpenAICompatClient({ baseUrl: modelUrl, apiKey: 'test', model: 'mock', maxRetries: 0 }),
+      isolation: { available: false, error: 'worker_runtime' },
+      resolveIndexes: (spec) => (spec?.publish || spec?.namespaces?.length ? [resolver] : []),
+    });
+    const first = await svc.mapAsset({
+      code: 'function f(a,b){return a+b}',
+      filename: 'one.js',
+      mode: 'recovered',
+      index: { namespaces: ['u_test'], publish: 'u_test' },
+    });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(calls, 1, 'first call invokes the model');
+    assert.ok(first.stats.units_published >= 1, `expected published units, got ${JSON.stringify(first.stats)}`);
+
+    const callsAfterFirst = calls;
+    const second = await svc.mapAsset({
+      code: 'function g(x,y){return x+y}',
+      filename: 'two.js',
+      mode: 'recovered',
+      index: { namespaces: ['u_test'], publish: 'u_test' },
+    });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.equal(calls, callsAfterFirst, 'second asset reuses unit from custom resolver with zero model calls');
+    assert.ok(second.source_map.sourcesContent[0].includes('left + right'));
+    console.log('PASS custom in-process resolveIndexes publishes and reuses units across LocalRpc');
+  }
 } finally {
   for (const fn of cleanups.reverse()) await fn();
 }
