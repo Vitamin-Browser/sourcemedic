@@ -332,7 +332,21 @@ export class StructuralRestorer {
     return out.length ? out : [emptySample()];
   }
 
-  async _assess(unit, original, candidate, { renamableKeys = null } = {}) {
+  _unitAllowsUnusedParamRenames(unit) {
+    return Boolean(
+      truthy(own(unit, 'caller_sites'))
+      || truthy(own(unit, 'caller_context_2hop'))
+      || truthy(own(unit, 'caller_arg_shapes'))
+      || truthy(own(unit, 'dom_event_triggers'))
+      || truthy(own(unit, 'inherited_dom_triggers'))
+      || truthy(own(unit, 'similar_known'))
+    );
+  }
+
+  async _assess(unit, original, candidate, { renamableKeys = null, allowUnusedParamRenames = null } = {}) {
+    const allowUnused = allowUnusedParamRenames !== null
+      ? Boolean(allowUnusedParamRenames)
+      : this._unitAllowsUnusedParamRenames(unit);
     const candCode = isDict(candidate) ? own(candidate, 'code') : (isStr(candidate) ? candidate : null);
     const candRenames = isDict(candidate) && isDict(own(candidate, 'renames')) ? candidate.renames : null;
     const blankCode = !isStr(candCode) || !truthy(pyStrip(candCode));
@@ -345,6 +359,7 @@ export class StructuralRestorer {
       const req = {
         unit_id: unit.unit_id,
         orig_code: original,
+        allow_unused_param_renames: allowUnused,
         manifest: {
           restored_name: own(candidate, 'restored_name') ?? null,
           renames: or(candRenames, {}),
@@ -365,7 +380,13 @@ export class StructuralRestorer {
         feedback: `### ${pyStr(unit.unit_id)} (original)\n- ${message}`,
       };
     }
-    const req = { unit_id: unit.unit_id, orig_code: original, cand_code: candCode, allow_tested: this.allowTested };
+    const req = {
+      unit_id: unit.unit_id,
+      orig_code: original,
+      cand_code: candCode,
+      allow_tested: this.allowTested,
+      allow_unused_param_renames: allowUnused,
+    };
     if (renamableKeys !== null) req.renamable_keys = renamableKeys;
     const v = await this.rpc.call('structural-verify-unit', req);
     if (!truthy(own(v, 'ok'))) return internalFailure(v);
@@ -1269,7 +1290,7 @@ export class StructuralRestorer {
         if (!truthy(own(span, 'code'))) return [uid, null, null];
         let fallback = null;
         for (const cand of listOr(own(known, uid)).slice(0, 3)) {
-          const a = await this._assess({ unit_id: uid }, span.code, own(cand, 'code') ?? null);
+          const a = await this._assess({ unit_id: uid }, span.code, own(cand, 'code') ?? null, { allowUnusedParamRenames: true });
           a.known_origin = or(own(cand, 'origin'), 'library');
           if (truthy(own(cand, 'ref'))) a.known_ref = cand.ref;
           if (['proven', 'tested'].includes(tierOf(a))) return [uid, a, cand];
@@ -1280,7 +1301,7 @@ export class StructuralRestorer {
         // in its prompt).
         const adopted = own(knownNames, uid);
         if (truthy(adopted) && truthy(own(adopted, 'code'))) {
-          const a = await this._assess({ unit_id: uid }, span.code, adopted.code);
+          const a = await this._assess({ unit_id: uid }, span.code, adopted.code, { allowUnusedParamRenames: true });
           a.known_origin = or(own(dictOr(fallback), 'known_origin'), 'library');
           if (tierOf(a) !== 'original' && (truthy(own(a, 'local_renames')) || truthy(own(a, 'own_renames')))) {
             const nNames = renameCount(a);
@@ -1463,9 +1484,11 @@ export class StructuralRestorer {
           totalMin += 1;
           if (!has(renamedOwn, ownName)) missed.push(pyStr(ownName));
         }
+        const allowUnusedU = this._unitAllowsUnusedParamRenames(u);
         for (const b of listOr(own(ids, 'ordered_bindings'))) {
           const bid = strOrEmpty(own(b, 'id'));
           if (!bid) continue;
+          if (truthy(own(b, 'unused')) && !allowUnusedU) continue;
           const isDis = DISAMBIG_RE.test(bid);
           if (isDis || isMinifiedOrObf(bid)) {
             totalMin += 1;

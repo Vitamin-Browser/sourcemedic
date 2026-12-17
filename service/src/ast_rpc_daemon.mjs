@@ -782,7 +782,10 @@ export async function dispatch(method, params = {}) {
       return { ok: true, fingerprints: (params.codes || []).map((c) => { try { return fingerprint(String(c)); } catch { return null; } }) };
     case 'structural-verify-unit': {
       // What to keep from the model's rewrite of one unit, and feedback for a repair round.
-      const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), { allowTested: params.allow_tested !== false });
+      const assessment = assessUnit(String(params.orig_code || ''), String(params.cand_code || ''), {
+        allowTested: params.allow_tested !== false,
+        allowUnusedParamRenames: params.allow_unused_param_renames !== false,
+      });
       return {
         ok: true,
         ...assessment,
@@ -792,7 +795,9 @@ export async function dispatch(method, params = {}) {
       };
     }
     case 'structural-apply-unit-renames': {
-      const assessment = applyUnitRenameManifest(String(params.orig_code || ''), params.manifest || {});
+      const assessment = applyUnitRenameManifest(String(params.orig_code || ''), params.manifest || {}, {
+        allowUnusedParamRenames: params.allow_unused_param_renames !== false,
+      });
       return {
         ok: true,
         ...assessment,

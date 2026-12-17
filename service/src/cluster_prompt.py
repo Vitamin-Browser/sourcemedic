@@ -38,7 +38,9 @@ SYSTEM_CLUSTER_RESTORE = (
     "1. Names of things defined outside a unit (other units' functions, globals) are only proposals: "
     "use them consistently, and put the name you would give an unresolved callee in `callee_hints`.\n"
     "2. Use DOM/event triggers, page content, screenshots, call sites, argument shapes, and latent structs "
-    "to choose clear domain names for functions, parameters, locals, and `type_names`.\n"
+    "to choose clear domain names for functions, parameters, locals, and `type_names`. Never invent semantic "
+    "names, types, or units for unused parameters that have no body references and no call-site evidence; "
+    "keep their original minified name.\n"
     "3. Return ONLY valid JSON matching the requested schema: "
     '{"module_path":"src/...","module_summary":"...","units":{"<unit_id>":{"restored_name":"...","summary":"...","code":"..."}},'
     '"type_names":{},"callee_hints":{},"property_names":{}}.'
@@ -69,7 +71,9 @@ SYSTEM_CLUSTER_RENAME_MANIFEST = (
     "actually writes in source code (e.g. `item`, `row`, `card`, `el`, `ev`, `btn`, `idx`, `i`, `key`, "
     "`val`, `list`, `data`, `state`, `count`, `total`, `err`, `res`, `node`, `cfg`, `opts`). Avoid "
     "over-engineered 3–4 word names like `currentReleaseCardContainerElement`. Never map two different "
-    "bindings in the same unit to the same name, and never collide a local with a global or outer reference.\n"
+    "bindings in the same unit to the same name, never collide a local with a global or outer reference, "
+    "and never invent semantic names, types, or units for unused parameters that have no body references "
+    "and no call-site evidence (keep their original minified name).\n"
     "3. Put names for unresolved external callees and outer state variables in `callee_hints`, shared "
     "struct names in `type_names`, and concise idiomatic internal property family names (keyed by family "
     "ID e.g. `f0`, `f1`, using the object-literal `sample` hints) in `property_names`.\n"

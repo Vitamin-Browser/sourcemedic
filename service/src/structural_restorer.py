@@ -283,13 +283,35 @@ class StructuralRestorer:
             })
         return out or [{"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}]
 
-    def _assess(self, unit: dict[str, Any], original: str, candidate: Any, *, renamable_keys: list[str] | None = None) -> dict[str, Any]:
+    @staticmethod
+    def _unit_allows_unused_param_renames(unit: dict[str, Any]) -> bool:
+        return bool(
+            unit.get("caller_sites")
+            or unit.get("caller_context_2hop")
+            or unit.get("caller_arg_shapes")
+            or unit.get("dom_event_triggers")
+            or unit.get("inherited_dom_triggers")
+            or unit.get("similar_known")
+        )
+
+    def _assess(
+        self,
+        unit: dict[str, Any],
+        original: str,
+        candidate: Any,
+        *,
+        renamable_keys: list[str] | None = None,
+        allow_unused_param_renames: bool | None = None,
+    ) -> dict[str, Any]:
+        if allow_unused_param_renames is None:
+            allow_unused_param_renames = self._unit_allows_unused_param_renames(unit)
         cand_code = candidate.get("code") if isinstance(candidate, dict) else (candidate if isinstance(candidate, str) else None)
         cand_renames = candidate.get("renames") if isinstance(candidate, dict) and isinstance(candidate.get("renames"), dict) else None
         if (not isinstance(cand_code, str) or not cand_code.strip()) and (cand_renames is not None or (isinstance(candidate, dict) and candidate.get("restored_name"))):
             req: dict[str, Any] = {
                 "unit_id": unit["unit_id"],
                 "orig_code": original,
+                "allow_unused_param_renames": bool(allow_unused_param_renames),
                 "manifest": {
                     "restored_name": candidate.get("restored_name"),
                     "renames": cand_renames or {},
@@ -311,7 +333,11 @@ class StructuralRestorer:
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "missing", "message": message}],
                     "feedback": f"### {unit['unit_id']} (original)\n- {message}"}
         req: dict[str, Any] = {
-            "unit_id": unit["unit_id"], "orig_code": original, "cand_code": cand_code, "allow_tested": self.allow_tested,
+            "unit_id": unit["unit_id"],
+            "orig_code": original,
+            "cand_code": cand_code,
+            "allow_tested": self.allow_tested,
+            "allow_unused_param_renames": bool(allow_unused_param_renames),
         }
         if renamable_keys is not None:
             req["renamable_keys"] = renamable_keys
@@ -1258,7 +1284,7 @@ class StructuralRestorer:
                     return uid, None, None
                 fallback = None
                 for cand in (known.get(uid) or [])[:3]:
-                    a = self._assess({"unit_id": uid}, span["code"], cand.get("code"))
+                    a = self._assess({"unit_id": uid}, span["code"], cand.get("code"), allow_unused_param_renames=True)
                     a["known_origin"] = cand.get("origin") or "library"
                     if cand.get("ref"):
                         a["known_ref"] = cand["ref"]
@@ -1271,7 +1297,7 @@ class StructuralRestorer:
                 # known, so the model still rewrites the unit, with the known code in its prompt).
                 adopted = known_names.get(uid)
                 if adopted and adopted.get("code"):
-                    a = self._assess({"unit_id": uid}, span["code"], adopted["code"])
+                    a = self._assess({"unit_id": uid}, span["code"], adopted["code"], allow_unused_param_renames=True)
                     a["known_origin"] = (fallback or {}).get("known_origin") or "library"
                     if tier_of(a) != "original" and (a.get("local_renames") or a.get("own_renames")):
                         names = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
@@ -1477,9 +1503,12 @@ class StructuralRestorer:
                     total_min += 1
                     if own not in renamed_own:
                         missed.append(str(own))
+                allow_unused_u = self._unit_allows_unused_param_renames(u)
                 for b in ids.get("ordered_bindings") or []:
                     bid = str(b.get("id") or "")
                     if not bid:
+                        continue
+                    if b.get("unused") and not allow_unused_u:
                         continue
                     is_dis = bool(_DISAMBIG_RE.match(bid))
                     if is_dis or _is_minified_or_obf(bid):

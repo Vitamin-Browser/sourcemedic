@@ -507,12 +507,149 @@ function describeCounterexample(diff) {
   return parts.join(' ');
 }
 
+const NEUTRAL_UNUSED_PARAM_RE = /^_(?:_|unused\w*|arg\d*|param\d*|\d+)?$/i;
+
+function isUnreferencedSimpleParam(binding) {
+  if (!binding || binding.kind !== 'param') return false;
+  if ((binding.referencePaths?.length || 0) > 0) return false;
+  if ((binding.constantViolations?.length || 0) > 0) return false;
+  const bp = binding.path;
+  if (!bp || !bp.isIdentifier()) return false;
+  const parent = bp.parentPath;
+  if (parent?.isAssignmentPattern() && parent.node.left === bp.node) return false;
+  if (parent?.isObjectProperty() || parent?.isArrayPattern() || parent?.isRestElement()) return false;
+  return true;
+}
+
+function isScopeInside(scope, ancestor) {
+  let cur = scope;
+  while (cur) {
+    if (cur === ancestor) return true;
+    cur = cur.parent;
+  }
+  return false;
+}
+
+function collectUnusedParamPositions(code) {
+  const parsed = parseUnitCode(code);
+  if (!parsed) return { fnCount: 0, items: [] };
+  const items = [];
+  let fnIdx = 0;
+  traverse(parsed.ast, {
+    Function(fnPath) {
+      const idx = fnIdx++;
+      const params = fnPath.node.params || [];
+      for (let pIdx = 0; pIdx < params.length; pIdx++) {
+        const param = params[pIdx];
+        if (!t.isIdentifier(param)) continue;
+        const b = fnPath.scope.getBinding(param.name);
+        if (isUnreferencedSimpleParam(b)) {
+          items.push({ fnIdx: idx, paramIdx: pIdx, paramCount: params.length, origName: param.name });
+        }
+      }
+    },
+  });
+  return { fnCount: fnIdx, items };
+}
+
+function revertSpeculativeUnusedParamsInCode(origCode, candCode) {
+  const { fnCount: origFnCount, items: targets } = collectUnusedParamPositions(origCode);
+  if (!targets.length || typeof candCode !== 'string' || !candCode) return { code: candCode, reverted: {} };
+  const byFn = new Map();
+  for (const item of targets) {
+    let list = byFn.get(item.fnIdx);
+    if (!list) { list = []; byFn.set(item.fnIdx, list); }
+    list.push(item);
+  }
+  const parsed = parseUnitCode(candCode);
+  if (!parsed) return { code: candCode, reverted: {} };
+  const { ast, offset } = parsed;
+  const candFns = [];
+  traverse(ast, {
+    Function(fnPath) {
+      candFns.push(fnPath);
+    },
+  });
+  const sameFnCount = candFns.length === origFnCount;
+  const edits = [];
+  const reverted = {};
+  for (let idx = 0; idx < candFns.length; idx++) {
+    if (!sameFnCount && idx > 0) break;
+    const items = byFn.get(idx);
+    if (!items) continue;
+    const fnPath = candFns[idx];
+    const params = fnPath.node.params || [];
+    const taken = new Set(Object.keys(fnPath.scope.bindings || {}));
+    fnPath.traverse({
+      'Identifier|JSXIdentifier'(idPath) {
+        if (!idPath.isReferencedIdentifier()) return;
+        const b = idPath.scope.getBinding(idPath.node.name);
+        // Protect globals and enclosing-scope bindings referenced inside this function from shadowing.
+        if (!b || !isScopeInside(b.scope, fnPath.scope)) {
+          taken.add(idPath.node.name);
+        }
+      },
+    });
+    for (const { paramIdx, paramCount, origName } of items) {
+      if (params.length !== paramCount) continue;
+      const param = params[paramIdx];
+      if (!t.isIdentifier(param) || param.start == null || param.end == null) continue;
+      const curName = param.name;
+      if (curName === origName || NEUTRAL_UNUSED_PARAM_RE.test(curName)) continue;
+      const curBinding = fnPath.scope.getBinding(curName);
+      if (!isUnreferencedSimpleParam(curBinding)) continue;
+      let targetName = origName;
+      if (taken.has(targetName) && targetName !== curName) {
+        targetName = `_unusedParam${paramIdx + 1}`;
+        let n = 2;
+        while (taken.has(targetName)) targetName = `_unusedParam${paramIdx + 1}_${n++}`;
+      }
+      taken.add(targetName);
+      edits.push({ start: param.start - offset, end: param.end - offset, text: targetName });
+      reverted[origName] = { proposed: curName, kept: targetName };
+    }
+  }
+  if (!edits.length) return { code: candCode, reverted: {} };
+  const applied = applyEdits(candCode, edits);
+  return { code: applied.code, reverted };
+}
+
 /**
  * Decide what to keep from `candCode` for the unit `origCode` and explain it.
  * `{tier, proof, code, own_renames, callee_proposals, local_renames, rejected_names, issues, counterexample}`.
  * `code` has the original program-level and free names.
  */
-export function assessUnit(origCode, candCode, { allowTested = true } = {}) {
+export function assessUnit(origCode, candCode, { allowTested = true, allowUnusedParamRenames = true } = {}) {
+  const finalize = (res) => {
+    if (allowUnusedParamRenames || !res || typeof res.code !== 'string') return res;
+    const rev = revertSpeculativeUnusedParamsInCode(origCode, res.code);
+    if (!Object.keys(rev.reverted).length) return res;
+    const nextLocal = { ...(res.local_renames || {}) };
+    const nextRejected = { ...(res.rejected_names || {}) };
+    for (const [origName, info] of Object.entries(rev.reverted)) {
+      if (info.kept === origName) {
+        if (nextLocal[origName] === info.proposed) delete nextLocal[origName];
+      } else {
+        nextLocal[origName] = info.kept;
+      }
+      nextRejected[origName] = { proposed: info.proposed, reason: 'unused_param_no_evidence' };
+    }
+    let nextVerified = res.verified_code;
+    if (typeof nextVerified === 'string') {
+      nextVerified = nextVerified === res.code ? rev.code : revertSpeculativeUnusedParamsInCode(origCode, nextVerified).code;
+    }
+    let nextTier = res.tier;
+    if (
+      nextTier === 'names_only'
+      && !Object.keys(nextLocal).length
+      && !Object.keys(res.own_renames || {}).length
+      && !Object.keys(res.callee_proposals || {}).length
+      && !Object.keys(res.prop_proposals || {}).length
+    ) {
+      nextTier = 'original';
+    }
+    return { ...res, tier: nextTier, code: rev.code, verified_code: nextVerified, local_renames: nextLocal, rejected_names: nextRejected };
+  };
   const result = { tier: 'original', proof: null, code: origCode, own_renames: {}, callee_proposals: {}, prop_proposals: {}, local_renames: {}, rejected_names: {}, issues: [] };
   if (!parse(origCode)) return { ...result, issues: [{ kind: 'internal', message: 'original unit does not parse on its own' }] };
   const syntax = parseError(candCode);
@@ -585,7 +722,7 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
           }
         }
       } catch { /* ignore */ }
-      return { ...result, tier: 'proven', proof: proven.proof, code: rebound, verified_code: rebound, own_renames: own, callee_proposals: callee, local_renames: provenLocals };
+      return finalize({ ...result, tier: 'proven', proof: proven.proof, code: rebound, verified_code: rebound, own_renames: own, callee_proposals: callee, local_renames: provenLocals });
     }
     result.issues.push({ kind: 'binding', message: 'A local in your code has the same name as something defined outside this unit; rename the local.' });
   } else {
@@ -654,7 +791,7 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
           result.issues.push({ kind: 'property', message: `Kept un-reverted property key(s) ${extraProps.slice(0, 5).map((k) => `\`${k}\``).join(', ')} not present in the original unit.` });
         } else {
           const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
-          if (diff.ok) return { ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) };
+          if (diff.ok) return finalize({ ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) });
           const message = describeCounterexample(diff);
           if (message) result.counterexample = { message, detail: diff.functions?.find((f) => !f.ok)?.counterexample || diff.detail || null };
         }
@@ -662,7 +799,7 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
     }
   }
   result.verified_code = result.code;
-  return result;
+  return finalize(result);
 }
 
 /** Feedback for one unit in the repair prompt. */
@@ -1643,8 +1780,18 @@ export function extractUnitIdentifiers(origCode) {
       if (!orderedSeen.has(b)) {
         orderedSeen.add(b);
         const kind = paramSet.has(name) || b.kind === 'param' ? 'param' : 'local';
-        if (orderedBindings.length < 48 && !orderedBindings.some((x) => x.id === name)) {
-          orderedBindings.push({ id: name, kind, hint: bindingHint(b, name) });
+        const unused = isUnreferencedSimpleParam(b);
+        const existing = orderedBindings.find((x) => x.id === name);
+        if (!existing && orderedBindings.length < 48) {
+          orderedBindings.push({
+            id: name,
+            kind,
+            hint: unused ? '(unused param — no body references)' : bindingHint(b, name),
+            ...(unused ? { unused: true } : {}),
+          });
+        } else if (existing && existing.unused && !unused) {
+          delete existing.unused;
+          existing.hint = bindingHint(b, name);
         }
       }
       if (!paramSet.has(name) && !localSet.has(name)) {
@@ -1668,7 +1815,7 @@ export function extractUnitIdentifiers(origCode) {
  * deterministically to `origCode` via AST scopes, returning an `assessUnit`-compatible result
  * guaranteed to preserve exact alpha-equivalence (`tier: 'proven', proof: 'exact'`).
  */
-export function applyUnitRenameManifest(origCode, manifest = {}) {
+export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedParamRenames = true } = {}) {
   const result = {
     tier: 'original',
     proof: null,
@@ -1772,6 +1919,10 @@ export function applyUnitRenameManifest(origCode, manifest = {}) {
       if (freeRefs.has(to)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_global' }; continue; }
       let appliedAny = false;
       for (const b of locals) {
+        if (!allowUnusedParamRenames && isUnreferencedSimpleParam(b) && !NEUTRAL_UNUSED_PARAM_RE.test(to)) {
+          rejectedNames[orig] = { proposed: to, reason: 'unused_param_no_evidence' };
+          continue;
+        }
         const sc = b.scope;
         // Check no reference of `b` sits inside a child scope that already binds `to`, and `sc` doesn't already use `to`.
         const scSet = scopeNames(sc);

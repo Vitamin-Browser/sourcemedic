@@ -603,3 +603,73 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(vHints.i, '_createCommentVNode');
   console.log('PASS v12 Webpack 5 runtime recognizer, esbuild helper params, disjoint property naming, and Vue 3/SolidJS idioms verified');
 }
+
+// Guardrail: never invent speculative semantic names/units for unused parameters with no body or call-site evidence.
+{
+  const { extractUnitIdentifiers, applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+  const origRate = 'function e(i, n) { return i + " requests left"; }';
+  const ids = extractUnitIdentifiers(origRate);
+  const nBinding = ids.ordered_bindings.find((b) => b.id === 'n');
+  const iBinding = ids.ordered_bindings.find((b) => b.id === 'i');
+  assert.equal(nBinding?.unused, true, 'unused param n should be tagged unused: true');
+  assert.ok(!iBinding?.unused, 'used param i should not be tagged unused');
+
+  const candRate = 'function formatRateLimitStatus(remaining, windowMinutes) { return remaining + " requests left"; }';
+  const blocked = assessUnit(origRate, candRate, { allowUnusedParamRenames: false });
+  assert.equal(blocked.tier, 'proven');
+  assert.match(blocked.code, /\(remaining,\s*n\)/, `expected unused param reverted to n, got: ${blocked.code}`);
+  assert.equal(blocked.local_renames.i, 'remaining');
+  assert.equal(blocked.local_renames.n, undefined);
+  assert.equal(blocked.rejected_names.n?.reason, 'unused_param_no_evidence');
+
+  const allowedWithCallers = assessUnit(origRate, candRate, { allowUnusedParamRenames: true });
+  assert.match(allowedWithCallers.code, /\(remaining,\s*windowMinutes\)/, 'caller-evidenced mode should allow unused param rename');
+
+  const origCat = 'function e(i, n) { return i.slice(); }';
+  const mBlocked = applyUnitRenameManifest(
+    origCat,
+    { restored_name: 'filterCatalogItems', renames: { i: 'items', n: 'query' } },
+    { allowUnusedParamRenames: false },
+  );
+  assert.equal(mBlocked.tier, 'proven');
+  assert.match(mBlocked.code, /\(items,\s*n\)/, `manifest should refuse speculative unused param rename, got: ${mBlocked.code}`);
+  assert.equal(mBlocked.rejected_names.n?.reason, 'unused_param_no_evidence');
+
+  const mNeutral = applyUnitRenameManifest(
+    origCat,
+    { restored_name: 'filterCatalogItems', renames: { i: 'items', n: '_unusedParam2' } },
+    { allowUnusedParamRenames: false },
+  );
+  assert.match(mNeutral.code, /\(items,\s*_unusedParam2\)/, 'neutral placeholder should remain allowed');
+
+  const origDefault = 'function e(i, n = 0) { return i; }';
+  const mDefault = applyUnitRenameManifest(
+    origDefault,
+    { restored_name: 'f', renames: { i: 'items', n: 'offset' } },
+    { allowUnusedParamRenames: false },
+  );
+  assert.match(mDefault.code, /\(items,\s*offset = 0\)/, 'param with default value has type/semantic clue and may be renamed');
+
+  // Enclosing-scope shadowing safety: if an inner function references an outer param renamed to `n`,
+  // reverting the inner unused param must pick a neutral non-shadowing name instead of capturing outer `n`.
+  const origNested = 'function e(a) { return function(i, n) { return i + a; }; }';
+  const candNested = 'function makeAdder(n) { return function(item, bogusUnit) { return item + n; }; }';
+  const blockedNested = assessUnit(origNested, candNested, { allowUnusedParamRenames: false });
+  assert.equal(blockedNested.tier, 'proven');
+  assert.match(blockedNested.code, /\(item,\s*_unusedParam2\)/, `expected non-shadowing neutral fallback, got: ${blockedNested.code}`);
+  assert.equal(blockedNested.rejected_names.n?.reason, 'unused_param_no_evidence');
+
+  // Outer unused `n` + inner used `n`: ordered_bindings must NOT suppress `n` as unused.
+  const origMixedN = 'function e(i, n) { return [i].map((n) => n * 2); }';
+  const mixedIds = extractUnitIdentifiers(origMixedN);
+  const mixedN = mixedIds.ordered_bindings.find((b) => b.id === 'n');
+  assert.ok(mixedN && !mixedN.unused, 'shared name with a used inner binding must not stay tagged unused');
+
+  // If the only salvaged rename in names_only was a speculative unused param, downgrade back to original.
+  const origBroken = 'function e(i, n) { return i + 1; }';
+  const candBroken = 'function e(i, bogusUnit) { return i + 2; }';
+  const downgraded = assessUnit(origBroken, candBroken, { allowTested: false, allowUnusedParamRenames: false });
+  assert.equal(downgraded.tier, 'original', `expected downgrade to original, got: ${downgraded.tier}`);
+  assert.equal(Object.keys(downgraded.local_renames).length, 0);
+  console.log('PASS unused-parameter no-evidence guardrail verified for assessUnit, manifest, and extractUnitIdentifiers');
+}
