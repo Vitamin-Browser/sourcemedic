@@ -27,10 +27,12 @@ const mapFields = {
   maxRepairs: 'max_repairs',
   allowTested: 'allow_tested',
   prior: 'prior',
+  modulePlan: 'module_plan',
+  priorityModuleId: 'priority_module_id',
 };
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
 // Options of one asset in an app request; the rest are shared by all of them.
-const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verifyParity', 'parityHarness', 'functionProbes']);
+const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'modulePlan', 'priorityModuleId', 'verifyParity', 'parityHarness', 'functionProbes']);
 // A usable result by its shape; `schema_version` is informational and never gates a result.
 const mapResultOk = (result) => result?.ok === true &&
   MAP_ORIGINS.has(result.origin) && object(result.source_map) && result.source_map.version === 3;
@@ -123,6 +125,19 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, heade
           !result.results.every((r) => mapResultOk(r) || (object(r) && r.ok === false)))
         throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic app map result');
       return result.results;
+    },
+    /**
+     * Fast Phase-1 structural skeleton (`POST /v1/skeleton`): lifts, partitions, size-balances, and
+     * names modules so callers can inspect/materialize the target `src/` tree immediately while full
+     * semantic restoration runs concurrently.
+     */
+    async skeleton(input, { signal, headers } = {}) {
+      if (!object(input) || (!input.code && !Array.isArray(input.assets))) {
+        throw new TypeError('Supply a code string or nonempty assets array');
+      }
+      const result = await request('/v1/skeleton', input, signal, headers);
+      if (!result || result.ok === false) throw new SourceMedicError('invalid_response', result?.error || 'Skeleton failed');
+      return result;
     },
   };
 }

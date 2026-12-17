@@ -13,9 +13,9 @@ const mapped = {
 };
 const clientFor = (result, status = 200) => createClient({ fetch: async () => Response.json(result, { status }) });
 
-test('client exposes health, map and mapApp', () => {
+test('client exposes health, map, mapApp and skeleton', () => {
   const client = clientFor(mapped);
-  assert.deepEqual(Object.keys(client).sort(), ['health', 'map', 'mapApp']);
+  assert.deepEqual(Object.keys(client).sort(), ['health', 'map', 'mapApp', 'skeleton']);
 });
 
 test('maps an app in one request, with per-asset and shared options split', async () => {

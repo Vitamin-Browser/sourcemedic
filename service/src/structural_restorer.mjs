@@ -16,6 +16,7 @@
  * run concurrently here with the same limits, and their results are merged in the same order.
  */
 import { buildClusterMessages, buildRepairMessage } from './cluster_prompt.mjs';
+import { deriveBundleStem, runModuleArchitect, sanitizeModulePath } from './module_architect.mjs';
 import { buildClusterRestorationSchema } from './guided_schema.mjs';
 import { getRpcPool } from './local_rpc.mjs';
 import {
@@ -401,9 +402,9 @@ export class StructuralRestorer {
    * asset is not closed: its exports and chunks may be used by code it does not see. */
   async restoreAsset(code, {
     filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, verifyParity = false,
-    parityHarness = '', functionProbes = null, prior = null,
+    parityHarness = '', functionProbes = null, prior = null, modulePlan = null, priorityModuleId = null,
   } = {}) {
-    const ctx = await this.recoverAsset(code, { filename, page, screenshotPath, screenshotDataUrl, prior });
+    const ctx = await this.recoverAsset(code, { filename, page, screenshotPath, screenshotDataUrl, prior, modulePlan, priorityModuleId });
     if (!truthy(ctx.ok)) return ctx;
     const assembled = await this.rpc.call('structural-assemble', ctx.assemble);
     return this._complete(ctx, assembled, { verifyParity, parityHarness, functionProbes });
@@ -488,6 +489,8 @@ export class StructuralRestorer {
         screenshotPath,
         screenshotDataUrl,
         prior: own(a, 'prior') ?? null,
+        modulePlan: own(a, 'module_plan') ?? null,
+        priorityModuleId: own(a, 'priority_module_id') ?? null,
         prep: preps[i],
         externalConnected: D(appKnownSymbols),
         externalCalleeVotes: D(appCalleeVotesByFile.get(i) || {}),
@@ -916,6 +919,7 @@ export class StructuralRestorer {
   /** Everything before assembly: lift, cluster, ask the model, assess every unit. */
   async recoverAsset(code, {
     filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, prior = null, prep = null,
+    modulePlan = null, priorityModuleId = null,
     externalConnected = null, externalCalleeVotes = null, externalCalleeVotesByUid = null, externalPropNames = null,
     externalPropFamilies = null, externalByUnitProps = null, crossFileCallers = null, crossFileCallersByUid = null,
     crossFileProviderPreviews = null, crossFileDomTriggers = null, crossFileDomTriggersByUid = null, externalInbox = null,
@@ -933,12 +937,70 @@ export class StructuralRestorer {
     if (!truthy(own(prep, 'ok'))) return { ok: false, error: or(own(prep, 'error'), 'structural_prepare_failed') };
 
     const liftedCode = prep.lifted_code;
-    const modules = [...listOr(own(prep, 'modules'))];
+    let modules = [...listOr(own(prep, 'modules'))];
+    const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+    const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+    const bundleStem = deriveBundleStem(filename);
+
+    // If a Phase-1 locked `modulePlan` was provided (from `/v1/skeleton`), pin the exact module
+    // paths and summaries so Phase-2 healing has ZERO filename drift against the skeleton tree!
+    const lockedEntries = Array.isArray(modulePlan) ? modulePlan
+      : (isDict(modulePlan) && Array.isArray(modulePlan.modules) ? modulePlan.modules : null);
+    let hasLockedPlan = false;
+    if (lockedEntries && lockedEntries.length) {
+      const byLockedId = new Map(lockedEntries.filter((e) => e && e.id).map((e) => [pyStr(e.id), e]));
+      const usedLocked = new Set();
+      modules = modules.map((m) => {
+        let hit = byLockedId.get(pyStr(m.id));
+        if (!hit && Array.isArray(m.unitIds) && m.unitIds.length) {
+          const mSet = new Set(m.unitIds);
+          let bestOverlap = 0;
+          for (const cand of lockedEntries) {
+            if (!Array.isArray(cand?.unitIds) || !cand.unitIds.length) continue;
+            let ov = 0;
+            for (const u of cand.unitIds) if (mSet.has(u)) ov++;
+            if (ov > bestOverlap) { bestOverlap = ov; hit = cand; }
+          }
+        }
+        if (hit && isStr(hit.path) && truthy(pyStrip(hit.path))) {
+          hasLockedPlan = true;
+          return {
+            ...m,
+            path: sanitizeModulePath(pyStrip(hit.path), { ext: targetExt, fallbackName: m.id, usedPaths: usedLocked }),
+            summary: (isStr(hit.summary) && truthy(pyStrip(hit.summary))) ? pyStrip(hit.summary) : m.summary,
+            _lockedPath: true,
+          };
+        }
+        return m;
+      });
+    }
+
+    // Phase-1 Module Architect: run only when no locked skeleton plan was supplied.
+    if (!hasLockedPlan && modules.length > 1 && this.client && this.enableArchitect !== false) {
+      const arch = await runModuleArchitect(this.client, modules, {
+        filename,
+        pageUrl: page?.url || '',
+        domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
+        bundleStem,
+        ext: targetExt,
+      });
+      if (arch.applied && Array.isArray(arch.modules) && arch.modules.length) {
+        modules = arch.modules;
+      }
+    }
     const modById = D();
     for (const m of modules) put(modById, pyStr(m.id), m);
     const clusters = [...listOr(own(prep, 'clusters'))];
     const packsByCid = D();
-    for (const p of listOr(own(prep, 'cluster_packs'))) put(packsByCid, p.cluster_id, { ...p });
+    for (const p of listOr(own(prep, 'cluster_packs'))) {
+      const mid = pyStr(own(dictOr(own(p, 'module')), 'id') ?? '');
+      const updatedMod = own(modById, mid);
+      const packCopy = { ...p };
+      if (updatedMod && isDict(packCopy.module)) {
+        packCopy.module = { ...packCopy.module, path: updatedMod.path, summary: updatedMod.summary ?? packCopy.module.summary ?? null };
+      }
+      put(packsByCid, p.cluster_id, packCopy);
+    }
     const unitSpans = or(own(prep, 'unit_spans'), {});
     const typeRegistry = or(own(prep, 'type_registry'), { types: {} });
 
@@ -1150,7 +1212,10 @@ export class StructuralRestorer {
     }
 
     const dirty = new Map();
-    for (const c of clusters) dirty.set(c.id, { priority: pyFloatOf(or(own(c, 'initialPriority'), 0.0)), inbox: [...listOr(externalInbox)] });
+    for (const c of clusters) {
+      const boost = priorityModuleId && pyStr(own(c, 'moduleId')) === pyStr(priorityModuleId) ? 1000.0 : 0.0;
+      dirty.set(c.id, { priority: pyFloatOf(or(own(c, 'initialPriority'), 0.0)) + boost, inbox: [...listOr(externalInbox)] });
+    }
     const visits = new Map();
     const stats = D();
 
@@ -1688,7 +1753,12 @@ export class StructuralRestorer {
 
         const modRec = own(modById, pyStr(own(dictOr(own(pack, 'module')), 'id') ?? null));
         for (const [key, field] of [['module_path', 'path'], ['module_summary', 'summary']]) {
-          if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) modRec[field] = pyStrip(parsed[key]);
+          if (field === 'path' && modRec?._lockedPath) continue;
+          if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) {
+            modRec[field] = field === 'path'
+              ? sanitizeModulePath(pyStrip(parsed[key]), { ext: targetExt, fallbackName: modRec.id })
+              : pyStrip(parsed[key]);
+          }
         }
 
         const newlyNamedTypes = [];
@@ -2062,15 +2132,33 @@ export class StructuralRestorer {
     }
     if (!units.length) return 0;
     let added = 0;
+    let cachedEntries = null;
+    const entriesForRemote = async () => {
+      if (cachedEntries) return cachedEntries;
+      const fps = listOr(own(await this.rpc.call('fingerprint', { codes: units.map((u) => u.code) }), 'fingerprints'));
+      const entries = [];
+      for (let i = 0; i < Math.min(fps.length, units.length); i++) {
+        if (truthy(fps[i])) entries.push({ fp: fps[i], code: units[i].readable, origin: 'cache' });
+      }
+      cachedEntries = entries;
+      return entries;
+    };
     for (const spec of targets) {
       let out;
-      if (truthy(own(spec, 'url'))) {
-        const fps = listOr(own(await this.rpc.call('fingerprint', { codes: units.map((u) => u.code) }), 'fingerprints'));
-        const entries = [];
-        for (let i = 0; i < Math.min(fps.length, units.length); i++) {
-          if (truthy(fps[i])) entries.push({ fp: fps[i], code: units[i].readable, origin: 'cache' });
+      if (typeof own(spec, 'publish') === 'function') {
+        const entries = await entriesForRemote();
+        if (entries.length) {
+          try {
+            const count = await spec.publish(entries);
+            out = { added: typeof count === 'number' ? count : pyInt(or(own(count, 'added'), 0)) };
+          } catch {
+            out = { added: 0 };
+          }
+        } else {
+          out = { added: 0 };
         }
-        out = await this.rpc.call('index-publish-remote', { spec, entries });
+      } else if (truthy(own(spec, 'url'))) {
+        out = await this.rpc.call('index-publish-remote', { spec, entries: await entriesForRemote() });
       } else {
         out = await this.rpc.call('index-publish', { file: own(spec, 'path') ?? null, units });
       }

@@ -19,6 +19,7 @@ import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
+import { applyPriorModulePlan, deriveBundleStem, runModuleArchitect } from './module_architect.mjs';
 import {
   PyError, has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
@@ -30,7 +31,7 @@ export const MAP_MODES = ['auto', 'native', 'recovered', 'normalized'];
 export const ALLOWED_MAP_FIELDS = new Set([
   'code', 'filename', 'mode', 'sourcemap', 'native_min_coverage', 'page', 'screenshot_data_url', 'verify_parity',
   'parity_harness', 'function_probes', 'max_cluster_units', 'max_revisits', 'max_repairs', 'allow_tested',
-  'cluster_mode', 'prior', 'index',
+  'cluster_mode', 'prior', 'index', 'module_plan', 'priority_module_id',
 ]);
 export const INDEX_NAMESPACE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/;
 
@@ -266,6 +267,12 @@ export function validateMapRequest(body) {
       }
     }
   }
+  if (has(body, 'priority_module_id') && body.priority_module_id !== null && !isStr(body.priority_module_id)) {
+    throw new BadRequestError('priority_module_id_must_be_string');
+  }
+  if (has(body, 'module_plan') && body.module_plan !== null && !Array.isArray(body.module_plan) && !isDict(body.module_plan)) {
+    throw new BadRequestError('module_plan_must_be_array_or_object');
+  }
   if (has(body, 'function_probes')) {
     const probes = body.function_probes;
     if (!Array.isArray(probes) || !probes.every((p) => isDict(p) && isStr(own(p, 'target')) && Array.isArray(own(p, 'args'))
@@ -275,7 +282,7 @@ export function validateMapRequest(body) {
   }
 }
 
-export const APP_ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verify_parity', 'parity_harness', 'function_probes']);
+export const APP_ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'module_plan', 'priority_module_id', 'verify_parity', 'parity_harness', 'function_probes']);
 const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const NON_JS_TYPE_RE = /\btype\s*=\s*["']?(?!(?:module|text\/javascript|application\/javascript)\b)[^"'\s>]+/i;
 
@@ -430,6 +437,8 @@ export class MapService {
             code: requests[i].code,
             filename: pyStr(or(own(requests[i], 'filename'), 'app.js')),
             prior: own(requests[i], 'prior') ?? null,
+            module_plan: own(requests[i], 'module_plan') ?? null,
+            priority_module_id: own(requests[i], 'priority_module_id') ?? null,
             verify_parity: truthy(own(requests[i], 'verify_parity')),
             parity_harness: own(requests[i], 'parity_harness') ?? null,
             function_probes: own(requests[i], 'function_probes') ?? null,
@@ -446,7 +455,16 @@ export class MapService {
         const filename = pyStr(or(own(req, 'filename'), 'app.js'));
         const base = { schema_version: MAP_SCHEMA_VERSION, filename, model: MODEL_ALIAS };
         if (truthy(res.ok) && truthy(res.source_map) && own(or(res.verification, {}), 'source_map') === 'passed') {
-          const mods = or(res.modules, []).map((m) => ({ id: own(m, 'id') ?? null, virtualPath: own(m, 'path') ?? null }));
+          const mods = or(res.modules, []).map((m) => ({
+            id: own(m, 'id') ?? null,
+            virtualPath: own(m, 'path') ?? null,
+            summary: own(m, 'summary') ?? null,
+            parentAsset: own(m, 'parentAsset') ?? filename,
+            lineCount: own(m, 'lineCount') ?? null,
+            charCount: own(m, 'charCount') ?? null,
+            ...(isStr(own(m, 'code')) ? { code: m.code } : {}),
+            ...(Array.isArray(own(m, 'slots')) ? { slots: m.slots } : {}),
+          }));
           results[i] = {
             ...base, ok: true, origin: 'recovered', source_map: res.source_map, report: or(res.source_map_report, {}),
             verification: or(res.verification, {}), stats: or(res.stats, {}), provenance: { ...this.provenance },
@@ -532,13 +550,24 @@ export class MapService {
             parityHarness: pyStr(or(own(body, 'parity_harness'), '')),
             functionProbes: or(own(body, 'function_probes'), []),
             prior: own(body, 'prior') ?? null,
+            modulePlan: own(body, 'module_plan') ?? null,
+            priorityModuleId: own(body, 'priority_module_id') ?? null,
           });
         } finally {
           unlinkQuietly(shotPath);
         }
 
         if (truthy(res.ok) && truthy(res.source_map) && own(or(res.verification, {}), 'source_map') === 'passed') {
-          const mods = or(res.modules, []).map((m) => ({ id: own(m, 'id') ?? null, virtualPath: own(m, 'path') ?? null }));
+          const mods = or(res.modules, []).map((m) => ({
+            id: own(m, 'id') ?? null,
+            virtualPath: own(m, 'path') ?? null,
+            summary: own(m, 'summary') ?? null,
+            parentAsset: own(m, 'parentAsset') ?? filename,
+            lineCount: own(m, 'lineCount') ?? null,
+            charCount: own(m, 'charCount') ?? null,
+            ...(isStr(own(m, 'code')) ? { code: m.code } : {}),
+            ...(Array.isArray(own(m, 'slots')) ? { slots: m.slots } : {}),
+          }));
           return finish({
             ok: true,
             origin: 'recovered',
@@ -571,6 +600,91 @@ export class MapService {
     }
     attempts.push({ origin: 'normalized', error: or(own(fallback, 'error'), own(or(own(fallback, 'report'), {}), 'error')) ?? null });
     return finish({ ok: false, error: 'no_source_map', attempts });
+  }
+
+  /**
+   * Fast Phase-1 structural skeleton (`POST /v1/skeleton`): lifts, partitions, size-balances, and
+   * optionally runs 1 fast Module Architect naming call to return the target `src/` file tree and
+   * readable skeleton modules in ~0.2–2s while full semantic healing proceeds concurrently.
+   */
+  async skeletonAsset(body, rpc = null) {
+    const t0 = now();
+    if (!isDict(body)) throw new BadRequestError('body must be a JSON object');
+    const assets = Array.isArray(body.assets) ? body.assets : [{ code: body.code, filename: body.filename }];
+    if (!assets.length || !assets.every((a) => isDict(a) && isStr(own(a, 'code')) && pyStrip(a.code))) {
+      throw new BadRequestError('code or assets must be nonempty');
+    }
+    rpc = this._rpc(rpc);
+    const useArchitect = body.architect !== false && !this.mockMode;
+    let client = null;
+    if (useArchitect) {
+      try { client = await this.getClient(); } catch { client = null; }
+    }
+    const page = isDict(body.page) ? body.page : null;
+    const allFilenames = assets.map((a) => pyStr(or(own(a, 'filename'), 'app.js')));
+    const siteUsedPaths = new Set();
+    const results = [];
+    for (let idx = 0; idx < assets.length; idx++) {
+      const a = assets[idx];
+      const filename = allFilenames[idx];
+      const siblingBundles = allFilenames.filter((_, j) => j !== idx);
+      const skel = await rpc.call('structural-skeleton', {
+        code: a.code,
+        filename,
+        html: page?.html || '',
+        ref_dom: page?.ref_dom || null,
+        rebalance: body.rebalance !== false,
+        max_units_per_module: body.max_units_per_module,
+        max_chars_per_module: body.max_chars_per_module,
+      });
+      let modules = Array.isArray(skel?.modules) ? skel.modules : [];
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+      const priorPlan = Array.isArray(a.prior_module_plan)
+        ? a.prior_module_plan
+        : (Array.isArray(body.prior_module_plan) && assets.length === 1 ? body.prior_module_plan : null);
+      let carriedForward = 0;
+      if (priorPlan && priorPlan.length && modules.length) {
+        const carried = applyPriorModulePlan(modules, priorPlan, { ext: targetExt, usedPaths: siteUsedPaths });
+        modules = carried.modules;
+        carriedForward = carried.matchedCount;
+      }
+      let architectApplied = false;
+      const unmatched = modules.filter((m) => !m.library && !m._carriedForward);
+      if (client && unmatched.length > 0 && (modules.length > 1 || carriedForward > 0)) {
+        const arch = await runModuleArchitect(client, unmatched, {
+          filename,
+          pageUrl: page?.url || '',
+          domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
+          bundleStem: deriveBundleStem(filename),
+          ext: targetExt,
+          siblingBundles,
+          usedPaths: siteUsedPaths,
+        });
+        if (arch.applied && arch.modules.length) {
+          const carriedMods = modules.filter((m) => m.library || m._carriedForward);
+          modules = [...carriedMods, ...arch.modules].map((m, i) => ({ ...m, id: m.id || `mod_${i}` }));
+          architectApplied = true;
+        }
+      }
+      for (const m of modules) {
+        if (m?._carriedForward) delete m._carriedForward;
+        if (m?.path) siteUsedPaths.add(m.path);
+      }
+      results.push({
+        ok: Boolean(skel?.ok),
+        filename,
+        bundle_stem: skel?.bundle_stem || deriveBundleStem(filename),
+        architect_applied: architectApplied,
+        carried_forward: carriedForward,
+        modules,
+        stats: skel?.stats || {},
+      });
+    }
+    if (Array.isArray(body.assets)) {
+      return { ok: results.every((r) => r.ok), results, latency_ms: latency(t0) };
+    }
+    return { ...results[0], latency_ms: latency(t0) };
   }
 }
 

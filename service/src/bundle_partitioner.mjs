@@ -19,13 +19,26 @@
  */
 import {parse as babelParse} from '@babel/parser';
 import traverseModule from '@babel/traverse';
+import {
+  attachModuleGraphAndLayers,
+  deriveBundleStem,
+  extractArchitecturalClues,
+  rebalanceModuleGroups,
+  sanitizeModulePath,
+} from './module_architect.mjs';
 
 const traverse = traverseModule.default || traverseModule;
 
 const STOP_TOKENS = new Set([
   'the', 'and', 'for', 'not', 'with', 'from', 'this', 'that', 'cannot', 'must', 'error',
   'invalid', 'expected', 'found', 'true', 'false', 'null', 'undefined', 'object', 'function',
-  'string', 'number', 'boolean', 'value', 'type', 'name', 'index', 'data', 'item',
+  'string', 'number', 'boolean', 'value', 'values', 'type', 'types', 'name', 'names', 'index',
+  'data', 'item', 'items', 'http', 'https', 'www', 'com', 'org', 'net', 'html', 'body', 'head',
+  'div', 'span', 'button', 'input', 'click', 'change', 'focus', 'blur', 'load', 'class', 'style',
+  'width', 'height', 'left', 'right', 'none', 'block', 'flex', 'auto', 'text', 'content',
+  'window', 'document', 'element', 'node', 'event', 'target', 'length', 'prototype', 'constructor',
+  'default', 'return', 'typeof', 'props', 'state', 'args', 'init', 'start', 'stop', 'open', 'close',
+  'call', 'apply', 'bind', 'then', 'catch', 'async', 'await', 'utf8', 'json', 'charset', 'application',
 ]);
 
 function domainTokensOf(strings) {
@@ -154,25 +167,65 @@ export function buildAffinityGraph(engine, typeRegistry = null, {
 /**
  * Partition a compiled bundle into semantically cohesive modules + optional Agentic Architect pass.
  */
-function defaultModulePath(idx, members, engine) {
-  // Derive a sensible deterministic initial path from exported names or dominant domain strings
+function toKebabSlug(raw) {
+  return String(raw || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/_+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase()
+    .slice(0, 32);
+}
+
+function defaultModulePath(idx, members, engine, { bundleStem = '', ext = '.js', layer = '', clues = null } = {}) {
+  const layerSubdir = layer && !['core', 'vendor'].includes(layer) ? layer : '';
+  const baseDir = bundleStem
+    ? (layerSubdir ? `src/${bundleStem}/${layerSubdir}` : `src/${bundleStem}`)
+    : (layerSubdir ? `src/${layerSubdir}` : 'src/modules');
+
+  // 1. Prefer component / custom-element / class names extracted from architectural clues
+  const compNames = clues?.componentNames || [];
+  if (compNames.length) {
+    const slug = toKebabSlug(compNames[0]);
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
+  }
+  // 2. Prefer real non-mangled exported identifiers
   const exported = [];
   for (const uid of members) {
     const u = engine.units.get(uid);
     if (!u) continue;
     for (const e of (engine.exports.get(u.name) || [])) {
-      if (e !== 'default') exported.push(e);
+      if (e !== 'default' && e.length >= 3) exported.push(e);
     }
   }
   if (exported.length) {
-    const slug = exported[0].replace(/[^A-Za-z0-9_-]/g, '').slice(0, 28);
-    return `src/modules/${slug || `module_${idx}`}.ts`;
+    const slug = toKebabSlug(exported[0]);
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
   }
-  const strings = [];
-  for (const uid of members) strings.push(...(engine.units.get(uid)?.strings || []));
-  const toks = [...domainTokensOf(strings)];
-  if (toks.length) return `src/modules/${toks[0].slice(0, 24)}_${idx}.ts`;
-  return `src/modules/module_${idx}.ts`;
+  // 3. Prefer API endpoint path stems (e.g. `/youtubei/v1/browse` -> `innertube-browse` / `browse`)
+  const endpoints = clues?.endpoints || [];
+  if (endpoints.length) {
+    const epPart = String(endpoints[0]).replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').filter((s) => s && !/^v\d+$/i.test(s) && s !== 'api').slice(-2).join('-');
+    const slug = toKebabSlug(epPart);
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
+  }
+  // 4. Next prefer top-frequency domain string tokens (ranked by frequency)
+  const counts = new Map();
+  for (const uid of members) {
+    for (const tok of domainTokensOf(engine.units.get(uid)?.strings || [])) {
+      counts.set(tok, (counts.get(tok) || 0) + 1);
+    }
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
+  if (ranked.length >= 2) {
+    const slug = toKebabSlug(`${ranked[0][0]}-${ranked[1][0]}`);
+    if (slug) return `${baseDir}/${slug}${ext}`;
+  }
+  if (ranked.length === 1) {
+    const slug = toKebabSlug(ranked[0][0]);
+    if (slug) return `${baseDir}/${slug}${ext}`;
+  }
+  return `${baseDir}/part-${idx + 1}${ext}`;
 }
 
 /**
@@ -334,6 +387,10 @@ export async function partitionBundle(engine, {
   functionsOnly = false,
   architect = null,
   anchors = null,
+  rebalance = false,
+  maxUnitsPerModule = 24,
+  maxCharsPerModule = 22000,
+  bundleFilename = '',
 } = {}) {
   const {unitList, adj} = buildAffinityGraph(engine, typeRegistry, {functionsOnly, proximityWeight: 0.5, proximityWindow: 1});
   const degree = new Map();
@@ -417,6 +474,12 @@ export async function partitionBundle(engine, {
     for (const [c, k] of tot) modularity += (inner.get(c) || 0) / twoM - (k / twoM) ** 2;
   }
 
+  const firstFile = bundleFilename || Object.keys(engine.files || {})[0] || '';
+  const bundleStem = deriveBundleStem(firstFile);
+  const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(firstFile);
+  const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+  const usedPaths = new Set();
+
   /** @type {Map<string, object>} modId -> module object */
   const modules = new Map();
   groups.forEach((g, cid) => {
@@ -425,25 +488,77 @@ export async function partitionBundle(engine, {
     const exportsSet = new Set();
     const strings = [];
     const latentTypes = new Set();
+    const domTriggers = [];
+    const sampleUnits = [];
+    let charCount = 0;
     for (const uid of members) {
       const u = engine.units.get(uid);
       if (!u) continue;
+      charCount += typeof u.code === 'string' ? u.code.length : Math.max(0, (u.end || 0) - (u.start || 0));
       for (const e of (engine.exports.get(u.name) || [])) exportsSet.add(e);
       for (const str of u.strings.slice(0, 3)) if (strings.length < 10 && !strings.includes(str)) strings.push(str);
       if (typeRegistry) {
         for (const t of typeRegistry.typesForUnit(uid)) latentTypes.add(t.display_name);
       }
+      if (sampleUnits.length < 6) {
+        sampleUnits.push({ id: uid, name: u.name, signature: String(u.signature || '').slice(0, 80) });
+      }
+      const trigs = engine.domEventGraph?.triggersForUnit?.(u.name) || [];
+      for (const tr of trigs) {
+        const desc = `${tr.event || ''} on ${tr.label || tr.selector || tr.element || ''}`.trim();
+        if (desc && domTriggers.length < 6 && !domTriggers.includes(desc)) domTriggers.push(desc);
+      }
     }
+    const clues = extractArchitecturalClues(members, engine);
     modules.set(modId, {
       id: modId,
-      path: g.path || defaultModulePath(cid, members, engine),
+      path: g.path || null,
+      _hasExplicitPath: Boolean(g.path),
+      ...(g.key.startsWith('wrap:') || g.key.startsWith('exp:') ? {explicitBoundary: true} : {}),
       ...(g.key.startsWith('lib:') ? {library: true} : {}),
       summary: null,
       unitIds: [...members],
+      charCount,
       exports: [...exportsSet].sort(),
       strings,
       latentTypes: [...latentTypes],
+      domTriggers,
+      sampleUnits,
+      clues,
     });
+  });
+
+  if (rebalance) {
+    const balanced = rebalanceModuleGroups([...modules.values()], engine, {
+      maxUnitsPerModule,
+      maxCharsPerModule,
+      adj,
+      twoM,
+      degree,
+      segmentRunFn: segmentRun,
+    });
+    modules.clear();
+    for (const bm of balanced) {
+      bm.clues = extractArchitecturalClues(bm.unitIds, engine);
+      modules.set(bm.id, bm);
+    }
+  }
+
+  // Compute inter-module call graph + architectural layer (`ui`, `api`, `state`, `entry`, `lib`, `vendor`),
+  // then synthesize multi-level deterministic paths (`src/<bundle>/<layer>/<domain>.js`) for any module
+  // without an explicit bundler/library path!
+  const modList = attachModuleGraphAndLayers([...modules.values()], engine);
+  modules.clear();
+  const finalUsed = new Set();
+  modList.forEach((m, cid) => {
+    const rawPath = (m._hasExplicitPath && m.path)
+      ? m.path
+      : defaultModulePath(cid, m.unitIds, engine, { bundleStem, ext: targetExt, layer: m.layer, clues: m.clues });
+    const cleanPath = m.library
+      ? rawPath
+      : sanitizeModulePath(rawPath, { ext: targetExt, fallbackName: `part-${cid + 1}`, usedPaths: finalUsed });
+    delete m._hasExplicitPath;
+    modules.set(m.id, { ...m, path: cleanPath });
   });
 
   // Optional Agentic Architect refinement: may emit `{rename: {modId: {path, summary}}, merge: [[m1, m2]], move: [{unitId, toModId}]}`

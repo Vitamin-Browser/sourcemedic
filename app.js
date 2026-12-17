@@ -599,6 +599,8 @@ export async function mapAssets(client, assets, {
     const request = assets.map((asset) => {
       const previous = findPrior(asset.path);
       return { code: asset.code, filename: asset.path, ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}),
+        ...(asset.modulePlan ? { modulePlan: asset.modulePlan } : {}),
+        ...(asset.priorityModuleId ? { priorityModuleId: asset.priorityModuleId } : {}),
         ...(previous ? { prior: previous } : {}), ...perAsset };
     });
     const appPayload = { ...shared, ...(page ? { page } : {}), assets: request };
@@ -640,7 +642,10 @@ export async function mapAssets(client, assets, {
       try {
         const previous = findPrior(asset.path);
         results[index] = await client.map({ ...mergedOptions, ...(page ? { page } : {}), code: asset.code, filename: asset.path,
-          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}), ...(previous ? { prior: previous } : {}) }, reqOpts);
+          ...(asset.sourcemap ? { sourcemap: asset.sourcemap } : {}),
+          ...(asset.modulePlan ? { modulePlan: asset.modulePlan } : {}),
+          ...(asset.priorityModuleId ? { priorityModuleId: asset.priorityModuleId } : {}),
+          ...(previous ? { prior: previous } : {}) }, reqOpts);
       } catch (error) {
         if (signal?.aborted) throw signal.reason;
         results[index] = { ok: false, filename: asset.path, error: error.message, code: error.code };

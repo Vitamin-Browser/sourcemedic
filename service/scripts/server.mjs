@@ -627,6 +627,10 @@ export class ModelServerRuntime {
     if (isDict(body) && Object.hasOwn(body, 'assets')) return this.mapService.mapApp(body);
     return this.mapService.mapAsset(body);
   }
+
+  async handleSkeleton(body) {
+    return this.mapService.skeletonAsset(body);
+  }
 }
 
 function isFile(p) {
@@ -834,12 +838,13 @@ function makeHandler(runtime, { accessLog, extraCors, limits }) {
       sendJson(200, result, route);
       return;
     }
-    if (pathOnly !== '/v1/map' && pathOnly !== '/v1/map/verify') {
+    if (pathOnly !== '/v1/map' && pathOnly !== '/v1/map/verify' && pathOnly !== '/v1/skeleton') {
       sendJson(404, { ok: false, error: 'not_found' }, 'other', { closeConn: true });
       return;
     }
     const route = pathOnly;
     const verify = route === '/v1/map/verify';
+    const isSkeleton = route === '/v1/skeleton';
     if (runtime.draining) {
       sendJson(503, { ok: false, error: 'server_draining' }, route, { closeConn: true });
       return;
@@ -871,6 +876,20 @@ function makeHandler(runtime, { accessLog, extraCors, limits }) {
         sendJson(result.ok === false ? 400 : 200, result, route);
       } catch (exc) {
         if (exc instanceof PayloadTooLargeError) payloadTooLarge(exc, route);
+        else sendJson(500, { ok: false, error: errorText(exc) }, route);
+      } finally {
+        runtime.inFlight -= 1;
+        runtime.requestSemaphore.release();
+      }
+      return;
+    }
+    if (isSkeleton) {
+      try {
+        const result = await runtime.handleSkeleton(body);
+        sendJson(result.ok === false ? 422 : 200, result, route);
+      } catch (exc) {
+        if (exc instanceof PayloadTooLargeError) payloadTooLarge(exc, route);
+        else if (exc instanceof BadRequestError) sendJson(400, { ok: false, error: exc.message }, route);
         else sendJson(500, { ok: false, error: errorText(exc) }, route);
       } finally {
         runtime.inFlight -= 1;
