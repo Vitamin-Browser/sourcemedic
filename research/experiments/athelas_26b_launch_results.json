@@ -1,11 +1,11 @@
 {
   "model": "athelas-26b",
   "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
-  "promoted_sampler_uri": "tinker://f43627e1-9152-5107-b9a1-925cae1a1892:train:0/sampler_weights/athelas-26b",
+  "promoted_sampler_uri": "tinker://6d04a244-e740-53aa-b4b1-a78c5ad6085f:train:0/sampler_weights/athelas-26b",
   "training_state_uri": "tinker://67d5ba16-9f4c-5bf4-a96a-8b9fa6aed4ec:train:0/weights/athelas-v11c-surgical-sft-state",
   "huggingface_repo": "vitamin-browser/athelas-26b",
-  "huggingface_revision": "0cfcdaa8f2f03ca72adb02e670785899f0cbe16b",
-  "adapter_sha256": "9ef1a4e4a366d7c8cbbf86003b372c39c50b095ea6655390c412edbe8a3c0c7c",
+  "huggingface_revision": "8a1b5d8181e7fa1963b5f4e85ebe05f1370f4a9c",
+  "adapter_sha256": "c322b3b65b822867bdd040d9525c1c693bcfe2a1de9adcdce72e705f087b01e8",
   "cluster_mode_default": "auto",
   "default_effort": 0.0,
   "verified_runtime_commit": "7d32076",
@@ -18,25 +18,25 @@
       "wave11_solid_vue_react_styled_parsers_crdt_prop_oss"
     ],
     "wave11_recipe": "28_step_direct_property_weighted_stratified_kl_rl_from_v10_plus_24_step_surgical_prop_ui_sft",
-    "sft_context_dropout": 0.20,
+    "sft_context_dropout": 0.2,
     "surgical_sft_rows": 768,
     "surgical_sft_unseen_repos": 107,
     "surgical_sft_prop_rows": 464,
-    "surgical_sft_lr": 1.0e-05,
+    "surgical_sft_lr": 1e-05,
     "dev_nll_final": 0.218,
     "disjoint_rl_passes": 1,
     "disjoint_rl_unseen_repos": 58,
     "disjoint_rl_clusters_pool": 1301,
     "disjoint_rl_prop_clusters_pool": 252,
-    "rl_prop_batch_fraction": 0.40,
+    "rl_prop_batch_fraction": 0.4,
     "rl_kl_coef": 0.05,
     "rl_mean_kl_nats": 0.0067,
     "rl_steps": 28,
-    "rl_learning_rate": 2.0e-05,
+    "rl_learning_rate": 2e-05,
     "rl_lr_schedule": "cosine",
-    "rl_soft_reward_weight": 0.70,
+    "rl_soft_reward_weight": 0.7,
     "rl_exact_reward_weight": 0.25,
-    "rl_context_dropout": 0.20,
+    "rl_context_dropout": 0.2,
     "rl_mode": "occurrence_weighted_prop_stratified_kl_anchored_zero_repeat_fixup_grpo",
     "train_dev_heldout_repo_overlap": 0,
     "sft_rl_repo_overlap": 0,
@@ -63,10 +63,23 @@
     "wave12_weight_saturation_ablation": {
       "new_zero_overlap_corpus": "112_fresh_oss_packages_plus_24_multi_framework_spas_1934_sft_699_rl_0_overlap",
       "checkpoints_tested_on_v12_harness_16_asset_probe": {
-        "athelas_26b_v11c_champion": { "vF1": 0.5098, "prop_f1": 0.6107 },
-        "v12a_kl_rl_step14": { "vF1": 0.4909, "prop_f1": 0.4413 },
-        "v12a_kl_rl_step28": { "vF1": 0.5016, "prop_f1": 0.5832 },
-        "v12b_surgical_sft_24steps": { "vF1": 0.4977, "prop_f1": 0.4919, "dev_nll": 0.2155 }
+        "athelas_26b_v11c_champion": {
+          "vF1": 0.5098,
+          "prop_f1": 0.6107
+        },
+        "v12a_kl_rl_step14": {
+          "vF1": 0.4909,
+          "prop_f1": 0.4413
+        },
+        "v12a_kl_rl_step28": {
+          "vF1": 0.5016,
+          "prop_f1": 0.5832
+        },
+        "v12b_surgical_sft_24steps": {
+          "vF1": 0.4977,
+          "prop_f1": 0.4919,
+          "dev_nll": 0.2155
+        }
       },
       "finding": "Single-pass effort=0.0 26B LoRA weights are saturated at athelas-26b (v11c); Wave 12 harness upgrades delivered +3.55 pts Bench-v2 vF1, +19.73 pts multi-chunk vF1, +3.78 pts Bench-v2 propF1, +4.02 pts Wide Bench dev-unseen vF1, and all-time highs on all three suites."
     }
@@ -82,7 +95,11 @@
       "exact_match": 0.3672,
       "prop_f1": 0.2511,
       "unique_prop_f1": 0.3253,
-      "by_split": { "oss_spa_native": 0.5307, "multi_chunk": 0.4381, "hetero_hard": 0.4854 }
+      "by_split": {
+        "oss_spa_native": 0.5307,
+        "multi_chunk": 0.4381,
+        "hetero_hard": 0.4854
+      }
     },
     "athelas_26b_effort_0_0": {
       "strict_valid_maps": "51/51",
@@ -101,9 +118,25 @@
       "unique_prop_f1": 0.3782,
       "units_proven": "652/656 (99.4%)",
       "by_split": {
-        "oss_spa_native": { "vF1": 0.5305, "soft_vF1": 0.5546, "exact_match": 0.4004 },
-        "multi_chunk": { "vF1": 0.6354, "soft_vF1": 0.6621, "exact_match": 0.4911, "chrome_parity": 1.0 },
-        "hetero_hard": { "vF1": 0.5148, "soft_vF1": 0.5428, "exact_match": 0.3526, "prop_f1": 0.528, "unique_prop_f1": 0.5419, "chrome_parity": 1.0 }
+        "oss_spa_native": {
+          "vF1": 0.5305,
+          "soft_vF1": 0.5546,
+          "exact_match": 0.4004
+        },
+        "multi_chunk": {
+          "vF1": 0.6354,
+          "soft_vF1": 0.6621,
+          "exact_match": 0.4911,
+          "chrome_parity": 1.0
+        },
+        "hetero_hard": {
+          "vF1": 0.5148,
+          "soft_vF1": 0.5428,
+          "exact_match": 0.3526,
+          "prop_f1": 0.528,
+          "unique_prop_f1": 0.5419,
+          "chrome_parity": 1.0
+        }
       },
       "by_framework_vF1": {
         "react": 0.6214,
@@ -118,35 +151,81 @@
   },
   "wide_bench_42_assets_auto_mode": {
     "base_inkling_2_mini_effort_0_5": {
-      "overall": { "vF1": 0.46, "exact_match": 0.323, "prop_f1": 0.313, "rename_coverage": 0.937, "proven_tested_unit_rate": 0.905, "mean_wall_s": 68.8, "repair_calls": 164 },
+      "overall": {
+        "vF1": 0.46,
+        "exact_match": 0.323,
+        "prop_f1": 0.313,
+        "rename_coverage": 0.937,
+        "proven_tested_unit_rate": 0.905,
+        "mean_wall_s": 68.8,
+        "repair_calls": 164
+      },
       "by_split": {
-        "v0": { "vF1": 0.527, "exact_match": 0.411, "prop_f1": 0.357, "proven_tested": 0.902, "mean_wall_s": 90.0 },
-        "dev_unseen": { "vF1": 0.219, "exact_match": 0.107, "prop_f1": 0.225, "proven_tested": 0.838, "mean_wall_s": 35.0 },
-        "v2_archetypes": { "vF1": 0.483, "exact_match": 0.303, "proven_tested": 0.958, "mean_wall_s": 75.3 }
+        "v0": {
+          "vF1": 0.527,
+          "exact_match": 0.411,
+          "prop_f1": 0.357,
+          "proven_tested": 0.902,
+          "mean_wall_s": 90.0
+        },
+        "dev_unseen": {
+          "vF1": 0.219,
+          "exact_match": 0.107,
+          "prop_f1": 0.225,
+          "proven_tested": 0.838,
+          "mean_wall_s": 35.0
+        },
+        "v2_archetypes": {
+          "vF1": 0.483,
+          "exact_match": 0.303,
+          "proven_tested": 0.958,
+          "mean_wall_s": 75.3
+        }
       }
     },
     "athelas_26b_effort_0_0": {
       "overall": {
-        "vF1": 0.5583,
-        "soft_vF1": 0.5965,
-        "vf1_given_renamed": 0.5833,
-        "exact_match": 0.4558,
-        "prop_f1": 0.3964,
-        "soft_prop_f1": 0.4884,
-        "unique_prop_f1": 0.2553,
-        "prop_rename_coverage": 0.9163,
-        "rename_coverage": 0.9571,
+        "vF1": 0.5592,
+        "soft_vF1": 0.6033,
+        "vf1_given_renamed": 0.584,
+        "exact_match": 0.4465,
+        "prop_f1": 0.4775,
+        "soft_prop_f1": 0.5543,
+        "unique_prop_f1": 0.3027,
+        "prop_rename_coverage": 0.9023,
+        "rename_coverage": 0.9575,
         "runtime_load_parity_rate": 1.0,
         "zero_token_assets": 0,
-        "mean_wall_s": 26.0,
-        "repair_calls": 73,
+        "mean_wall_s": 23.7,
+        "repair_calls": 66,
         "strict_valid_rate": 1.0,
         "rename_check_passed": 42
       },
       "by_split": {
-        "v0": { "vF1": 0.5267, "soft_vF1": 0.5751, "exact_match": 0.4538, "prop_f1": 0.4545, "soft_prop_f1": 0.5152, "unique_prop_f1": 0.3188, "rename_coverage": 0.9561 },
-        "dev_unseen": { "vF1": 0.3097, "soft_vF1": 0.3699, "exact_match": 0.2027, "prop_f1": 0.281, "soft_prop_f1": 0.4352, "unique_prop_f1": 0.2012, "rename_coverage": 0.9567 },
-        "v2_archetypes": { "vF1": 0.7292, "soft_vF1": 0.7415, "exact_match": 0.5858, "rename_coverage": 0.9588 }
+        "v0": {
+          "vF1": 0.5267,
+          "soft_vF1": 0.5751,
+          "exact_match": 0.4538,
+          "prop_f1": 0.4545,
+          "soft_prop_f1": 0.5152,
+          "unique_prop_f1": 0.3188,
+          "rename_coverage": 0.9561
+        },
+        "dev_unseen": {
+          "vF1": 0.3097,
+          "soft_vF1": 0.3699,
+          "exact_match": 0.2027,
+          "prop_f1": 0.281,
+          "soft_prop_f1": 0.4352,
+          "unique_prop_f1": 0.2012,
+          "rename_coverage": 0.9567
+        },
+        "v2_archetypes": {
+          "vF1": 0.7292,
+          "soft_vF1": 0.7415,
+          "exact_match": 0.5858,
+          "rename_coverage": 0.9588
+        }
       }
     }
   },
@@ -156,16 +235,55 @@
     "browser_passed": 24,
     "errors": 0,
     "grounded": 2360,
-    "renamed": 2272,
+    "renamed": 2273,
     "unobserved": 8,
-    "rename_coverage": 0.9627,
+    "rename_coverage": 0.9631,
     "family_macro_rename_coverage": 0.9669,
-    "exact_match": 0.45,
-    "subtoken_f1": 0.5245,
+    "exact_match": 0.4538,
+    "subtoken_f1": 0.5333,
     "by_profile": {
-      "minified": { "rename_coverage": 0.9624, "exact_match": 0.4364, "subtoken_f1": 0.5195 },
-      "compiled": { "rename_coverage": 0.9643, "exact_match": 0.44, "subtoken_f1": 0.5222 },
-      "obfuscated": { "rename_coverage": 0.9611, "exact_match": 0.4784, "subtoken_f1": 0.5332, "unobserved": 0 }
+      "minified": {
+        "rename_coverage": 0.9612,
+        "exact_match": 0.4424,
+        "subtoken_f1": 0.5292
+      },
+      "compiled": {
+        "rename_coverage": 0.9679,
+        "exact_match": 0.4435,
+        "subtoken_f1": 0.5344
+      },
+      "obfuscated": {
+        "rename_coverage": 0.9597,
+        "exact_match": 0.4798,
+        "subtoken_f1": 0.5368,
+        "unobserved": 0
+      }
     }
+  },
+  "wave": "v13f-architect-cluster-rl",
+  "bench_v2_51": {
+    "strict_valid_maps": "51/51",
+    "rename_check_passed": "51/51",
+    "runtime_load_parity": "51/51",
+    "chrome_behavioral_parity": "32/32",
+    "rename_coverage": 0.9524,
+    "vF1": 0.5409,
+    "soft_vF1": 0.5648,
+    "vf1_given_renamed": 0.568,
+    "exact_match": 0.4094,
+    "prop_f1": 0.3144,
+    "soft_prop_f1": 0.3442,
+    "unique_prop_f1": 0.4013,
+    "oss_spa_native_vF1": 0.53
+  },
+  "architect_unseen_79": {
+    "cases": 79,
+    "valid_rate": 0.7848,
+    "mean_reward": 0.4269,
+    "mean_ari": 0.3985,
+    "mean_v_measure": 0.5352,
+    "mean_path_f1": 0.4118,
+    "spa_path_f1": 0.6718,
+    "mean_latency_s": 0.963
   }
 }
