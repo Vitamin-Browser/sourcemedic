@@ -938,41 +938,91 @@ export class StructuralRestorer {
 
     const liftedCode = prep.lifted_code;
     let modules = [...listOr(own(prep, 'modules'))];
+    const unitSpans = or(own(prep, 'unit_spans'), {});
+    const validUnitIds = new Set(Object.keys(unitSpans));
     const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
     const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
     const bundleStem = deriveBundleStem(filename);
 
     // If a Phase-1 locked `modulePlan` was provided (from `/v1/skeleton`), pin the exact module
-    // paths and summaries so Phase-2 healing has ZERO filename drift against the skeleton tree!
+    // groupings (including Architect merges/splits), paths, and summaries so Phase-2 healing has
+    // ZERO filename or layout drift against the skeleton tree!
     const lockedEntries = Array.isArray(modulePlan) ? modulePlan
       : (isDict(modulePlan) && Array.isArray(modulePlan.modules) ? modulePlan.modules : null);
     let hasLockedPlan = false;
     if (lockedEntries && lockedEntries.length) {
-      const byLockedId = new Map(lockedEntries.filter((e) => e && e.id).map((e) => [pyStr(e.id), e]));
       const usedLocked = new Set();
-      modules = modules.map((m) => {
-        let hit = byLockedId.get(pyStr(m.id));
-        if (!hit && Array.isArray(m.unitIds) && m.unitIds.length) {
-          const mSet = new Set(m.unitIds);
-          let bestOverlap = 0;
-          for (const cand of lockedEntries) {
-            if (!Array.isArray(cand?.unitIds) || !cand.unitIds.length) continue;
+      const lockedWithUnits = lockedEntries.filter(
+        (e) => e && isStr(e.path) && truthy(pyStrip(e.path)) && Array.isArray(e.unitIds) && e.unitIds.some((u) => validUnitIds.has(u)),
+      );
+      if (lockedWithUnits.length) {
+        const assignedUids = new Set();
+        const rebuilt = [];
+        for (let i = 0; i < lockedWithUnits.length; i++) {
+          const entry = lockedWithUnits[i];
+          const uids = [];
+          for (const u of entry.unitIds) {
+            if (validUnitIds.has(u) && !assignedUids.has(u)) {
+              assignedUids.add(u);
+              uids.push(u);
+            }
+          }
+          if (!uids.length) continue;
+          const mid = isStr(entry.id) && truthy(pyStrip(entry.id)) ? pyStrip(entry.id) : `mod_${i}`;
+          const lockedSum = (isStr(entry.summary) && truthy(pyStrip(entry.summary))) ? pyStrip(entry.summary) : null;
+          rebuilt.push({
+            id: mid,
+            path: sanitizeModulePath(pyStrip(entry.path), { ext: targetExt, fallbackName: mid, usedPaths: usedLocked }),
+            summary: lockedSum,
+            library: Boolean(entry.library),
+            unitIds: uids,
+            exports: Array.isArray(entry.exports) ? entry.exports : [],
+            strings: Array.isArray(entry.strings) ? entry.strings : [],
+            latentTypes: Array.isArray(entry.latentTypes) ? entry.latentTypes : [],
+            _lockedPath: true,
+            ...(lockedSum ? { _lockedSummary: true } : {}),
+          });
+        }
+        // Preserve any prep units not listed in the locked plan (e.g. top-level units added by prepare).
+        for (const origMod of modules) {
+          const extras = (origMod.unitIds || []).filter((u) => validUnitIds.has(u) && !assignedUids.has(u));
+          if (!extras.length) continue;
+          const origSet = new Set(origMod.unitIds || []);
+          let bestTarget = null;
+          let bestOv = 0;
+          for (const rm of rebuilt) {
             let ov = 0;
-            for (const u of cand.unitIds) if (mSet.has(u)) ov++;
-            if (ov > bestOverlap) { bestOverlap = ov; hit = cand; }
+            for (const u of rm.unitIds) if (origSet.has(u)) ov++;
+            if (ov > bestOv) { bestOv = ov; bestTarget = rm; }
+          }
+          if (bestTarget && !bestTarget.library) {
+            bestTarget.unitIds.push(...extras);
+            extras.forEach((u) => assignedUids.add(u));
+          } else {
+            rebuilt.push({ ...origMod, unitIds: extras });
+            extras.forEach((u) => assignedUids.add(u));
           }
         }
-        if (hit && isStr(hit.path) && truthy(pyStrip(hit.path))) {
+        if (rebuilt.length) {
+          modules = rebuilt;
           hasLockedPlan = true;
-          return {
-            ...m,
-            path: sanitizeModulePath(pyStrip(hit.path), { ext: targetExt, fallbackName: m.id, usedPaths: usedLocked }),
-            summary: (isStr(hit.summary) && truthy(pyStrip(hit.summary))) ? pyStrip(hit.summary) : m.summary,
-            _lockedPath: true,
-          };
         }
-        return m;
-      });
+      } else {
+        const byLockedId = new Map(lockedEntries.filter((e) => e && e.id).map((e) => [pyStr(e.id), e]));
+        modules = modules.map((m) => {
+          const hit = byLockedId.get(pyStr(m.id));
+          if (hit && isStr(hit.path) && truthy(pyStrip(hit.path))) {
+            hasLockedPlan = true;
+            return {
+              ...m,
+              path: sanitizeModulePath(pyStrip(hit.path), { ext: targetExt, fallbackName: m.id, usedPaths: usedLocked }),
+              summary: (isStr(hit.summary) && truthy(pyStrip(hit.summary))) ? pyStrip(hit.summary) : m.summary,
+              _lockedPath: true,
+            };
+          }
+          return m;
+        });
+      }
     }
 
     // Phase-1 Module Architect: run only when no locked skeleton plan was supplied.
@@ -989,19 +1039,44 @@ export class StructuralRestorer {
       }
     }
     const modById = D();
-    for (const m of modules) put(modById, pyStr(m.id), m);
-    const clusters = [...listOr(own(prep, 'clusters'))];
+    const unitToMod = new Map();
+    for (const m of modules) {
+      put(modById, pyStr(m.id), m);
+      for (const uid of listOr(own(m, 'unitIds'))) unitToMod.set(pyStr(uid), m);
+    }
+    const resolveModForUnits = (uids, fallbackMid) => {
+      const counts = new Map();
+      let best = null;
+      let bestN = 0;
+      for (const uid of listOr(uids)) {
+        const m = unitToMod.get(pyStr(uid));
+        if (!m) continue;
+        const n = (counts.get(m) || 0) + 1;
+        counts.set(m, n);
+        if (n > bestN) { bestN = n; best = m; }
+      }
+      return best || own(modById, pyStr(fallbackMid ?? '')) || null;
+    };
+    const clusters = listOr(own(prep, 'clusters')).map((c) => {
+      const resolved = resolveModForUnits(own(c, 'unitIds'), own(c, 'moduleId'));
+      return resolved ? { ...c, moduleId: resolved.id } : { ...c };
+    });
     const packsByCid = D();
     for (const p of listOr(own(prep, 'cluster_packs'))) {
       const mid = pyStr(own(dictOr(own(p, 'module')), 'id') ?? '');
-      const updatedMod = own(modById, mid);
+      const pkUids = listOr(own(p, 'units')).map((u) => own(u, 'unit_id')).filter(Boolean);
+      const updatedMod = resolveModForUnits(pkUids, mid);
       const packCopy = { ...p };
       if (updatedMod && isDict(packCopy.module)) {
-        packCopy.module = { ...packCopy.module, path: updatedMod.path, summary: updatedMod.summary ?? packCopy.module.summary ?? null };
+        packCopy.module = {
+          ...packCopy.module,
+          id: updatedMod.id,
+          path: updatedMod.path,
+          summary: updatedMod.summary ?? packCopy.module.summary ?? null,
+        };
       }
       put(packsByCid, p.cluster_id, packCopy);
     }
-    const unitSpans = or(own(prep, 'unit_spans'), {});
     const typeRegistry = or(own(prep, 'type_registry'), { types: {} });
 
     // Pre-count how many units share each emitted name so cross-file bare-name fallbacks never mix
@@ -1754,6 +1829,7 @@ export class StructuralRestorer {
         const modRec = own(modById, pyStr(own(dictOr(own(pack, 'module')), 'id') ?? null));
         for (const [key, field] of [['module_path', 'path'], ['module_summary', 'summary']]) {
           if (field === 'path' && modRec?._lockedPath) continue;
+          if (field === 'summary' && modRec?._lockedSummary) continue;
           if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) {
             modRec[field] = field === 'path'
               ? sanitizeModulePath(pyStrip(parsed[key]), { ext: targetExt, fallbackName: modRec.id })

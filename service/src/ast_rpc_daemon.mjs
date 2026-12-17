@@ -17,7 +17,15 @@ import { buildShippedMap, buildReadableMap, checkNativeMap, libraryModuleMap, bu
 import { BundleContextEngine, detectWebpackRuntimeRole } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
-import { deriveBundleStem, sanitizeModulePath } from './module_architect.mjs';
+import {
+  ARCHITECT_RESPONSE_SCHEMA,
+  applyArchitectPlan,
+  applyPriorModulePlan,
+  buildArchitectMessages,
+  deriveBundleStem,
+  rebuildSkeletonModule,
+  sanitizeModulePath,
+} from './module_architect.mjs';
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { verifyContributionRpc } from './contribution_verifier.mjs';
@@ -360,6 +368,7 @@ export async function dispatch(method, params = {}) {
       };
       const used = new Set();
       const modules = [];
+      const unitSnippets = {};
       for (let i = 0; i < rawMods.length; i++) {
         const m = rawMods[i];
         const parts = [];
@@ -369,7 +378,9 @@ export async function dispatch(method, params = {}) {
           if (!u || !Number.isInteger(u.start) || !Number.isInteger(u.end) || u.end <= u.start) continue;
           const piece = liftedCode.slice(u.start, u.end);
           if (piece.trim()) {
-            parts.push(prettySlice(piece));
+            const formatted = prettySlice(piece);
+            parts.push(formatted);
+            unitSnippets[uid] = formatted;
             slots.push({ unitId: uid, name: u.name || '', start: u.start, end: u.end });
           }
         }
@@ -436,6 +447,7 @@ export async function dispatch(method, params = {}) {
         filename,
         bundle_stem: bundleStem,
         modules,
+        unit_snippets: unitSnippets,
         lifted_code: liftedCode,
         stats: {
           module_count: modules.length,
@@ -443,6 +455,57 @@ export async function dispatch(method, params = {}) {
           lifted_chars: liftedCode.length,
         },
       };
+    }
+    case 'architect-messages': {
+      const filename = String(params.filename || 'app.js');
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = String(params.ext || (extMatch ? `.${extMatch[1].toLowerCase()}` : '.js'));
+      const bundleStem = params.bundle_stem !== undefined ? String(params.bundle_stem) : deriveBundleStem(filename);
+      const messages = buildArchitectMessages(params.modules || [], {
+        filename,
+        pageUrl: String(params.page_url || ''),
+        domSummary: String(params.dom_summary || ''),
+        bundleStem,
+        ext: targetExt,
+        subsystemDir: String(params.subsystem_dir || ''),
+        siblingBundles: Array.isArray(params.sibling_bundles) ? params.sibling_bundles : [],
+      });
+      return { ok: true, messages, schema: ARCHITECT_RESPONSE_SCHEMA, bundle_stem: bundleStem, ext: targetExt };
+    }
+    case 'architect-apply': {
+      const filename = String(params.filename || 'app.js');
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = String(params.ext || (extMatch ? `.${extMatch[1].toLowerCase()}` : '.js'));
+      const used = new Set(Array.isArray(params.used_paths) ? params.used_paths : []);
+      const list = Array.isArray(params.modules) ? params.modules : [];
+      const plan = params.plan && typeof params.plan === 'object' ? params.plan : null;
+      if (!plan || !plan.rename || typeof plan.rename !== 'object') {
+        return { ok: true, applied: false, modules: list };
+      }
+      const updated = applyArchitectPlan(list, plan, {
+        ext: targetExt,
+        bundleStem: String(params.bundle_stem || ''),
+        usedPaths: new Set(used),
+      });
+      const out = updated.map((m, idx) => {
+        const next = {
+          ...m,
+          id: `mod_${idx}`,
+          path: m.library
+            ? (used.has(m.path) ? sanitizeModulePath(m.path, { ext: targetExt, usedPaths: used }) : (used.add(m.path), m.path))
+            : sanitizeModulePath(m.path, { ext: targetExt, fallbackName: `module-${idx}`, usedPaths: used }),
+        };
+        return params.unit_snippets ? rebuildSkeletonModule(next, { filename, unitSnippets: params.unit_snippets }) : next;
+      });
+      return { ok: true, applied: true, modules: out, used_paths: [...used] };
+    }
+    case 'architect-prior': {
+      const filename = String(params.filename || 'app.js');
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = String(params.ext || (extMatch ? `.${extMatch[1].toLowerCase()}` : '.js'));
+      const used = new Set(Array.isArray(params.used_paths) ? params.used_paths : []);
+      const res = applyPriorModulePlan(params.modules || [], params.prior_plan || [], { ext: targetExt, usedPaths: used });
+      return { ok: true, ...res, used_paths: [...used] };
     }
     case 'structural-prepare': {
       const shipped = String(params.code || '');
@@ -1144,7 +1207,32 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   let outModules = [];
   const typeMap = (params.type_registry || {}).types || {};
   if (rawModules.length <= 1) {
-    outModules = [{ path: rawModules[0]?.path || fallbackPath, code: finalCode, id: rawModules[0]?.id || 'mod_0' }];
+    const only = rawModules[0] || null;
+    const slots = [];
+    for (const uid of (only?.unitIds || [])) {
+      const w = where[uid];
+      const sp = params.unit_spans?.[uid];
+      if (!w) continue;
+      slots.push({
+        unitId: uid,
+        name: sp?.name || '',
+        displayStart: at(w.start),
+        displayEnd: at(w.end),
+        ...(Number.isInteger(sp?.shipped_start) && Number.isInteger(sp?.shipped_end)
+          ? { start: sp.shipped_start, end: sp.shipped_end }
+          : {}),
+      });
+    }
+    outModules = [{
+      id: only?.id || 'mod_0',
+      path: only?.path || fallbackPath,
+      parentAsset: filename,
+      summary: only?.summary || null,
+      code: finalCode,
+      lineCount: finalCode.split('\n').length,
+      charCount: finalCode.length,
+      ...(slots.length ? { slots } : {}),
+    }];
   } else {
     const slice = (start, end) => displayCode.slice(at(start), at(end));
     const owned = new Set();
@@ -1271,7 +1359,16 @@ function finishAssembly(params, prepared, propertyEdits, props) {
           eSlices.push({ genStart: eCode.length, text, rawStart: es.rs + lead, rawEnd: es.rs + lead + text.length });
           eCode += text;
         }
-        outModules.push({ id: 'mod_entry', path: fallbackPath, code: eCode, _slices: eSlices });
+        outModules.push({
+          id: 'mod_entry',
+          path: fallbackPath,
+          parentAsset: filename,
+          summary: null,
+          code: eCode,
+          lineCount: eCode.split('\n').length,
+          charCount: eCode.length,
+          _slices: eSlices,
+        });
       }
     }
     // Preserve clean, parseable per-module workspace views (`splitModules`) WITH exact `slots`
@@ -1284,7 +1381,17 @@ function finishAssembly(params, prepared, propertyEdits, props) {
     const allParseCleanly = outModules.length > 1 && outModules.every((m) => m.library || safeParseAst(m.code));
     const splitWorkspaceModules = allParseCleanly ? outModules.map((m) => ({ ...m })) : null;
     if (!allParseCleanly || ((slicedNestedUnit || isEsmModule) && !hasLibrary)) {
-      outModules = [{ id: 'mod_0', path: fallbackPath, parentAsset: filename, code: finalCode, lineCount: finalCode.split('\n').length, charCount: finalCode.length }];
+      const single = outModules.length === 1 ? outModules[0] : null;
+      outModules = [{
+        id: single?.id || 'mod_0',
+        path: single?.path || fallbackPath,
+        parentAsset: filename,
+        ...(single?.summary ? { summary: single.summary } : {}),
+        ...(Array.isArray(single?.slots) && single.slots.length ? { slots: single.slots } : {}),
+        code: finalCode,
+        lineCount: finalCode.split('\n').length,
+        charCount: finalCode.length,
+      }];
     } else if (outModules.length > 1) {
       for (const m of outModules) {
         if (!m.library && m._slices?.length) {

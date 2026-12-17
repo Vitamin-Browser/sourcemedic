@@ -19,7 +19,7 @@ import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
-import { applyPriorModulePlan, deriveBundleStem, runModuleArchitect } from './module_architect.mjs';
+import { applyPriorModulePlan, deriveBundleStem, rebuildSkeletonModule, runModuleArchitect } from './module_architect.mjs';
 import {
   PyError, has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
@@ -663,12 +663,17 @@ export class MapService {
         });
         if (arch.applied && arch.modules.length) {
           const carriedMods = modules.filter((m) => m.library || m._carriedForward);
-          modules = [...carriedMods, ...arch.modules].map((m, i) => ({ ...m, id: m.id || `mod_${i}` }));
+          // Re-index combined modules sequentially so carried/library IDs never collide with Architect's mod_0..N.
+          modules = [...carriedMods, ...arch.modules].map((m, i) => ({ ...m, id: `mod_${i}` }));
           architectApplied = true;
         }
       }
+      if (architectApplied && skel?.unit_snippets) {
+        modules = modules.map((m) => rebuildSkeletonModule(m, { filename, unitSnippets: skel.unit_snippets }));
+      }
       for (const m of modules) {
         if (m?._carriedForward) delete m._carriedForward;
+        if (m?._planMutated) delete m._planMutated;
         if (m?.path) siteUsedPaths.add(m.path);
       }
       results.push({
@@ -678,7 +683,10 @@ export class MapService {
         architect_applied: architectApplied,
         carried_forward: carriedForward,
         modules,
-        stats: skel?.stats || {},
+        stats: {
+          ...(skel?.stats || {}),
+          module_count: modules.length,
+        },
       });
     }
     if (Array.isArray(body.assets)) {

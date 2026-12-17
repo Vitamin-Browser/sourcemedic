@@ -1,7 +1,16 @@
 import type { ExtractedSources, MapInput, MapResult, PageContext, createClient } from './index.js';
 export { extractSources } from './index.js';
 
-export type AppAsset = { path: string; code: string; url?: string; sourcemap?: string; inline?: boolean; inlineIndex?: number };
+export type AppAsset = {
+  path: string;
+  code: string;
+  url?: string;
+  sourcemap?: string;
+  inline?: boolean;
+  inlineIndex?: number;
+  modulePlan?: Record<string, unknown>[] | { modules: Record<string, unknown>[] };
+  priorityModuleId?: string;
+};
 export type Collected = {
   assets: AppAsset[];
   skipped: { path?: string; url?: string; reason: string }[];

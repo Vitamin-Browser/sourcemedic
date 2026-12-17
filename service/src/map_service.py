@@ -49,6 +49,8 @@ ALLOWED_MAP_FIELDS = frozenset({
     "cluster_mode",
     "prior",
     "index",
+    "module_plan",
+    "priority_module_id",
 })
 INDEX_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$")
 
@@ -243,6 +245,10 @@ def validate_map_request(body: dict[str, Any]) -> None:
                     raise BadRequestError("page_ref_dom_must_be_object")
             elif not isinstance(page[k], str):
                 raise BadRequestError(f"page_{k}_must_be_string")
+    if "priority_module_id" in body and body["priority_module_id"] is not None and not isinstance(body["priority_module_id"], str):
+        raise BadRequestError("priority_module_id_must_be_string")
+    if "module_plan" in body and body["module_plan"] is not None and not isinstance(body["module_plan"], (list, dict)):
+        raise BadRequestError("module_plan_must_be_array_or_object")
     if "function_probes" in body:
         probes = body["function_probes"]
         if not isinstance(probes, list) or not all(
@@ -363,7 +369,10 @@ class MapService:
                 )
                 restored = restorer.restore_app(
                     [{"code": requests[i]["code"], "filename": str(requests[i].get("filename") or "app.js"),
-                      "prior": requests[i].get("prior"), "verify_parity": bool(requests[i].get("verify_parity")),
+                      "prior": requests[i].get("prior"),
+                      "module_plan": requests[i].get("module_plan"),
+                      "priority_module_id": requests[i].get("priority_module_id"),
+                      "verify_parity": bool(requests[i].get("verify_parity")),
                       "parity_harness": requests[i].get("parity_harness"), "function_probes": requests[i].get("function_probes")}
                      for i in recover],
                     page=body.get("page"), screenshot_path=shot_path, screenshot_data_url=body.get("screenshot_data_url"),
@@ -380,7 +389,19 @@ class MapService:
                 filename = str(req.get("filename") or "app.js")
                 base = {"schema_version": MAP_SCHEMA_VERSION, "filename": filename, "model": MODEL_ALIAS}
                 if res.get("ok") and res.get("source_map") and (res.get("verification") or {}).get("source_map") == "passed":
-                    mods = [{"id": m.get("id"), "virtualPath": m.get("path")} for m in (res.get("modules") or [])]
+                    mods = [
+                        {
+                            "id": m.get("id"),
+                            "virtualPath": m.get("path"),
+                            "summary": m.get("summary"),
+                            "parentAsset": m.get("parentAsset") or filename,
+                            "lineCount": m.get("lineCount"),
+                            "charCount": m.get("charCount"),
+                            **({"code": m["code"]} if isinstance(m.get("code"), str) else {}),
+                            **({"slots": m["slots"]} if isinstance(m.get("slots"), list) else {}),
+                        }
+                        for m in (res.get("modules") or [])
+                    ]
                     results[i] = {**base, "ok": True, "origin": "recovered", "source_map": res["source_map"],
                                   "report": res.get("source_map_report") or {}, "verification": res.get("verification") or {},
                                   "stats": res.get("stats") or {}, "provenance": dict(self.provenance),
@@ -467,6 +488,8 @@ class MapService:
                         parity_harness=str(body.get("parity_harness") or ""),
                         function_probes=body.get("function_probes") or [],
                         prior=body.get("prior"),
+                        module_plan=body.get("module_plan"),
+                        priority_module_id=body.get("priority_module_id"),
                     )
                 finally:
                     if shot_path:
@@ -476,7 +499,19 @@ class MapService:
                             pass
 
                 if res.get("ok") and res.get("source_map") and (res.get("verification") or {}).get("source_map") == "passed":
-                    mods = [{"id": m.get("id"), "virtualPath": m.get("path")} for m in (res.get("modules") or [])]
+                    mods = [
+                        {
+                            "id": m.get("id"),
+                            "virtualPath": m.get("path"),
+                            "summary": m.get("summary"),
+                            "parentAsset": m.get("parentAsset") or filename,
+                            "lineCount": m.get("lineCount"),
+                            "charCount": m.get("charCount"),
+                            **({"code": m["code"]} if isinstance(m.get("code"), str) else {}),
+                            **({"slots": m["slots"]} if isinstance(m.get("slots"), list) else {}),
+                        }
+                        for m in (res.get("modules") or [])
+                    ]
                     return finish({
                         "ok": True,
                         "origin": "recovered",
@@ -510,8 +545,117 @@ class MapService:
         attempts.append({"origin": "normalized", "error": fallback.get("error") or (fallback.get("report") or {}).get("error")})
         return finish({"ok": False, "error": "no_source_map", "attempts": attempts})
 
+    def skeleton_asset(self, body: dict[str, Any], rpc: Any = None) -> dict[str, Any]:
+        """Fast Phase-1 structural skeleton (`POST /v1/skeleton`) matching Node `MapService.skeletonAsset`."""
+        t0 = time.monotonic()
+        if not isinstance(body, dict):
+            raise BadRequestError("body must be a JSON object")
+        assets = body["assets"] if isinstance(body.get("assets"), list) else [{"code": body.get("code"), "filename": body.get("filename")}]
+        if not assets or not all(isinstance(a, dict) and isinstance(a.get("code"), str) and a["code"].strip() for a in assets):
+            raise BadRequestError("code or assets must be nonempty")
+        if rpc is None:
+            from node_rpc_pool import get_rpc_pool
+            rpc = get_rpc_pool()
+        use_architect = body.get("architect") is not False and not self.mock_mode
+        client = None
+        if use_architect:
+            try:
+                client = self.get_client()
+            except Exception:
+                client = None
+        page = body.get("page") if isinstance(body.get("page"), dict) else None
+        all_filenames = [str(a.get("filename") or "app.js") for a in assets]
+        site_used_paths: list[str] = []
+        results: list[dict[str, Any]] = []
+        for idx, a in enumerate(assets):
+            filename = all_filenames[idx]
+            sibling_bundles = [f for j, f in enumerate(all_filenames) if j != idx]
+            skel = rpc.call("structural-skeleton", {
+                "code": a["code"],
+                "filename": filename,
+                "html": str((page or {}).get("html") or ""),
+                "ref_dom": (page or {}).get("ref_dom"),
+                "rebalance": body.get("rebalance") is not False,
+                "max_units_per_module": body.get("max_units_per_module"),
+                "max_chars_per_module": body.get("max_chars_per_module"),
+            })
+            modules = list(skel.get("modules") or [])
+            prior_plan = a.get("prior_module_plan") if isinstance(a.get("prior_module_plan"), list) else (
+                body.get("prior_module_plan") if isinstance(body.get("prior_module_plan"), list) and len(assets) == 1 else None
+            )
+            carried_forward = 0
+            if prior_plan and modules:
+                carried = rpc.call("architect-prior", {
+                    "modules": modules,
+                    "prior_plan": prior_plan,
+                    "filename": filename,
+                    "used_paths": site_used_paths,
+                })
+                modules = list(carried.get("modules") or modules)
+                carried_forward = int(carried.get("matchedCount") or 0)
+                site_used_paths = list(carried.get("used_paths") or site_used_paths)
+            architect_applied = False
+            unmatched = [m for m in modules if not m.get("library") and not m.get("_carriedForward")]
+            if client is not None and unmatched and (len(modules) > 1 or carried_forward > 0):
+                arch_req = rpc.call("architect-messages", {
+                    "modules": unmatched,
+                    "filename": filename,
+                    "page_url": str((page or {}).get("url") or ""),
+                    "dom_summary": str((page or {}).get("html") or "")[:1200],
+                    "sibling_bundles": sibling_bundles,
+                })
+                if arch_req.get("ok") and arch_req.get("messages"):
+                    try:
+                        samples = client.sample_json(
+                            messages=arch_req["messages"],
+                            json_schema=arch_req.get("schema"),
+                            temperature=0.1,
+                            max_tokens=2400,
+                            num_samples=1,
+                        )
+                        first = samples[0] if samples else {}
+                        plan = first.get("parsed") if isinstance(first, dict) else None
+                        if isinstance(plan, dict) and isinstance(plan.get("rename"), dict):
+                            applied = rpc.call("architect-apply", {
+                                "modules": unmatched,
+                                "plan": plan,
+                                "filename": filename,
+                                "used_paths": site_used_paths,
+                                "unit_snippets": skel.get("unit_snippets"),
+                            })
+                            if applied.get("applied") and applied.get("modules"):
+                                carried_mods = [m for m in modules if m.get("library") or m.get("_carriedForward")]
+                                modules = [{**m, "id": f"mod_{i}"} for i, m in enumerate([*carried_mods, *applied["modules"]])]
+                                site_used_paths = list(applied.get("used_paths") or site_used_paths)
+                                architect_applied = True
+                    except Exception:
+                        pass
+            for m in modules:
+                m.pop("_carriedForward", None)
+                m.pop("_planMutated", None)
+                if m.get("path") and m["path"] not in site_used_paths:
+                    site_used_paths.append(m["path"])
+            stats = dict(skel.get("stats") or {})
+            stats["module_count"] = len(modules)
+            results.append({
+                "ok": bool(skel.get("ok")),
+                "filename": filename,
+                "bundle_stem": skel.get("bundle_stem") or "",
+                "architect_applied": architect_applied,
+                "carried_forward": carried_forward,
+                "modules": modules,
+                "stats": stats,
+            })
+        latency_ms = round((time.monotonic() - t0) * 1000, 2)
+        if isinstance(body.get("assets"), list):
+            return {"ok": all(r.get("ok") for r in results), "results": results, "latency_ms": latency_ms}
+        return {**results[0], "latency_ms": latency_ms}
 
-APP_ASSET_FIELDS = frozenset({"code", "filename", "sourcemap", "prior", "verify_parity", "parity_harness", "function_probes"})
+
+APP_ASSET_FIELDS = frozenset({
+    "code", "filename", "sourcemap", "prior", "module_plan", "priority_module_id",
+    "verify_parity", "parity_harness", "function_probes",
+})
 _INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
 _NON_JS_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?(?!(?:module|text/javascript|application/javascript)\b)[^"'\s>]+""", re.IGNORECASE)
 

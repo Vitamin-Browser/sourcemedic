@@ -191,3 +191,98 @@ test('structural-skeleton RPC and MapService.skeletonAsset return clean multi-mo
     assert.ok(carriedSkel.modules.some((m) => m.path === entry.path), `carried path ${entry.path} kept across deploy`);
   }
 });
+
+test('runModuleArchitect works with real ModelClient sampleJson interface and skeleton rebuilds code/slots after merge and split', async () => {
+  const twoGroupBundle = `
+    (function() {
+      function p1(x) { console.log("player-seek", "captions-track"); return p2(x + 1); }
+      function p2(y) { console.log("player-volume", "captions-track"); return y * 2; }
+      function f1(z) { console.log("feed-card", "recommendations-grid"); return f2(z); }
+      function f2(w) { console.log("feed-card", "recommendations-sort"); return w.filter(Boolean); }
+      window.Player = { seek: p1, volume: p2 };
+      window.Feed = { render: f1, filter: f2 };
+    })();
+  `;
+  // Force 2 initial modules by using a tiny max_units_per_module, then have sampleJson split/rename.
+  const baseSkel = await dispatch('structural-skeleton', {
+    code: twoGroupBundle,
+    filename: 'dist/youtube/base.js',
+    max_units_per_module: 2,
+    max_chars_per_module: 400,
+  });
+  assert.ok(baseSkel.modules.length >= 2, `expected >= 2 initial modules, got ${baseSkel.modules.length}`);
+  const firstMod = baseSkel.modules[0];
+  const secondMod = baseSkel.modules[1];
+  let sampleJsonCalls = 0;
+  const sampleJsonClient = {
+    async sampleJson({ messages, jsonSchema }) {
+      sampleJsonCalls += 1;
+      assert.ok(jsonSchema?.properties?.rename, 'Architect must pass ARCHITECT_RESPONSE_SCHEMA to sampleJson');
+      assert.match(messages[0].content, /SourceMedic Architect/);
+      return [{
+        parsed: {
+          rename: {
+            [firstMod.id]: { path: 'src/player/playback.js', summary: 'Combined playback and feed helper.' },
+          },
+          merge: [[firstMod.id, secondMod.id]],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const svc = new MapService({ getClient: async () => sampleJsonClient, mockMode: false });
+  const mergedSkel = await svc.skeletonAsset({
+    code: twoGroupBundle,
+    filename: 'dist/youtube/base.js',
+    max_units_per_module: 2,
+    max_chars_per_module: 400,
+  });
+  assert.equal(sampleJsonCalls, 1, 'runModuleArchitect must invoke ModelClient.sampleJson');
+  assert.equal(mergedSkel.architect_applied, true);
+  const mergedMod = mergedSkel.modules.find((m) => m.path === 'src/player/playback.js');
+  assert.ok(mergedMod, 'renamed merged module present');
+  const expectedMergedUids = [...firstMod.unitIds, ...secondMod.unitIds];
+  assert.equal(mergedMod.slots.length, expectedMergedUids.length, 'merged module slots include both merged modules');
+  for (const uid of expectedMergedUids) {
+    const uName = baseSkel.modules.flatMap((m) => m.slots).find((s) => s.unitId === uid)?.name;
+    if (uName) assert.ok(mergedMod.code.includes(uName), `rebuilt skeleton code contains merged unit ${uName}`);
+  }
+  assert.ok(mergedMod.code.includes('Combined playback and feed helper.'), 'rebuilt skeleton header includes updated summary');
+
+  // Single-module locked plan must preserve locked path, summary, and slots in Phase-2 recovery!
+  const singleBundle = 'function a(x) { return x + 1; }\nconsole.log(a(2));';
+  const singleSkel = await dispatch('structural-skeleton', { code: singleBundle, filename: 'dist/solo.js' });
+  assert.equal(singleSkel.modules.length, 1);
+  const singleLocked = [{
+    id: singleSkel.modules[0].id,
+    path: 'src/solo/locked-math.js',
+    summary: 'Locked single-module math helper.',
+    unitIds: singleSkel.modules[0].unitIds,
+  }];
+  const singleClient = {
+    async sampleJson() {
+      return [{
+        parsed: {
+          module_path: 'src/drifted/wrong.js',
+          module_summary: 'Drifted',
+          units: {},
+          type_names: {},
+          callee_hints: {},
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const singleSvc = new MapService({ getClient: async () => singleClient, mockMode: false });
+  const singleMapped = await singleSvc.mapAsset({
+    code: singleBundle,
+    filename: 'dist/solo.js',
+    cluster_mode: 'rename_manifest',
+    module_plan: singleLocked,
+  });
+  assert.equal(singleMapped.ok, true);
+  assert.equal(singleMapped.modules[0].virtualPath, 'src/solo/locked-math.js');
+  assert.equal(singleMapped.modules[0].summary, 'Locked single-module math helper.');
+  assert.ok(Array.isArray(singleMapped.modules[0].slots) && singleMapped.modules[0].slots.length > 0);
+});

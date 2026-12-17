@@ -361,6 +361,8 @@ class StructuralRestorer:
         parity_harness: str = "",
         function_probes: list[dict[str, Any]] | None = None,
         prior: dict[str, Any] | None = None,
+        module_plan: Any = None,
+        priority_module_id: str | None = None,
     ) -> dict[str, Any]:
         """Run whole-bundle structural restoration on `code` and build a validated Source Map v3.
 
@@ -368,8 +370,16 @@ class StructuralRestorer:
         new build did not change take their previous recovery when it verifies, without a model call.
         A lone asset is not closed: its exports and chunks may be used by code it does not see.
         """
-        ctx = self.recover_asset(code, filename=filename, page=page, screenshot_path=screenshot_path,
-                                 screenshot_data_url=screenshot_data_url, prior=prior)
+        ctx = self.recover_asset(
+            code,
+            filename=filename,
+            page=page,
+            screenshot_path=screenshot_path,
+            screenshot_data_url=screenshot_data_url,
+            prior=prior,
+            module_plan=module_plan,
+            priority_module_id=priority_module_id,
+        )
         if not ctx.get("ok"):
             return ctx
         assembled = self.rpc.call("structural-assemble", ctx["assemble"])
@@ -485,6 +495,8 @@ class StructuralRestorer:
                 screenshot_path=screenshot_path,
                 screenshot_data_url=screenshot_data_url,
                 prior=a.get("prior"),
+                module_plan=a.get("module_plan"),
+                priority_module_id=a.get("priority_module_id"),
                 prep=preps[i],
                 external_connected=dict(app_known_symbols),
                 external_callee_votes=ext_votes,
@@ -911,6 +923,8 @@ class StructuralRestorer:
         screenshot_data_url: str | None = None,
         prior: dict[str, Any] | None = None,
         prep: dict[str, Any] | None = None,
+        module_plan: Any = None,
+        priority_module_id: str | None = None,
         external_connected: dict[str, dict[str, Any]] | None = None,
         external_callee_votes: dict[str, list[dict[str, Any]]] | None = None,
         external_callee_votes_by_uid: dict[str, list[dict[str, Any]]] | None = None,
@@ -936,10 +950,158 @@ class StructuralRestorer:
 
         lifted_code = prep["lifted_code"]
         modules = list(prep.get("modules") or [])
-        mod_by_id = {m["id"]: m for m in modules}
-        clusters = list(prep.get("clusters") or [])
-        packs_by_cid = {p["cluster_id"]: dict(p) for p in (prep.get("cluster_packs") or [])}
         unit_spans = prep.get("unit_spans") or {}
+        valid_unit_ids = set(unit_spans.keys())
+        ext_m = re.search(r"\.(m?js|cjs|jsx|ts|tsx)$", filename, re.IGNORECASE)
+        target_ext = f".{ext_m.group(1).lower()}" if ext_m else ".js"
+
+        locked_entries = (
+            module_plan
+            if isinstance(module_plan, list)
+            else (module_plan.get("modules") if isinstance(module_plan, dict) and isinstance(module_plan.get("modules"), list) else None)
+        )
+        has_locked_plan = False
+        if locked_entries:
+            locked_with_units = [
+                e for e in locked_entries
+                if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].strip()
+                and isinstance(e.get("unitIds"), list) and any(u in valid_unit_ids for u in e["unitIds"])
+            ]
+            if locked_with_units:
+                assigned_uids: set[str] = set()
+                rebuilt: list[dict[str, Any]] = []
+                for idx, entry in enumerate(locked_with_units):
+                    uids = []
+                    for u in entry["unitIds"]:
+                        if u in valid_unit_ids and u not in assigned_uids:
+                            assigned_uids.add(u)
+                            uids.append(u)
+                    if not uids:
+                        continue
+                    mid = str(entry.get("id") or f"mod_{idx}").strip() or f"mod_{idx}"
+                    locked_sum = entry["summary"].strip() if isinstance(entry.get("summary"), str) and entry["summary"].strip() else None
+                    rebuilt.append({
+                        "id": mid,
+                        "path": entry["path"].strip(),
+                        "summary": locked_sum,
+                        "library": bool(entry.get("library")),
+                        "unitIds": uids,
+                        "exports": list(entry.get("exports") or []),
+                        "strings": list(entry.get("strings") or []),
+                        "latentTypes": list(entry.get("latentTypes") or []),
+                        "_lockedPath": True,
+                        **({"_lockedSummary": True} if locked_sum else {}),
+                    })
+                for orig_mod in modules:
+                    extras = [u for u in (orig_mod.get("unitIds") or []) if u in valid_unit_ids and u not in assigned_uids]
+                    if not extras:
+                        continue
+                    orig_set = set(orig_mod.get("unitIds") or [])
+                    best_target = None
+                    best_ov = 0
+                    for rm in rebuilt:
+                        ov = sum(1 for u in rm["unitIds"] if u in orig_set)
+                        if ov > best_ov:
+                            best_ov = ov
+                            best_target = rm
+                    if best_target and not best_target.get("library"):
+                        best_target["unitIds"].extend(extras)
+                    else:
+                        rebuilt.append({**orig_mod, "unitIds": extras})
+                    assigned_uids.update(extras)
+                if rebuilt:
+                    modules = rebuilt
+                    has_locked_plan = True
+            else:
+                by_locked_id = {str(e["id"]): e for e in locked_entries if isinstance(e, dict) and e.get("id")}
+                new_mods = []
+                for m in modules:
+                    hit = by_locked_id.get(str(m.get("id")))
+                    if hit and isinstance(hit.get("path"), str) and hit["path"].strip():
+                        has_locked_plan = True
+                        new_mods.append({
+                            **m,
+                            "path": hit["path"].strip(),
+                            "summary": hit["summary"].strip() if isinstance(hit.get("summary"), str) and hit["summary"].strip() else m.get("summary"),
+                            "_lockedPath": True,
+                        })
+                    else:
+                        new_mods.append(m)
+                modules = new_mods
+
+        # Phase-1 Module Architect (mirroring Node StructuralRestorer.recoverAsset).
+        if not has_locked_plan and len(modules) > 1 and self.client is not None and getattr(self, "enable_architect", True) is not False:
+            non_lib = [m for m in modules if not m.get("library")]
+            if non_lib and len(non_lib) <= 48:
+                arch_req = self.rpc.call("architect-messages", {
+                    "modules": modules,
+                    "filename": filename,
+                    "page_url": str((page or {}).get("url") or ""),
+                    "dom_summary": str((page or {}).get("html") or "")[:1200],
+                    "ext": target_ext,
+                })
+                if arch_req.get("ok") and arch_req.get("messages"):
+                    try:
+                        samples = self.client.sample_json(
+                            messages=arch_req["messages"],
+                            json_schema=arch_req.get("schema"),
+                            temperature=0.1,
+                            max_tokens=2400,
+                            num_samples=1,
+                        )
+                        first = samples[0] if samples else {}
+                        plan = first.get("parsed") if isinstance(first, dict) else None
+                        if isinstance(plan, dict) and isinstance(plan.get("rename"), dict):
+                            applied = self.rpc.call("architect-apply", {
+                                "modules": modules,
+                                "plan": plan,
+                                "filename": filename,
+                                "ext": target_ext,
+                            })
+                            if applied.get("applied") and applied.get("modules"):
+                                modules = list(applied["modules"])
+                    except Exception:
+                        pass
+
+        mod_by_id = {str(m["id"]): m for m in modules}
+        unit_to_mod: dict[str, dict[str, Any]] = {}
+        for m in modules:
+            for uid in (m.get("unitIds") or []):
+                unit_to_mod[str(uid)] = m
+
+        def _resolve_mod_for_units(uids: list[Any], fallback_mid: Any) -> dict[str, Any] | None:
+            counts: dict[str, int] = {}
+            best: dict[str, Any] | None = None
+            best_n = 0
+            for uid in (uids or []):
+                m = unit_to_mod.get(str(uid))
+                if not m:
+                    continue
+                mid = str(m["id"])
+                counts[mid] = counts.get(mid, 0) + 1
+                if counts[mid] > best_n:
+                    best_n = counts[mid]
+                    best = m
+            return best or mod_by_id.get(str(fallback_mid or ""))
+
+        clusters = []
+        for c in (prep.get("clusters") or []):
+            resolved = _resolve_mod_for_units(c.get("unitIds") or [], c.get("moduleId"))
+            clusters.append({**c, "moduleId": resolved["id"]} if resolved else dict(c))
+        packs_by_cid = {}
+        for p in (prep.get("cluster_packs") or []):
+            mid = str((p.get("module") or {}).get("id") or "")
+            pk_uids = [u.get("unit_id") for u in (p.get("units") or []) if isinstance(u, dict) and u.get("unit_id")]
+            updated_mod = _resolve_mod_for_units(pk_uids, mid)
+            pack_copy = dict(p)
+            if updated_mod and isinstance(pack_copy.get("module"), dict):
+                pack_copy["module"] = {
+                    **pack_copy["module"],
+                    "id": updated_mod["id"],
+                    "path": updated_mod.get("path"),
+                    "summary": updated_mod.get("summary") if updated_mod.get("summary") is not None else pack_copy["module"].get("summary"),
+                }
+            packs_by_cid[p["cluster_id"]] = pack_copy
         type_registry = prep.get("type_registry") or {"types": {}}
 
         # Pre-count how many units share each emitted name so cross-file bare-name fallbacks never
@@ -1147,7 +1309,10 @@ class StructuralRestorer:
                     known_connected[emitted] = entry_rec
 
         dirty: dict[str, dict[str, Any]] = {
-            c["id"]: {"priority": float(c.get("initialPriority", 0.0)), "inbox": list(external_inbox or [])}
+            c["id"]: {
+                "priority": float(c.get("initialPriority", 0.0)) + (1000.0 if priority_module_id and str(c.get("moduleId") or "") == str(priority_module_id) else 0.0),
+                "inbox": list(external_inbox or []),
+            }
             for c in clusters
         }
         visits: dict[str, int] = {}
@@ -1711,6 +1876,10 @@ class StructuralRestorer:
 
                 mod_rec = mod_by_id.get((pack.get("module") or {}).get("id"))
                 for key, field in (("module_path", "path"), ("module_summary", "summary")):
+                    if field == "path" and mod_rec and mod_rec.get("_lockedPath"):
+                        continue
+                    if field == "summary" and mod_rec and mod_rec.get("_lockedSummary"):
+                        continue
                     if mod_rec and isinstance(parsed.get(key), str) and parsed[key].strip():
                         mod_rec[field] = parsed[key].strip()
 

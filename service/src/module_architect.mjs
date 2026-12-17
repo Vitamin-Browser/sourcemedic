@@ -603,6 +603,43 @@ function parseJsonLoose(text) {
 async function callArchitectClient(client, messages, { maxTokens = 2048, schema = ARCHITECT_RESPONSE_SCHEMA } = {}) {
   if (!client) return '';
   try {
+    // Primary path: real SourceMedic `ModelClient` (`OpenAICompatibleClient`, `PiClient`, etc.)
+    if (typeof client.sampleJson === 'function') {
+      const samples = await client.sampleJson({
+        messages,
+        jsonSchema: schema,
+        temperature: 0.1,
+        maxTokens,
+        numSamples: 1,
+      });
+      const first = Array.isArray(samples) ? samples[0] : samples;
+      if (first && typeof first === 'object') {
+        const parsed = first.parsed && typeof first.parsed === 'object' && Object.keys(first.parsed).length
+          ? first.parsed
+          : (first.manifest && typeof first.manifest === 'object' && Object.keys(first.manifest).length ? first.manifest : null);
+        if (parsed) return JSON.stringify(parsed);
+        if (typeof first.raw === 'string' && first.raw.trim()) return first.raw;
+        if (typeof first.raw_text === 'string' && first.raw_text.trim()) return first.raw_text;
+      }
+      return '';
+    }
+    if (typeof client.sampleManifest === 'function') {
+      const samples = await client.sampleManifest({
+        messages,
+        jsonSchema: schema,
+        temperature: 0.1,
+        maxTokens,
+        numSamples: 1,
+      });
+      const first = Array.isArray(samples) ? samples[0] : samples;
+      if (first && typeof first === 'object') {
+        if (first.manifest && typeof first.manifest === 'object' && Object.keys(first.manifest).length) {
+          return JSON.stringify(first.manifest);
+        }
+        if (typeof first.raw === 'string' && first.raw.trim()) return first.raw;
+      }
+      return '';
+    }
     if (typeof client.generate === 'function') {
       const resp = await client.generate(messages, {
         maxTokens,
@@ -625,13 +662,17 @@ async function callArchitectClient(client, messages, { maxTokens = 2048, schema 
   return '';
 }
 
-function applyArchitectPlan(list, plan, { ext = '.js', usedPaths = new Set() } = {}) {
-  const byId = new Map(list.map((m) => [m.id, m]));
+export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', usedPaths = new Set() } = {}) {
+  const byId = new Map(list.map((m) => [m.id, {
+    ...m,
+    unitIds: [...(m.unitIds || [])],
+    ...(Array.isArray(m.slots) ? { slots: [...m.slots] } : {}),
+  }]));
   for (const [mid, info] of Object.entries(plan.rename || {})) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
     if (typeof info.path === 'string' && info.path.trim()) {
-      mod.path = sanitizeModulePath(info.path, { ext, bundleStem: '', fallbackName: mid, usedPaths });
+      mod.path = sanitizeModulePath(info.path, { ext, bundleStem, fallbackName: mid, usedPaths });
     }
     if (typeof info.summary === 'string' && info.summary.trim()) {
       mod.summary = info.summary.trim().slice(0, 200);
@@ -646,8 +687,26 @@ function applyArchitectPlan(list, plan, { ext = '.js', usedPaths = new Set() } =
     for (const uid of drop.unitIds) {
       if (!keep.unitIds.includes(uid)) keep.unitIds.push(uid);
     }
+    if (Array.isArray(keep.slots) || Array.isArray(drop.slots)) {
+      const seenSlot = new Set((keep.slots || []).map((s) => s?.unitId).filter(Boolean));
+      keep.slots = [...(keep.slots || [])];
+      for (const sl of (drop.slots || [])) {
+        if (!sl?.unitId || !seenSlot.has(sl.unitId)) {
+          if (sl?.unitId) seenSlot.add(sl.unitId);
+          keep.slots.push(sl);
+        }
+      }
+    }
+    keep.unitCount = keep.unitIds.length;
+    keep.charCount = (Number(keep.charCount) || 0) + (Number(drop.charCount) || 0);
     keep.exports = [...new Set([...(keep.exports || []), ...(drop.exports || [])])].sort();
     keep.strings = [...new Set([...(keep.strings || []), ...(drop.strings || [])])].slice(0, 10);
+    keep.latentTypes = [...new Set([...(keep.latentTypes || []), ...(drop.latentTypes || [])])];
+    keep.domTriggers = [...new Set([...(keep.domTriggers || []), ...(drop.domTriggers || [])])].slice(0, 6);
+    if (Array.isArray(keep.sampleUnits) || Array.isArray(drop.sampleUnits)) {
+      keep.sampleUnits = [...(keep.sampleUnits || []), ...(drop.sampleUnits || [])].slice(0, 6);
+    }
+    keep._planMutated = true;
     byId.delete(dropId);
   }
   for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
@@ -662,22 +721,68 @@ function applyArchitectPlan(list, plan, { ext = '.js', usedPaths = new Set() } =
       const uids = (Array.isArray(grp?.unit_ids) ? grp.unit_ids : []).filter((u) => origSet.has(u) && !assigned.has(u));
       if (!uids.length) continue;
       uids.forEach((u) => assigned.add(u));
+      const uidSet = new Set(uids);
+      const grpSlots = Array.isArray(orig.slots) ? orig.slots.filter((s) => uidSet.has(s?.unitId)) : undefined;
+      const grpSampleUnits = Array.isArray(orig.sampleUnits) ? orig.sampleUnits.filter((s) => uidSet.has(s?.id)) : undefined;
       newMods.push({
         ...orig,
         id: `${orig.id}_s${gIdx}`,
-        path: sanitizeModulePath(grp.path, { ext, bundleStem: '', fallbackName: `${orig.id}_${gIdx}`, usedPaths }),
+        path: sanitizeModulePath(grp.path, { ext, bundleStem, fallbackName: `${orig.id}_${gIdx}`, usedPaths }),
         summary: typeof grp.summary === 'string' && grp.summary.trim() ? grp.summary.trim().slice(0, 200) : orig.summary,
         unitIds: uids,
+        unitCount: uids.length,
+        ...(grpSlots !== undefined ? { slots: grpSlots } : {}),
+        ...(grpSampleUnits !== undefined ? { sampleUnits: grpSampleUnits } : {}),
+        _planMutated: true,
       });
     }
     if (newMods.length >= 2) {
       const leftovers = orig.unitIds.filter((u) => !assigned.has(u));
-      if (leftovers.length) newMods[newMods.length - 1].unitIds.push(...leftovers);
+      if (leftovers.length) {
+        const lastMod = newMods[newMods.length - 1];
+        const leftSet = new Set(leftovers);
+        lastMod.unitIds.push(...leftovers);
+        lastMod.unitCount = lastMod.unitIds.length;
+        if (Array.isArray(orig.slots)) {
+          lastMod.slots = [...(lastMod.slots || []), ...orig.slots.filter((s) => leftSet.has(s?.unitId))];
+        }
+      }
       byId.delete(orig.id);
       for (const nm of newMods) byId.set(nm.id, nm);
     }
   }
   return [...byId.values()].filter((m) => m.unitIds.length > 0);
+}
+
+/** Rebuild a skeleton module's `code`, `lineCount`, `charCount`, and `unitCount` from per-unit snippets. */
+export function rebuildSkeletonModule(mod, { filename = 'app.js', unitSnippets = null } = {}) {
+  const clean = { ...mod };
+  delete clean._planMutated;
+  delete clean._carriedForward;
+  if (!unitSnippets || typeof unitSnippets !== 'object') return clean;
+  const parts = [];
+  const nextSlots = [];
+  const slotByUid = new Map((Array.isArray(clean.slots) ? clean.slots : []).map((s) => [s.unitId, s]));
+  for (const uid of (clean.unitIds || [])) {
+    const snippet = unitSnippets[uid];
+    if (typeof snippet === 'string' && snippet.trim()) {
+      parts.push(snippet);
+      const sl = slotByUid.get(uid);
+      if (sl) nextSlots.push(sl);
+    }
+  }
+  if (!parts.length) return clean;
+  const header = `// [sourcemedic: skeleton — semantic naming in progress for ${filename}]\n`
+    + (clean.summary ? `// ${clean.summary}\n` : '') + '\n';
+  const code = `${header}${parts.join('\n\n')}\n`;
+  return {
+    ...clean,
+    unitCount: (clean.unitIds || []).length,
+    slots: nextSlots.length ? nextSlots : (clean.slots || []),
+    code,
+    lineCount: code.split('\n').length,
+    charCount: code.length,
+  };
 }
 
 /**
@@ -748,13 +853,14 @@ export async function runModuleArchitect(client, modules, {
     const batch = subsystems.slice(i, i + CONCURRENCY);
     const results = await Promise.all(batch.map(async (sub) => {
       const assignedDir = String(subDirs[sub.id]?.dir || `src/${bundleStem || 'app'}/${sub.layer}`).replace(/\/+$/, '');
+      const assignedStem = assignedDir.replace(/^src\//, '');
       const msgs = buildArchitectMessages(sub.modules, {
         filename, pageUrl, domSummary: '', bundleStem, ext, subsystemDir: assignedDir, siblingBundles,
       });
       const plan = parseJsonLoose(await callArchitectClient(client, msgs, { maxTokens: 1800 }));
       if (plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object') {
         anyApplied = true;
-        return applyArchitectPlan(sub.modules, plan, { ext, usedPaths: new Set() });
+        return applyArchitectPlan(sub.modules, plan, { ext, bundleStem: assignedStem, usedPaths: new Set() });
       }
       return sub.modules;
     }));

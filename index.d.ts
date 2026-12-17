@@ -24,6 +24,10 @@ export type MapInput = {
   allowTested?: boolean;
   /** A previous build of this asset and the map returned for it: unchanged units reuse their recovery. */
   prior?: { code: string; source_map: SourceMapV3 | string };
+  /** Locked Phase-1 module plan (from `/v1/skeleton`) pinning target `src/` paths, summaries, and unit groupings. */
+  modulePlan?: Data[] | { modules: Data[] };
+  /** Module ID whose clusters should be prioritized first during Phase-2 semantic recovery. */
+  priorityModuleId?: string;
 };
 export type SourceMapV3 = Data & {
   version: 3;
@@ -79,7 +83,9 @@ export function createClient(options?: {
    * touches them, and the page's inline scripts are read. One result per asset, in order.
    */
   mapApp(input: AppMapInput, options?: RequestOptions): Promise<(MapResult | AppMapFailure)[]>;
+  /** Fast Phase-1 structural skeleton (`POST /v1/skeleton`): partitions, balances, and names modules before full recovery. */
+  skeleton(input: Data & ({ code: string; filename?: string } | { assets: Data[] }), options?: RequestOptions): Promise<Data & { ok: true }>;
 };
-type AssetField = 'code' | 'filename' | 'sourcemap' | 'prior' | 'verifyParity' | 'parityHarness' | 'functionProbes';
+type AssetField = 'code' | 'filename' | 'sourcemap' | 'prior' | 'modulePlan' | 'priorityModuleId' | 'verifyParity' | 'parityHarness' | 'functionProbes';
 export type AppMapInput = Omit<MapInput, AssetField> & { assets: Pick<MapInput, AssetField>[] };
 export type AppMapFailure = Data & { ok: false; filename: string; error: string; attempts?: Data[] };

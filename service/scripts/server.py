@@ -449,6 +449,9 @@ class ModelServerRuntime:
             return self.map_service.map_app(body)
         return self.map_service.map_asset(body)
 
+    def handle_skeleton(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self.map_service.skeleton_asset(body)
+
 
 def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandler]:
     extra_cors = {
@@ -620,11 +623,12 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             if path in ("/v1/index/lookup", "/v1/index/publish", "/v1/index/files") and runtime.index_dir:
                 self._handle_index(path)
                 return
-            if path not in ("/v1/map", "/v1/map/verify"):
+            if path not in ("/v1/map", "/v1/map/verify", "/v1/skeleton"):
                 self._send_json(404, {"ok": False, "error": "not_found"}, "other", close_conn=True)
                 return
             route = path
             verify = route == "/v1/map/verify"
+            is_skeleton = route == "/v1/skeleton"
             if runtime.draining:
                 self._send_json(503, {"ok": False, "error": "server_draining"}, route, close_conn=True)
                 return
@@ -659,6 +663,21 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                     self.close_connection = True
                     self.error_code = "client_disconnected"
                     self._log(499, route)
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                    self._send_json(500, {"ok": False, "error": err_msg}, route)
+                finally:
+                    runtime.end_request()
+                    runtime.request_semaphore.release()
+                return
+            if is_skeleton:
+                try:
+                    out = runtime.handle_skeleton(body)
+                    self._send_json(422 if out.get("ok") is False else 200, out, route)
+                except PayloadTooLargeError as exc:
+                    self._payload_too_large(exc, route)
+                except BadRequestError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)}, route)
                 except Exception as exc:
                     err_msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
                     self._send_json(500, {"ok": False, "error": err_msg}, route)
