@@ -381,9 +381,9 @@ export class StructuralRestorer {
    * asset is not closed: its exports and chunks may be used by code it does not see. */
   async restoreAsset(code, {
     filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, verifyParity = false,
-    parityHarness = '', functionProbes = null, prior = null,
+    parityHarness = '', functionProbes = null, prior = null, modulePlan = null, priorityModuleId = null,
   } = {}) {
-    const ctx = await this.recoverAsset(code, { filename, page, screenshotPath, screenshotDataUrl, prior });
+    const ctx = await this.recoverAsset(code, { filename, page, screenshotPath, screenshotDataUrl, prior, modulePlan, priorityModuleId });
     if (!truthy(ctx.ok)) return ctx;
     const assembled = await this.rpc.call('structural-assemble', ctx.assemble);
     return this._complete(ctx, assembled, { verifyParity, parityHarness, functionProbes });
@@ -468,6 +468,8 @@ export class StructuralRestorer {
         screenshotPath,
         screenshotDataUrl,
         prior: own(a, 'prior') ?? null,
+        modulePlan: own(a, 'module_plan') ?? null,
+        priorityModuleId: own(a, 'priority_module_id') ?? null,
         prep: preps[i],
         externalConnected: D(appKnownSymbols),
         externalCalleeVotes: D(appCalleeVotesByFile.get(i) || {}),
@@ -896,6 +898,7 @@ export class StructuralRestorer {
   /** Everything before assembly: lift, cluster, ask the model, assess every unit. */
   async recoverAsset(code, {
     filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, prior = null, prep = null,
+    modulePlan = null, priorityModuleId = null,
     externalConnected = null, externalCalleeVotes = null, externalCalleeVotesByUid = null, externalPropNames = null,
     externalPropFamilies = null, externalByUnitProps = null, crossFileCallers = null, crossFileCallersByUid = null,
     crossFileProviderPreviews = null, crossFileDomTriggers = null, crossFileDomTriggersByUid = null, externalInbox = null,
@@ -917,9 +920,42 @@ export class StructuralRestorer {
     const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
     const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
     const bundleStem = deriveBundleStem(filename);
-    // Phase-1 Module Architect: one fast call over module summaries to assign clean hierarchical
-    // filenames and summaries before cluster restoration starts.
-    if (modules.length > 1 && this.client && this.enableArchitect !== false) {
+
+    // If a Phase-1 locked `modulePlan` was provided (from `/v1/skeleton`), pin the exact module
+    // paths and summaries so Phase-2 healing has ZERO filename drift against the skeleton tree!
+    const lockedEntries = Array.isArray(modulePlan) ? modulePlan
+      : (isDict(modulePlan) && Array.isArray(modulePlan.modules) ? modulePlan.modules : null);
+    let hasLockedPlan = false;
+    if (lockedEntries && lockedEntries.length) {
+      const byLockedId = new Map(lockedEntries.filter((e) => e && e.id).map((e) => [pyStr(e.id), e]));
+      const usedLocked = new Set();
+      modules = modules.map((m) => {
+        let hit = byLockedId.get(pyStr(m.id));
+        if (!hit && Array.isArray(m.unitIds) && m.unitIds.length) {
+          const mSet = new Set(m.unitIds);
+          let bestOverlap = 0;
+          for (const cand of lockedEntries) {
+            if (!Array.isArray(cand?.unitIds) || !cand.unitIds.length) continue;
+            let ov = 0;
+            for (const u of cand.unitIds) if (mSet.has(u)) ov++;
+            if (ov > bestOverlap) { bestOverlap = ov; hit = cand; }
+          }
+        }
+        if (hit && isStr(hit.path) && truthy(pyStrip(hit.path))) {
+          hasLockedPlan = true;
+          return {
+            ...m,
+            path: sanitizeModulePath(pyStrip(hit.path), { ext: targetExt, fallbackName: m.id, usedPaths: usedLocked }),
+            summary: (isStr(hit.summary) && truthy(pyStrip(hit.summary))) ? pyStrip(hit.summary) : m.summary,
+            _lockedPath: true,
+          };
+        }
+        return m;
+      });
+    }
+
+    // Phase-1 Module Architect: run only when no locked skeleton plan was supplied.
+    if (!hasLockedPlan && modules.length > 1 && this.client && this.enableArchitect !== false) {
       const arch = await runModuleArchitect(this.client, modules, {
         filename,
         pageUrl: page?.url || '',
@@ -1155,7 +1191,10 @@ export class StructuralRestorer {
     }
 
     const dirty = new Map();
-    for (const c of clusters) dirty.set(c.id, { priority: pyFloatOf(or(own(c, 'initialPriority'), 0.0)), inbox: [...listOr(externalInbox)] });
+    for (const c of clusters) {
+      const boost = priorityModuleId && pyStr(own(c, 'moduleId')) === pyStr(priorityModuleId) ? 1000.0 : 0.0;
+      dirty.set(c.id, { priority: pyFloatOf(or(own(c, 'initialPriority'), 0.0)) + boost, inbox: [...listOr(externalInbox)] });
+    }
     const visits = new Map();
     const stats = D();
 
@@ -1691,6 +1730,7 @@ export class StructuralRestorer {
 
         const modRec = own(modById, pyStr(own(dictOr(own(pack, 'module')), 'id') ?? null));
         for (const [key, field] of [['module_path', 'path'], ['module_summary', 'summary']]) {
+          if (field === 'path' && modRec?._lockedPath) continue;
           if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) {
             modRec[field] = field === 'path'
               ? sanitizeModulePath(pyStrip(parsed[key]), { ext: targetExt, fallbackName: modRec.id })

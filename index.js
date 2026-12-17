@@ -27,10 +27,12 @@ const mapFields = {
   maxRepairs: 'max_repairs',
   allowTested: 'allow_tested',
   prior: 'prior',
+  modulePlan: 'module_plan',
+  priorityModuleId: 'priority_module_id',
 };
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
 // Options of one asset in an app request; the rest are shared by all of them.
-const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verifyParity', 'parityHarness', 'functionProbes']);
+const ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'modulePlan', 'priorityModuleId', 'verifyParity', 'parityHarness', 'functionProbes']);
 // A usable result by its shape; `schema_version` is informational and never gates a result.
 const mapResultOk = (result) => result?.ok === true &&
   MAP_ORIGINS.has(result.origin) && object(result.source_map) && result.source_map.version === 3;

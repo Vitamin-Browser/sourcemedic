@@ -111,4 +111,46 @@ test('structural-skeleton RPC and MapService.skeletonAsset return clean multi-mo
   const httpSkel = await svc.skeletonAsset({ code: sampleBundle, filename: 'dist/youtube/base.js' });
   assert.equal(httpSkel.ok, true);
   assert.ok(httpSkel.modules.length >= 1);
+
+  // Locking Phase-1 module_plan into Phase-2 mapAsset keeps the exact locked filenames (0% drift)
+  // even if the cluster model proposes a different module_path, and accepts priority_module_id.
+  const lockedPlan = httpSkel.modules.map((m, idx) => ({
+    id: m.id,
+    path: `src/locked/custom-slot-${idx}.js`,
+    summary: `Locked module ${idx}`,
+    unitIds: m.unitIds || [],
+  }));
+  const mockClusterClient = {
+    async generate() {
+      throw new Error('runModuleArchitect should NOT be called when locked module_plan is supplied');
+    },
+    async sampleJson() {
+      return [{
+        parsed: {
+          module_path: 'src/drifted/should-be-ignored.js',
+          summary: 'Attempted drift',
+          units: {},
+          bindings: {},
+          prop_renames: {},
+        },
+        raw_text: '{}',
+      }];
+    },
+  };
+  const recoveringSvc = new MapService({ getClient: async () => mockClusterClient, mockMode: false });
+  const mapped = await recoveringSvc.mapAsset({
+    code: sampleBundle,
+    filename: 'dist/youtube/base.js',
+    cluster_mode: 'rename_manifest',
+    module_plan: lockedPlan,
+    priority_module_id: lockedPlan[0].id,
+  });
+  assert.equal(mapped.ok, true);
+  assert.equal(mapped.origin, 'recovered');
+  assert.ok(Array.isArray(mapped.modules) && mapped.modules.length >= 1, 'recovered response includes split modules');
+  const mappedPaths = mapped.modules.map((m) => m.virtualPath || m.path);
+  for (const entry of lockedPlan) {
+    assert.ok(mappedPaths.includes(entry.path), `locked path ${entry.path} preserved in Phase 2 (got ${mappedPaths.join(', ')})`);
+  }
+  assert.ok(!mappedPaths.includes('src/drifted/should-be-ignored.js'), 'cluster module_path did not drift locked path');
 });

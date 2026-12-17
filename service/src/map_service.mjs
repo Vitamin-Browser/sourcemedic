@@ -31,7 +31,7 @@ export const MAP_MODES = ['auto', 'native', 'recovered', 'normalized'];
 export const ALLOWED_MAP_FIELDS = new Set([
   'code', 'filename', 'mode', 'sourcemap', 'native_min_coverage', 'page', 'screenshot_data_url', 'verify_parity',
   'parity_harness', 'function_probes', 'max_cluster_units', 'max_revisits', 'max_repairs', 'allow_tested',
-  'cluster_mode', 'prior', 'index',
+  'cluster_mode', 'prior', 'index', 'module_plan', 'priority_module_id',
 ]);
 export const INDEX_NAMESPACE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/;
 
@@ -267,6 +267,12 @@ export function validateMapRequest(body) {
       }
     }
   }
+  if (has(body, 'priority_module_id') && body.priority_module_id !== null && !isStr(body.priority_module_id)) {
+    throw new BadRequestError('priority_module_id_must_be_string');
+  }
+  if (has(body, 'module_plan') && body.module_plan !== null && !Array.isArray(body.module_plan) && !isDict(body.module_plan)) {
+    throw new BadRequestError('module_plan_must_be_array_or_object');
+  }
   if (has(body, 'function_probes')) {
     const probes = body.function_probes;
     if (!Array.isArray(probes) || !probes.every((p) => isDict(p) && isStr(own(p, 'target')) && Array.isArray(own(p, 'args'))
@@ -276,7 +282,7 @@ export function validateMapRequest(body) {
   }
 }
 
-export const APP_ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'verify_parity', 'parity_harness', 'function_probes']);
+export const APP_ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'module_plan', 'priority_module_id', 'verify_parity', 'parity_harness', 'function_probes']);
 const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const NON_JS_TYPE_RE = /\btype\s*=\s*["']?(?!(?:module|text\/javascript|application\/javascript)\b)[^"'\s>]+/i;
 
@@ -431,6 +437,8 @@ export class MapService {
             code: requests[i].code,
             filename: pyStr(or(own(requests[i], 'filename'), 'app.js')),
             prior: own(requests[i], 'prior') ?? null,
+            module_plan: own(requests[i], 'module_plan') ?? null,
+            priority_module_id: own(requests[i], 'priority_module_id') ?? null,
             verify_parity: truthy(own(requests[i], 'verify_parity')),
             parity_harness: own(requests[i], 'parity_harness') ?? null,
             function_probes: own(requests[i], 'function_probes') ?? null,
@@ -542,6 +550,8 @@ export class MapService {
             parityHarness: pyStr(or(own(body, 'parity_harness'), '')),
             functionProbes: or(own(body, 'function_probes'), []),
             prior: own(body, 'prior') ?? null,
+            modulePlan: own(body, 'module_plan') ?? null,
+            priorityModuleId: own(body, 'priority_module_id') ?? null,
           });
         } finally {
           unlinkQuietly(shotPath);
