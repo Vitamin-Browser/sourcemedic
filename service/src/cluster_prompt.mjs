@@ -111,10 +111,12 @@ export function buildClusterMessages(clusterPack, { mode = 'rewrite' } = {}) {
   }
 
   const mod = pyOr(get(clusterPack, 'module'), {});
+  const modNeighbors = pyOr(get(mod, 'neighbors'), []);
   sections.push(
     `## Module\npath: ${pyStr(pyOr(get(mod, 'path'), 'src/app.js'))}\n`
     + `exports: ${dumps(pyOr(get(mod, 'exports'), []))}\n`
-    + (pyTruthy(get(mod, 'summary')) ? `summary: ${pyStr(pyItem(mod, 'summary'))}\n` : ''),
+    + (pyTruthy(get(mod, 'summary')) ? `summary: ${pyStr(pyItem(mod, 'summary'))}\n` : '')
+    + (pyTruthy(modNeighbors) ? `neighbors: ${compactJson(pyList(pySlice(modNeighbors, 0, 4)), 480)}\n` : ''),
   );
 
   const fwHints = pyOr(get(clusterPack, 'framework_hints'), []);

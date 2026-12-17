@@ -36,7 +36,8 @@ export const ARCHITECT_SYSTEM_PROMPT = (
   + '3. Write a crisp 1-sentence `summary` for each module describing the exact feature/subsystem '
   + 'it owns so another coding agent can immediately locate where to make destructive edits.\n'
   + '4. Merge tiny tightly-coupled helper shards via `merge: [[keepModId, dropModId]]` and split '
-  + 'unrelated subsystems inside an oversized module via `split` when clearly warranted.\n'
+  + 'unrelated subsystems inside an oversized module via `split` when clearly warranted (use the short '
+  + 'unit IDs like `u0`, `u1` from `sample_units` or `subgroup_ids` like `sg0` from `candidate_subgroups`).\n'
   + '5. Return ONLY valid JSON matching the requested schema: '
   + '{"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}.'
 );
@@ -104,8 +105,9 @@ export const ARCHITECT_RESPONSE_SCHEMA = {
                 path: { type: 'string' },
                 summary: { type: 'string' },
                 unit_ids: { type: 'array', items: { type: 'string' } },
+                subgroup_ids: { type: 'array', items: { type: 'string' } },
               },
-              required: ['path', 'unit_ids'],
+              required: ['path'],
             },
           },
         },
@@ -208,6 +210,19 @@ const COMMON_JS_PROPS = new Set([
   'assign', 'create', 'defineProperty', 'freeze', 'from', 'isArray', 'parse', 'stringify', 'then', 'catch',
   'finally', 'resolve', 'reject', 'replace', 'match', 'test', 'exec', 'trim', 'toLowerCase', 'toUpperCase',
   'charAt', 'charCodeAt', 'substring', 'startsWith', 'endsWith', 'floor', 'ceil', 'round', 'random', 'abs',
+  // DOM / browser / stdlib boilerplate so `api_props` surfaces genuine domain struct fields & methods
+  'addEventListener', 'removeEventListener', 'querySelector', 'querySelectorAll', 'createElement', 'createElementNS',
+  'appendChild', 'removeChild', 'insertBefore', 'replaceChild', 'getAttribute', 'setAttribute', 'removeAttribute',
+  'hasAttribute', 'classList', 'className', 'dataset', 'style', 'target', 'currentTarget', 'preventDefault',
+  'stopPropagation', 'innerHTML', 'outerHTML', 'textContent', 'innerText', 'parentNode', 'parentElement',
+  'childNodes', 'children', 'firstChild', 'lastChild', 'nextSibling', 'previousSibling', 'getBoundingClientRect',
+  'dispatchEvent', 'contains', 'matches', 'closest', 'focus', 'blur', 'click', 'value', 'checked', 'disabled',
+  'hidden', 'title', 'type', 'name', 'href', 'width', 'height', 'left', 'right', 'bottom', 'options', 'result',
+  'error', 'message', 'stack', 'status', 'headers', 'body', 'json', 'text', 'clone', 'clear', 'delete', 'size',
+  'next', 'done', 'state', 'props', 'context', 'default', 'exports', 'module', 'require', 'window', 'document',
+  'console', 'globalThis', 'undefined', 'Promise', 'Symbol', 'Object', 'Array', 'Number', 'String', 'Boolean',
+  'Function', 'Error', 'RegExp', 'Date', 'Math', 'JSON', 'WeakMap', 'WeakSet', 'Uint8Array', 'ArrayBuffer',
+  'log', 'warn', 'info', 'debug', 'trace', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
 ]);
 
 export function extractArchitecturalClues(unitIds, engine) {
@@ -215,6 +230,8 @@ export function extractArchitecturalClues(unitIds, engine) {
   const domSelectors = [];
   const storageKeys = [];
   const componentNames = [];
+  const errorClues = [];
+  const attrClues = [];
   const propCounts = new Map();
   let hasApi = false;
   let hasUi = false;
@@ -248,6 +265,16 @@ export function extractArchitecturalClues(unitIds, engine) {
       for (const m of code.matchAll(/\bclass\s+([A-Z][A-Za-z0-9_]{2,36})\b/g)) {
         pushUniq(componentNames, m[1], 8);
       }
+      for (const m of code.matchAll(/\b(?:throw\s+new\s+\w*Error|console\.(?:warn|error))\(\s*['"]([^'"]{4,72})['"]/g)) {
+        pushUniq(errorClues, m[1], 4);
+      }
+      for (const m of code.matchAll(/['"]((?:data|aria)-[a-z0-9-]{2,32})['"]/gi)) {
+        pushUniq(attrClues, m[1].toLowerCase(), 6);
+      }
+      for (const m of code.matchAll(/['"]data-(?:scope|part)['"]\s*[,:]\s*['"]([a-z0-9_-]{2,32})['"]/gi)) {
+        pushUniq(attrClues, `part:${m[1].toLowerCase()}`, 6);
+        hasUi = true;
+      }
       for (const m of code.matchAll(/\.([a-zA-Z_$][a-zA-Z0-9_$]{3,32})\b/g)) {
         const p = m[1];
         if (!COMMON_JS_PROPS.has(p) && !/^[A-Z0-9_]{1,3}$/.test(p)) {
@@ -272,16 +299,18 @@ export function extractArchitecturalClues(unitIds, engine) {
       } else if (SELECTOR_RE.test(s)) {
         pushUniq(domSelectors, s, 8);
         hasUi = true;
+      } else if (/^(?:data|aria)-[a-z0-9-]{2,32}$/i.test(s)) {
+        pushUniq(attrClues, s.toLowerCase(), 6);
       }
     }
   }
 
   const apiProps = [...propCounts.entries()]
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
-    .slice(0, 8)
+    .slice(0, 10)
     .map(([p]) => p);
 
-  return { endpoints, domSelectors, storageKeys, componentNames, apiProps, hasApi, hasUi, hasState };
+  return { endpoints, domSelectors, storageKeys, componentNames, errorClues, attrClues, apiProps, hasApi, hasUi, hasState };
 }
 
 /**
@@ -344,6 +373,52 @@ export function attachModuleGraphAndLayers(modules, engine) {
       m.layer = 'state';
     } else {
       m.layer = 'core';
+    }
+  }
+
+  // Compute bundle-wide TF-IDF discriminative tokens per non-library module so the Architect
+  // immediately sees what distinguishes sibling modules (filtering app-wide repeated tokens).
+  const nonLib = modules.filter((m) => !m.library);
+  if (nonLib.length >= 2) {
+    const tfPerMod = new Map();
+    const df = new Map();
+    const tokenize = (raw) => String(raw || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3 && !SUBSYSTEM_STOP_TOKENS.has(t) && !/^\d+$/.test(t) && !/^[0-9a-f]{6,}$/.test(t));
+
+    for (const m of nonLib) {
+      const tf = new Map();
+      const addAll = (arr, weight = 1) => {
+        for (const item of (arr || [])) {
+          for (const tok of tokenize(item)) tf.set(tok, (tf.get(tok) || 0) + weight);
+        }
+      };
+      addAll(m.exports, 3);
+      addAll(m.clues?.componentNames, 3);
+      addAll(m.clues?.endpoints, 2.5);
+      addAll(m.clues?.apiProps, 2);
+      addAll(m.clues?.errorClues, 2);
+      addAll(m.clues?.attrClues, 2);
+      addAll(m.clues?.storageKeys, 2);
+      addAll((m.strings || []).slice(0, 10), 1);
+      tfPerMod.set(m.id, tf);
+      for (const tok of tf.keys()) df.set(tok, (df.get(tok) || 0) + 1);
+    }
+    const maxDf = Math.max(1, Math.floor(nonLib.length * 0.30));
+    for (const m of nonLib) {
+      const tf = tfPerMod.get(m.id);
+      if (!tf) continue;
+      const scored = [];
+      for (const [tok, count] of tf.entries()) {
+        const docFreq = df.get(tok) || 1;
+        if (nonLib.length >= 4 && docFreq > maxDf) continue;
+        const idf = Math.log((nonLib.length + 1) / (docFreq + 0.5));
+        scored.push([tok, count * idf]);
+      }
+      scored.sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
+      m.distinctiveTokens = scored.slice(0, 6).map(([t]) => t);
     }
   }
   return modules;
@@ -467,6 +542,14 @@ export function rebalanceModuleGroups(modules, engine, {
     return w;
   };
 
+  const tokenOverlap = (a, b) => {
+    const ta = moduleAffinityTokens(a);
+    const tb = moduleAffinityTokens(b);
+    let n = 0;
+    for (const t of ta) if (tb.has(t)) n++;
+    return n;
+  };
+
   let kept = splitOut.map((m) => ({ ...m, unitIds: [...m.unitIds], charCount: groupChars(m.unitIds) }));
   for (let pass = 0; pass < 4; pass++) {
     let changed = false;
@@ -480,6 +563,7 @@ export function rebalanceModuleGroups(modules, engine, {
       if (removed.has(i)) continue;
       const m = kept[i];
       if (m.library || m.explicitBoundary || m.charCount >= minCharsToKeep) continue;
+      const isTinyShard = m.charCount < 1400 && m.unitIds.length <= 2;
       let bestIdx = -1;
       let bestScore = -1;
       for (let j = 0; j < kept.length; j++) {
@@ -489,9 +573,14 @@ export function rebalanceModuleGroups(modules, engine, {
         if (cand.unitIds.length + m.unitIds.length > maxUnitsPerModule) continue;
         if (cand.charCount + m.charCount > maxCharsPerModule) continue;
         const aff = affinityBetween(m, cand);
+        const sharedToks = aff > 0 ? 0 : tokenOverlap(m, cand);
+        const sameLayer = Boolean(m.layer && m.layer !== 'core' && m.layer === cand.layer);
+        // Reserve blind bundle-order proximity merges ONLY for genuinely tiny <1.4 KB shards;
+        // medium-small modules require call-graph affinity, shared domain tokens, or matching layer.
+        if (!isTinyShard && aff <= 0 && sharedToks < 2 && !sameLayer) continue;
         const prox = Math.abs(j - i) === 1 ? 0.35 : (Math.abs(j - i) === 2 ? 0.1 : 0);
-        const score = aff + prox;
-        if (score > bestScore && (aff > 0 || prox > 0)) {
+        const score = aff + sharedToks * 0.6 + (sameLayer ? 0.45 : 0) + prox;
+        if (score > bestScore && score > 0) {
           bestScore = score;
           bestIdx = j;
         }
@@ -699,34 +788,114 @@ export function buildSubsystemArchitectMessages(subsystems, { filename = 'app.js
   ];
 }
 
-function summarizeModuleForArchitect(m) {
+/**
+ * Build deterministic short aliases (`u0`, `u1`, ... and `sg0`, `sg1`, ...) for a bundle's units
+ * and `candidateSubgroups` so the Architect never has to transcribe 50-char byte-offset unit IDs.
+ */
+export function buildUnitAliasTables(modules) {
+  const idToAlias = new Map();
+  const aliasToId = new Map();
+  const subgroupToUnits = new Map(); // `modId:sgIdx` and `sgK` -> full unitIds[]
+  let uIdx = 0;
+  let sgIdx = 0;
+  for (const m of (modules || [])) {
+    for (const uid of (m.unitIds || [])) {
+      if (!idToAlias.has(uid)) {
+        const alias = `u${uIdx++}`;
+        idToAlias.set(uid, alias);
+        aliasToId.set(alias, uid);
+      }
+    }
+    if (Array.isArray(m.candidateSubgroups)) {
+      for (const sg of m.candidateSubgroups.slice(0, 6)) {
+        const sgAlias = `sg${sgIdx++}`;
+        const fullIds = (sg.unit_ids || []).filter((u) => idToAlias.has(u));
+        subgroupToUnits.set(sgAlias, fullIds);
+        subgroupToUnits.set(`${m.id}:${sgAlias}`, fullIds);
+      }
+    }
+  }
+  return { idToAlias, aliasToId, subgroupToUnits };
+}
+
+function summarizeModuleForArchitect(m, aliasTables = null) {
   const clues = m.clues || {};
+  const idToAlias = aliasTables?.idToAlias || null;
+  const mapUid = (uid) => (idToAlias?.get(uid) || uid);
   const unitCount = (m.unitIds || []).length;
   const maxSampleUnits = (unitCount >= 6 || (Number(m.charCount) || 0) >= 8000 || (m.candidateSubgroups || []).length >= 2) ? 36 : 6;
+
+  // Compact object: omit empty arrays and default/zero fields to cut Architect prompt tokens ~45–55%.
   const summary = {
     id: m.id,
     current_path: m.path,
     layer: m.layer || (m.library ? 'vendor' : 'core'),
-    library: Boolean(m.library),
     unit_count: unitCount,
-    approx_chars: Number(m.charCount || 0) || undefined,
-    in_degree: m.inDegree || 0,
-    out_degree: m.outDegree || 0,
-    calls_modules: (m.callsModules || []).slice(0, 5).map((e) => e.id),
-    called_by: (m.calledByModules || []).slice(0, 5).map((e) => e.id),
-    exports: (m.exports || []).slice(0, 10),
-    endpoints: (clues.endpoints || []).slice(0, 5),
-    dom_selectors: (clues.domSelectors || []).slice(0, 6),
-    storage_keys: (clues.storageKeys || []).slice(0, 4),
-    component_names: (clues.componentNames || []).slice(0, 6),
-    api_props: (clues.apiProps || []).slice(0, 8),
-    strings: (m.strings || []).slice(0, 6).map((s) => String(s).slice(0, 70)),
-    latent_types: (m.latentTypes || []).slice(0, 5),
-    dom_triggers: (m.domTriggers || []).slice(0, 5),
-    sample_units: (m.sampleUnits || []).slice(0, maxSampleUnits),
   };
+  if (m.library) summary.library = true;
+  if (Number(m.charCount || 0) > 0) summary.approx_chars = Number(m.charCount);
+  if (m.inDegree) summary.in_degree = m.inDegree;
+  if (m.outDegree) summary.out_degree = m.outDegree;
+  const callsMods = (m.callsModules || []).slice(0, 5).map((e) => e.id);
+  if (callsMods.length) summary.calls_modules = callsMods;
+  const calledBy = (m.calledByModules || []).slice(0, 5).map((e) => e.id);
+  if (calledBy.length) summary.called_by = calledBy;
+  const exps = (m.exports || []).slice(0, 10);
+  if (exps.length) summary.exports = exps;
+  const eps = (clues.endpoints || []).slice(0, 5);
+  if (eps.length) summary.endpoints = eps;
+  const sels = (clues.domSelectors || []).slice(0, 6);
+  if (sels.length) summary.dom_selectors = sels;
+  const skeys = (clues.storageKeys || []).slice(0, 4);
+  if (skeys.length) summary.storage_keys = skeys;
+  const comps = (clues.componentNames || []).slice(0, 6);
+  if (comps.length) summary.component_names = comps;
+  const errClues = (clues.errorClues || []).slice(0, 4);
+  if (errClues.length) summary.error_clues = errClues;
+  const attrClues = (clues.attrClues || []).slice(0, 6);
+  if (attrClues.length) summary.attr_clues = attrClues;
+  const apiProps = (clues.apiProps || []).slice(0, 10);
+  if (apiProps.length) summary.api_props = apiProps;
+  const distToks = (m.distinctiveTokens || []).slice(0, 6);
+  if (distToks.length) summary.distinctive_tokens = distToks;
+  const strs = (m.strings || []).slice(0, 6).map((s) => String(s).slice(0, 70));
+  if (strs.length) summary.strings = strs;
+  const ltypes = (m.latentTypes || []).slice(0, 5);
+  if (ltypes.length) summary.latent_types = ltypes;
+  const dtrigs = (m.domTriggers || []).slice(0, 5);
+  if (dtrigs.length) summary.dom_triggers = dtrigs;
+
+  const sampleUnits = (m.sampleUnits || []).slice(0, maxSampleUnits).map((su) => ({
+    id: mapUid(su.id),
+    name: su.name,
+    ...(su.signature ? { sig: String(su.signature).slice(0, 60) } : {}),
+    ...(Array.isArray(su.strings) && su.strings.length ? { strings: su.strings.slice(0, 2) } : {}),
+  }));
+  if (sampleUnits.length) summary.sample_units = sampleUnits;
+
   if (Array.isArray(m.candidateSubgroups) && m.candidateSubgroups.length >= 2) {
-    summary.candidate_subgroups = m.candidateSubgroups.slice(0, 6);
+    // Re-derive deterministic sg aliases matching `buildUnitAliasTables` order
+    summary.candidate_subgroups = m.candidateSubgroups.slice(0, 6).map((sg) => {
+      const mapped = (sg.unit_ids || []).map(mapUid);
+      let sgId = null;
+      if (aliasTables?.subgroupToUnits) {
+        for (const [k, fullList] of aliasTables.subgroupToUnits.entries()) {
+          if (k.startsWith(`${m.id}:sg`) && fullList.length === (sg.unit_ids || []).length
+            && fullList.every((u, idx) => u === sg.unit_ids[idx])) {
+            sgId = k.slice(m.id.length + 1);
+            break;
+          }
+        }
+      }
+      return {
+        ...(sgId ? { id: sgId } : {}),
+        unit_ids: mapped,
+        ...(sg.exports?.length ? { exports: sg.exports } : {}),
+        ...(sg.endpoints?.length ? { endpoints: sg.endpoints } : {}),
+        ...(sg.components?.length ? { components: sg.components } : {}),
+        ...(sg.strings?.length ? { strings: sg.strings } : {}),
+      };
+    });
   }
   return summary;
 }
@@ -741,7 +910,8 @@ export function buildArchitectMessages(modules, {
   subsystemDir = '',
   siblingBundles = [],
 } = {}) {
-  const summaries = (modules || []).map(summarizeModuleForArchitect);
+  const aliasTables = buildUnitAliasTables(modules);
+  const summaries = (modules || []).map((m) => summarizeModuleForArchitect(m, aliasTables));
 
   const headerLines = [
     `Bundle file: ${filename}`,
@@ -752,7 +922,7 @@ export function buildArchitectMessages(modules, {
     ...(domSummary ? [`Page DOM outline:\n${String(domSummary).slice(0, 1200)}`] : []),
     '',
     '## Partitioned Modules To Name & Organize',
-    JSON.stringify(summaries, null, 2),
+    summaries.map((s) => JSON.stringify(s)).join('\n'),
     '',
     'Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}',
   ];
@@ -761,6 +931,22 @@ export function buildArchitectMessages(modules, {
     { role: 'system', content: ARCHITECT_SYSTEM_PROMPT },
     { role: 'user', content: headerLines.join('\n') },
   ];
+}
+
+/** Salvage completed `rename` entries when a large Architect JSON response truncates at `max_tokens`. */
+export function salvageTruncatedArchitectJson(text) {
+  const raw = String(text || '').trim();
+  if (!raw || !raw.includes('"rename"')) return null;
+  const rename = {};
+  const entryRe = /"(mod_[A-Za-z0-9_]+)"\s*:\s*\{\s*"path"\s*:\s*"([^"]+)"(?:\s*,\s*"summary"\s*:\s*"((?:\\.|[^"\\])*)")?\s*\}/g;
+  for (const m of raw.matchAll(entryRe)) {
+    const mid = m[1];
+    const p = m[2];
+    const sum = m[3] ? m[3].replace(/\\"/g, '"').replace(/\\\\/g, '\\') : '';
+    rename[mid] = sum ? { path: p, summary: sum } : { path: p };
+  }
+  if (!Object.keys(rename).length) return null;
+  return { rename, merge: [], split: [] };
 }
 
 function parseJsonLoose(text) {
@@ -774,7 +960,7 @@ function parseJsonLoose(text) {
   if (start >= 0 && end > start) {
     try { return JSON.parse(candidate.slice(start, end + 1)); } catch {}
   }
-  return null;
+  return salvageTruncatedArchitectJson(candidate);
 }
 
 async function callArchitectClient(client, messages, { maxTokens = 2048, schema = ARCHITECT_RESPONSE_SCHEMA } = {}) {
@@ -840,6 +1026,7 @@ async function callArchitectClient(client, messages, { maxTokens = 2048, schema 
 }
 
 export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', usedPaths = new Set() } = {}) {
+  const { aliasToId, subgroupToUnits } = buildUnitAliasTables(list);
   const byId = new Map(list.map((m) => [m.id, {
     ...m,
     unitIds: [...(m.unitIds || [])],
@@ -907,9 +1094,22 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     const newMods = [];
     for (let gIdx = 0; gIdx < sp.groups.length; gIdx++) {
       const grp = sp.groups[gIdx];
-      const uids = (Array.isArray(grp?.unit_ids) ? grp.unit_ids : []).filter((u) => origSet.has(u) && !assigned.has(u));
+      const expanded = [];
+      for (const sgId of (Array.isArray(grp?.subgroup_ids) ? grp.subgroup_ids : [])) {
+        const sgUnits = subgroupToUnits.get(`${orig.id}:${sgId}`) || subgroupToUnits.get(sgId) || [];
+        expanded.push(...sgUnits);
+      }
+      for (const rawUid of (Array.isArray(grp?.unit_ids) ? grp.unit_ids : [])) {
+        expanded.push(aliasToId.get(rawUid) || rawUid);
+      }
+      const uids = [];
+      for (const u of expanded) {
+        if (origSet.has(u) && !assigned.has(u)) {
+          assigned.add(u);
+          uids.push(u);
+        }
+      }
       if (!uids.length) continue;
-      uids.forEach((u) => assigned.add(u));
       const uidSet = new Set(uids);
       const grpSlots = Array.isArray(orig.slots) ? orig.slots.filter((s) => uidSet.has(s?.unitId)) : undefined;
       const grpSampleUnits = Array.isArray(orig.sampleUnits) ? orig.sampleUnits.filter((s) => uidSet.has(s?.id)) : undefined;
@@ -995,11 +1195,27 @@ export async function runModuleArchitect(client, modules, {
 
   const sharedUsed = usedPaths || new Set();
 
-  // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call
+  // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call (with dynamic token budget & retry)
   if (nonLib.length <= 48) {
+    const effMaxTokens = Math.min(4096, Math.max(maxTokens, nonLib.length * 95 + 600));
     const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext, siblingBundles });
-    const rawText = await callArchitectClient(client, messages, { maxTokens });
-    const plan = parseJsonLoose(rawText);
+    let rawText = await callArchitectClient(client, messages, { maxTokens: effMaxTokens });
+    let plan = parseJsonLoose(rawText);
+    const nonJsonOrTruncated = !plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object' || !Object.keys(plan.rename).length;
+    // Only retry when the model returned unparseable/empty text (not when a mock/legacy server returned valid non-architect JSON)
+    let wasValidOtherJson = false;
+    if (nonJsonOrTruncated && rawText) {
+      try { const o = JSON.parse(rawText.trim()); if (o && typeof o === 'object') wasValidOtherJson = true; } catch {}
+    }
+    if (nonJsonOrTruncated && !wasValidOtherJson) {
+      const retryMsgs = [
+        ...messages,
+        { role: 'assistant', content: (rawText || '{}').slice(0, 400) },
+        { role: 'user', content: 'Your previous reply was truncated or invalid JSON. Return ONLY valid compact JSON matching {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]} with concise 1-sentence summaries.' },
+      ];
+      rawText = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens });
+      plan = parseJsonLoose(rawText);
+    }
     if (!plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object') {
       return { applied: false, modules: list, plan: null };
     }

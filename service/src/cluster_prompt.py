@@ -116,10 +116,12 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         sections.append("## Entry / Bootstrap Context\n```js\n" + "\n".join(str(s) for s in entry_ctx[:4]) + "\n```")
 
     mod = cluster_pack.get("module") or {}
+    mod_neighbors = mod.get("neighbors") or []
     sections.append(
         f"## Module\npath: {mod.get('path') or 'src/app.js'}\n"
         f"exports: {json.dumps(mod.get('exports') or [])}\n"
         + (f"summary: {mod['summary']}\n" if mod.get("summary") else "")
+        + (f"neighbors: {_compact_json(mod_neighbors[:4], 480)}\n" if mod_neighbors else "")
     )
 
     fw_hints = cluster_pack.get("framework_hints") or []

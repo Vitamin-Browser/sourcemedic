@@ -1026,6 +1026,7 @@ export class StructuralRestorer {
     }
 
     // Phase-1 Module Architect: run only when no locked skeleton plan was supplied.
+    let architectApplied = false;
     if (!hasLockedPlan && modules.length > 1 && this.client && this.enableArchitect !== false) {
       const arch = await runModuleArchitect(this.client, modules, {
         filename,
@@ -1036,6 +1037,7 @@ export class StructuralRestorer {
       });
       if (arch.applied && Array.isArray(arch.modules) && arch.modules.length) {
         modules = arch.modules;
+        architectApplied = true;
       }
     }
     const modById = D();
@@ -1061,6 +1063,29 @@ export class StructuralRestorer {
       const resolved = resolveModForUnits(own(c, 'unitIds'), own(c, 'moduleId'));
       return resolved ? { ...c, moduleId: resolved.id } : { ...c };
     });
+    const neighborsForMod = (m) => {
+      if (!m || (!hasLockedPlan && !architectApplied)) return [];
+      const out = [];
+      const seen = new Set([pyStr(m.id)]);
+      const addEdges = (edges, rel) => {
+        for (const e of listOr(edges)) {
+          const nid = pyStr(isDict(e) ? own(e, 'id') : e);
+          if (!nid || seen.has(nid)) continue;
+          const nm = own(modById, nid);
+          if (!nm || !truthy(own(nm, 'path'))) continue;
+          seen.add(nid);
+          out.push({
+            rel,
+            path: nm.path,
+            ...(truthy(own(nm, 'summary')) ? { summary: pyStr(nm.summary).slice(0, 96) } : {}),
+          });
+          if (out.length >= 4) return;
+        }
+      };
+      addEdges(own(m, 'callsModules'), 'calls');
+      if (out.length < 4) addEdges(own(m, 'calledByModules'), 'called_by');
+      return out;
+    };
     const packsByCid = D();
     for (const p of listOr(own(prep, 'cluster_packs'))) {
       const mid = pyStr(own(dictOr(own(p, 'module')), 'id') ?? '');
@@ -1068,11 +1093,13 @@ export class StructuralRestorer {
       const updatedMod = resolveModForUnits(pkUids, mid);
       const packCopy = { ...p };
       if (updatedMod && isDict(packCopy.module)) {
+        const nbrs = neighborsForMod(updatedMod);
         packCopy.module = {
           ...packCopy.module,
           id: updatedMod.id,
           path: updatedMod.path,
           summary: updatedMod.summary ?? packCopy.module.summary ?? null,
+          ...(nbrs.length ? { neighbors: nbrs } : {}),
         };
       }
       put(packsByCid, p.cluster_id, packCopy);

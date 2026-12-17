@@ -1030,6 +1030,7 @@ class StructuralRestorer:
                 modules = new_mods
 
         # Phase-1 Module Architect (mirroring Node StructuralRestorer.recoverAsset).
+        architect_applied = False
         if not has_locked_plan and len(modules) > 1 and self.client is not None and getattr(self, "enable_architect", True) is not False:
             non_lib = [m for m in modules if not m.get("library")]
             if non_lib and len(non_lib) <= 48:
@@ -1042,11 +1043,12 @@ class StructuralRestorer:
                 })
                 if arch_req.get("ok") and arch_req.get("messages"):
                     try:
+                        eff_max_tokens = min(4096, max(2400, len(non_lib) * 95 + 600))
                         samples = self.client.sample_json(
                             messages=arch_req["messages"],
                             json_schema=arch_req.get("schema"),
                             temperature=0.1,
-                            max_tokens=2400,
+                            max_tokens=eff_max_tokens,
                             num_samples=1,
                         )
                         first = samples[0] if samples else {}
@@ -1060,6 +1062,7 @@ class StructuralRestorer:
                             })
                             if applied.get("applied") and applied.get("modules"):
                                 modules = list(applied["modules"])
+                                architect_applied = True
                     except Exception:
                         pass
 
@@ -1088,6 +1091,28 @@ class StructuralRestorer:
         for c in (prep.get("clusters") or []):
             resolved = _resolve_mod_for_units(c.get("unitIds") or [], c.get("moduleId"))
             clusters.append({**c, "moduleId": resolved["id"]} if resolved else dict(c))
+        def _neighbors_for_mod(m: dict[str, Any] | None) -> list[dict[str, Any]]:
+            if not m or (not has_locked_plan and not architect_applied):
+                return []
+            out: list[dict[str, Any]] = []
+            seen = {str(m.get("id") or "")}
+            for edges, rel in ((m.get("callsModules") or [], "calls"), (m.get("calledByModules") or [], "called_by")):
+                for e in edges:
+                    nid = str(e.get("id") if isinstance(e, dict) else e)
+                    if not nid or nid in seen:
+                        continue
+                    nm = mod_by_id.get(nid)
+                    if not nm or not nm.get("path"):
+                        continue
+                    seen.add(nid)
+                    entry: dict[str, Any] = {"rel": rel, "path": nm["path"]}
+                    if nm.get("summary"):
+                        entry["summary"] = str(nm["summary"])[:96]
+                    out.append(entry)
+                    if len(out) >= 4:
+                        return out
+            return out
+
         packs_by_cid = {}
         for p in (prep.get("cluster_packs") or []):
             mid = str((p.get("module") or {}).get("id") or "")
@@ -1095,11 +1120,13 @@ class StructuralRestorer:
             updated_mod = _resolve_mod_for_units(pk_uids, mid)
             pack_copy = dict(p)
             if updated_mod and isinstance(pack_copy.get("module"), dict):
+                nbrs = _neighbors_for_mod(updated_mod)
                 pack_copy["module"] = {
                     **pack_copy["module"],
                     "id": updated_mod["id"],
                     "path": updated_mod.get("path"),
                     "summary": updated_mod.get("summary") if updated_mod.get("summary") is not None else pack_copy["module"].get("summary"),
+                    **({"neighbors": nbrs} if nbrs else {}),
                 }
             packs_by_cid[p["cluster_id"]] = pack_copy
         type_registry = prep.get("type_registry") or {"types": {}}

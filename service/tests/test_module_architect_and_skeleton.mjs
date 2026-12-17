@@ -6,13 +6,18 @@ import {
   SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   applyArchitectPlan,
   applyPriorModulePlan,
+  attachModuleGraphAndLayers,
+  buildUnitAliasTables,
   clusterModulesIntoSubsystems,
   deriveBundleStem,
+  extractArchitecturalClues,
+  salvageTruncatedArchitectJson,
   sanitizeModulePath,
   rebalanceModuleGroups,
   buildArchitectMessages,
   runModuleArchitect,
 } from '../src/module_architect.mjs';
+import { buildClusterMessages } from '../src/cluster_prompt.mjs';
 import { dispatch } from '../src/ast_rpc_daemon.mjs';
 import { MapService } from '../src/map_service.mjs';
 
@@ -383,4 +388,97 @@ test('chained merges, graph-affinity subsystem clustering, Stage-A schema, and s
   const bigMod = skel.modules.find((m) => m.unitIds.length >= 6);
   assert.ok(bigMod, 'low-resolution un-rebalanced skeleton should produce a >= 6 unit module');
   assert.ok(bigMod.sampleUnits.length >= 6, `expected >= 6 sampleUnits exposed for large module, got ${bigMod.sampleUnits.length}`);
+});
+
+test('short unit aliases/subgroup_ids, truncated JSON salvage, TF-IDF clues, affinity-gated rebalance, and Phase-2 neighbor summaries', () => {
+  // 1. Short unit aliases (`u0..u3`) and `subgroup_ids` (`sg0`, `sg1`) expand back to exact full unit IDs in applyArchitectPlan.
+  const mods = [{
+    id: 'mod_0',
+    path: 'src/mixed.js',
+    unitIds: ['dist/app.js::a@10', 'dist/app.js::b@50', 'dist/app.js::c@90', 'dist/app.js::d@130'],
+    sampleUnits: [
+      { id: 'dist/app.js::a@10', name: 'a' },
+      { id: 'dist/app.js::b@50', name: 'b' },
+      { id: 'dist/app.js::c@90', name: 'c' },
+      { id: 'dist/app.js::d@130', name: 'd' },
+    ],
+    candidateSubgroups: [
+      { unit_ids: ['dist/app.js::a@10', 'dist/app.js::b@50'], strings: ['player'] },
+      { unit_ids: ['dist/app.js::c@90', 'dist/app.js::d@130'], strings: ['billing'] },
+    ],
+  }];
+  const msgs = buildArchitectMessages(mods, { filename: 'dist/app.js' });
+  assert.match(msgs[1].content, /"id":"u0"/, 'compact Architect prompt must emit short unit aliases');
+  assert.match(msgs[1].content, /"id":"sg0"/, 'compact Architect prompt must emit short subgroup IDs');
+  assert.ok(!msgs[1].content.includes('dist/app.js::a@10'), 'long byte-offset ID should be replaced by short alias');
+  assert.ok(!msgs[1].content.includes('"endpoints":[]'), 'empty arrays must be omitted from compact prompt');
+
+  const { aliasToId } = buildUnitAliasTables(mods);
+  assert.equal(aliasToId.get('u0'), 'dist/app.js::a@10');
+  const splitOut = applyArchitectPlan(mods, {
+    rename: {},
+    merge: [],
+    split: [{
+      mod_id: 'mod_0',
+      groups: [
+        { path: 'src/player/controls.js', summary: 'Player controls.', subgroup_ids: ['sg0'] },
+        { path: 'src/billing/invoice.js', summary: 'Billing invoice.', unit_ids: ['u2', 'u3'] },
+      ],
+    }],
+  });
+  assert.equal(splitOut.length, 2);
+  assert.deepEqual(splitOut[0].unitIds, ['dist/app.js::a@10', 'dist/app.js::b@50']);
+  assert.deepEqual(splitOut[1].unitIds, ['dist/app.js::c@90', 'dist/app.js::d@130']);
+
+  // 2. Truncated JSON salvage recovers completed rename entries instead of discarding the entire plan.
+  const truncated = '{"rename":{"mod_0":{"path":"src/player/controls.js","summary":"Controls playback."},"mod_1":{"path":"src/api/client.js","summary":"HTTP client."},"mod_2":{"path":"src/cut';
+  const salvaged = salvageTruncatedArchitectJson(truncated);
+  assert.ok(salvaged && Object.keys(salvaged.rename).length === 2);
+  assert.equal(salvaged.rename.mod_0.path, 'src/player/controls.js');
+  assert.equal(salvaged.rename.mod_1.path, 'src/api/client.js');
+
+  // 3. Boilerplate-filtered apiProps, errorClues, attrClues, and TF-IDF distinctiveTokens.
+  const units = new Map([
+    ['u_a', { id: 'u_a', name: 'a', code: 'function a(el, v){ el.addEventListener("click",()=>{}); if(!v.cosineSim) throw new Error("invalid cosine vector"); el.setAttribute("aria-expanded","true"); return v.euclideanDist; }', strings: ['shared-app', 'aria-expanded'] }],
+    ['u_b', { id: 'u_b', name: 'b', code: 'function b(s){ return s.scrollOffset + s.overscanCount; }', strings: ['shared-app', 'virtual-scroller'] }],
+    ['u_c', { id: 'u_c', name: 'c', code: 'function c(x){ return x.invoiceTotal; }', strings: ['shared-app', 'billing'] }],
+    ['u_d', { id: 'u_d', name: 'd', code: 'function d(x){ return x.captionTrack; }', strings: ['shared-app', 'subtitles'] }],
+  ]);
+  const cluesA = extractArchitecturalClues(['u_a'], { units });
+  assert.ok(!cluesA.apiProps.includes('addEventListener'), 'DOM boilerplate must be filtered from apiProps');
+  assert.ok(cluesA.apiProps.includes('cosineSim') && cluesA.apiProps.includes('euclideanDist'), 'domain props retained');
+  assert.ok(cluesA.errorClues.some((e) => e.includes('invalid cosine vector')), 'errorClues captured');
+  assert.ok(cluesA.attrClues.includes('aria-expanded'), 'attrClues captured');
+
+  const gMods = attachModuleGraphAndLayers([
+    { id: 'mod_0', unitIds: ['u_a'], strings: ['shared-app'], exports: [] },
+    { id: 'mod_1', unitIds: ['u_b'], strings: ['shared-app', 'virtual-scroller'], exports: [] },
+    { id: 'mod_2', unitIds: ['u_c'], strings: ['shared-app', 'billing'], exports: [] },
+    { id: 'mod_3', unitIds: ['u_d'], strings: ['shared-app', 'subtitles'], exports: [] },
+  ], { units });
+  assert.ok(!(gMods[0].distinctiveTokens || []).includes('shared'), 'app-wide repeated token filtered by IDF');
+  assert.ok((gMods[0].distinctiveTokens || []).includes('cosine'), 'module-distinctive token surfaced');
+
+  // 4. Affinity-gated rebalanceModuleGroups does NOT blindly merge unrelated 2 KB modules with 0 affinity.
+  const uSep = new Map([
+    ['u1', { id: 'u1', name: 'u1', code: 'a'.repeat(2000), strings: ['player'] }],
+    ['u2', { id: 'u2', name: 'u2', code: 'b'.repeat(2000), strings: ['billing'] }],
+  ]);
+  const rebalanced = rebalanceModuleGroups([
+    { id: 'mod_0', path: 'src/a.js', layer: 'ui', unitIds: ['u1'], strings: ['player'], exports: ['playVideo'] },
+    { id: 'mod_1', path: 'src/b.js', layer: 'api', unitIds: ['u2'], strings: ['billing'], exports: ['chargeCard'] },
+  ], { units: uSep, exports: new Map() }, { maxUnitsPerModule: 24, maxCharsPerModule: 22000, minCharsToKeep: 4200 });
+  assert.equal(rebalanced.length, 2, 'unrelated 2 KB modules across different layers with 0 affinity must not blindly merge');
+
+  // 5. Phase-2 cluster prompt renders neighbor module paths & summaries cleanly.
+  const cMsgs = buildClusterMessages({
+    module: {
+      path: 'src/player/controls.js',
+      exports: ['seek'],
+      summary: 'Video playback controls.',
+      neighbors: [{ rel: 'calls', path: 'src/api/heartbeat.js', summary: 'Reports playback telemetry.' }],
+    },
+    units: [],
+  });
+  assert.match(cMsgs[1].content, /neighbors: \[\{"rel":"calls","path":"src\/api\/heartbeat\.js"/);
 });
