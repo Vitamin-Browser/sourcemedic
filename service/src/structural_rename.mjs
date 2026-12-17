@@ -1125,7 +1125,26 @@ export function propertySites(ast) {
     'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
       const n = path.node;
       const isObjLit = path.isObjectProperty() && path.parent?.type === 'ObjectExpression' && path.parent.start != null && path.parent.end != null;
-      const meta = isObjLit ? { isObjLit: true, objStart: path.parent.start, objEnd: path.parent.end } : null;
+      let getterTargetRange = null;
+      if (isObjLit && n.value) {
+        let retIdent = null;
+        if (t.isArrowFunctionExpression(n.value) && !(n.value.params?.length)) {
+          if (t.isIdentifier(n.value.body)) retIdent = n.value.body.name;
+          else if (t.isBlockStatement(n.value.body) && n.value.body.body.length === 1 && t.isReturnStatement(n.value.body.body[0]) && t.isIdentifier(n.value.body.body[0].argument)) {
+            retIdent = n.value.body.body[0].argument.name;
+          }
+        } else if (t.isFunctionExpression(n.value) && !(n.value.params?.length) && n.value.body?.body?.length === 1 && t.isReturnStatement(n.value.body.body[0]) && t.isIdentifier(n.value.body.body[0].argument)) {
+          retIdent = n.value.body.body[0].argument.name;
+        }
+        if (retIdent) {
+          const b = path.scope.getBinding(retIdent);
+          const declNode = b?.path?.node;
+          if (declNode && declNode.start != null && declNode.end != null) {
+            getterTargetRange = { name: retIdent, start: declNode.start, end: declNode.end };
+          }
+        }
+      }
+      const meta = isObjLit ? { isObjLit: true, objStart: path.parent.start, objEnd: path.parent.end, ...(getterTargetRange ? { getterTargetRange } : {}) } : null;
       if (n.computed) { if (t.isStringLiteral(n.key)) add(n.key, false, meta); return; }
       add(n.key, Boolean(n.shorthand), meta);
     },
@@ -1297,6 +1316,7 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     let bestScore = -1;
     let bestUsageText = '';
     let bestUsageScore = -1;
+    let getterHint = '';
     for (const s of fSites) {
       const m = siteMetaByStart.get(s.start);
       let text;
@@ -1306,7 +1326,12 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
         const en = Math.min(m.objEnd, s.start + 64);
         text = code.slice(st, en).replace(/\s+/g, ' ').trim();
         sc = 2;
-        if (litValPat.test(text)) sc = 5;
+        if (m.getterTargetRange && !getterHint) {
+          const g = m.getterTargetRange;
+          const gSnippet = code.slice(g.start, Math.min(g.end, g.start + 120)).replace(/\s+/g, ' ').trim();
+          if (gSnippet) getterHint = `exports ${g.name}: ${gSnippet}`;
+          sc = 4;
+        } else if (litValPat.test(text)) sc = 5;
         else if (copyPat.test(text)) sc = 1;
         if (sc > bestScore) { bestScore = sc; bestText = text; }
       } else {
@@ -1323,6 +1348,8 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     }
     if (bestScore < 2 && bestUsageText) {
       bestText = bestUsageText;
+    } else if (getterHint) {
+      bestText = `${bestText}  // ${getterHint}`;
     } else if (bestScore >= 2 && bestUsageScore >= 2 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
       bestText = `${bestText}  // used: ${bestUsageText}`;
     }

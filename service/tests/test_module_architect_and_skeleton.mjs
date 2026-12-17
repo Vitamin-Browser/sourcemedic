@@ -15,8 +15,10 @@ import {
   sanitizeModulePath,
   rebalanceModuleGroups,
   buildArchitectMessages,
+  buildSubsystemArchitectMessages,
   runModuleArchitect,
 } from '../src/module_architect.mjs';
+import { analyzeRenamableProperties } from '../src/structural_rename.mjs';
 import { buildClusterMessages } from '../src/cluster_prompt.mjs';
 import { dispatch } from '../src/ast_rpc_daemon.mjs';
 import { MapService } from '../src/map_service.mjs';
@@ -481,4 +483,55 @@ test('short unit aliases/subgroup_ids, truncated JSON salvage, TF-IDF clues, aff
     units: [],
   });
   assert.match(cMsgs[1].content, /neighbors: \[\{"rel":"calls","path":"src\/api\/heartbeat\.js"/);
+});
+
+test('applyArchitectPlan prevents duplicate paths against untouched modules, Stage-A surfaces domain clues, and webpack getter props include target snippets', () => {
+  // 1. Untouched module path must not collide with a split child path (reproduces metroline-transit row 17).
+  const preMods = [
+    { id: 'mod_0', path: 'src/live/mixed.js', unitIds: ['u_a', 'u_b', 'u_c', 'u_d'] },
+    { id: 'mod_1', path: 'src/live/crowding-meter.js', unitIds: ['u_e', 'u_f'] },
+  ];
+  const postMods = applyArchitectPlan(preMods, {
+    rename: { mod_0: { path: 'src/live/vehicle-map-pins.js', summary: 'Vehicle map pins.' } },
+    merge: [],
+    split: [{
+      mod_id: 'mod_0',
+      groups: [
+        { path: 'src/live/vehicle-map-pins.js', summary: 'Vehicle map pins.', unit_ids: ['u0', 'u1'] },
+        { path: 'src/live/crowding-meter.js', summary: 'Crowding meter overlay.', unit_ids: ['u2', 'u3'] },
+      ],
+    }],
+  }, { ext: '.js' });
+  assert.equal(postMods.length, 3);
+  const paths = postMods.map((m) => m.path);
+  assert.equal(new Set(paths).size, paths.length, `expected unique paths after split, got ${JSON.stringify(paths)}`);
+  assert.ok(paths.includes('src/live/vehicle-map-pins.js'), 'split child inherits mod_0 proposed path without -2 suffix');
+  assert.ok(paths.includes('src/live/crowding-meter.js'), 'untouched mod_1 keeps its original path');
+
+  // 2. Stage-A subsystem prompt includes domain clues (distinctive_tokens, api_props, error_clues) and drops boilerplate/_m0.
+  const stageAMsgs = buildSubsystemArchitectMessages([{
+    id: 'sub_0',
+    layer: 'core',
+    modules: [{
+      id: 'mod_0',
+      exports: ['_m0', '_m1', 'YDoc', 'applyUpdate'],
+      distinctiveTokens: ['crdt', 'struct-store', 'delete-set'],
+      clues: { apiProps: ['structStore', 'deleteSet'], errorClues: ['Invalid Yjs update payload'], attrClues: [] },
+      strings: ['undefined', 'development', 'beforeObserverCalls'],
+      latentTypes: ['StructStore'],
+    }],
+  }], { filename: 'dist/yjs.js' });
+  assert.ok(!stageAMsgs[0].content.includes('src/captions'), 'Stage-A prompt must not hardcode YouTube domain bias');
+  assert.match(stageAMsgs[1].content, /"distinctive_tokens":\["crdt"/);
+  assert.match(stageAMsgs[1].content, /"api_props":\["structStore"/);
+  assert.match(stageAMsgs[1].content, /"sample_exports":\["YDoc","applyUpdate"\]/);
+  assert.ok(!stageAMsgs[1].content.includes('"_m0"'), 'minified _m0 exports must be filtered from Stage-A');
+  assert.ok(!stageAMsgs[1].content.includes('"undefined"'), 'boilerplate strings must be filtered from Stage-A');
+
+  // 3. Webpack export getter (`n.d(e, { a: () => c })`) attaches target declaration snippet in analyzeRenamableProperties.
+  const wpCode = `(()=>{var t={94(t,e,n){n.d(e,{a:()=>c});function c(x,y){return Number((x*y).toFixed(2))}}};const e={};function n(o){const c=e[o]={exports:{}};t[o](c,c.exports,n);return c.exports}n.d=(t,e)=>{for(var o in e)Object.defineProperty(t,o,{enumerable:!0,get:e[o]})};console.log(n(94).a(10,1.08));})();`;
+  const propInfo = analyzeRenamableProperties(wpCode, {});
+  const famA = propInfo.families.find((f) => f.key === 'a');
+  assert.ok(famA, 'expected mangled webpack export family `a`');
+  assert.match(famA.sample, /exports c: function c\(x,y\)/, `expected target snippet in sample, got: ${famA.sample}`);
 });

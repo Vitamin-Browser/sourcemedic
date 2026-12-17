@@ -34,20 +34,26 @@ export const ARCHITECT_SYSTEM_PROMPT = (
   + 'or `misc.js` when domain clues exist).\n'
   + '2. Keep library modules (`library: true`) under `src/vendor/...`.\n'
   + '3. Write a crisp 1-sentence `summary` for each module describing the exact feature/subsystem '
-  + 'it owns so another coding agent can immediately locate where to make destructive edits.\n'
+  + 'it owns in plain domain language (NEVER cite minified 1–2 letter symbol names like `exporting u, r`) '
+  + 'so another coding agent can immediately locate where to make destructive edits.\n'
   + '4. Merge tiny tightly-coupled helper shards via `merge: [[keepModId, dropModId]]` and split '
   + 'unrelated subsystems inside an oversized module via `split` when clearly warranted (use the short '
-  + 'unit IDs like `u0`, `u1` from `sample_units` or `subgroup_ids` like `sg0` from `candidate_subgroups`).\n'
+  + 'unit IDs like `u0`, `u1` from `sample_units` or `subgroup_ids` like `sg0` from `candidate_subgroups`). '
+  + 'Every `split` entry MUST partition a module into >= 2 distinct groups — NEVER emit a 1-group split '
+  + '(to rename a module without splitting, use `rename` only).\n'
   + '5. Return ONLY valid JSON matching the requested schema: '
   + '{"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}.'
 );
 
 export const SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT = (
   'You are SourceMedic Architect (Stage 1: Subsystem Grouping). Given high-level summaries of '
-  + 'module clusters from a large compiled web application bundle, assign each cluster a clean '
-  + 'kebab-case subsystem directory under `src/` (e.g. `src/player`, `src/feed`, `src/captions`, '
-  + '`src/api`, `src/state`, `src/ui`, `src/lib`). Return ONLY valid JSON: '
-  + '{"subsystems":{"sub_0":{"dir":"src/player","summary":"..."}}}.'
+  + 'module clusters from a large compiled JavaScript/TypeScript bundle, assign each cluster a clean '
+  + 'kebab-case subsystem directory under `src/` (e.g. `src/core`, `src/structs`, `src/api`, '
+  + '`src/state`, `src/ui`, `src/render`, `src/utils`). Derive every directory name and 1-sentence '
+  + 'summary strictly from the cluster clues (`distinctive_tokens`, `api_props`, `exports`, '
+  + '`endpoints`, `components`, `error_clues`, `strings`, `latent_types`) — NEVER invent unrelated '
+  + 'domains or cite minified symbols like `_m0`. Return ONLY valid JSON: '
+  + '{"subsystems":{"sub_0":{"dir":"src/core","summary":"..."}}}.'
 );
 
 export const SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA = {
@@ -771,20 +777,55 @@ export function clusterModulesIntoSubsystems(modules, { targetSubsystems = 12, m
   }));
 }
 
+const STAGE_A_BOILERPLATE_STRINGS = new Set([
+  'undefined', 'null', 'true', 'false', 'object', 'string', 'number', 'boolean', 'function',
+  'symbol', 'bigint', 'development', 'production', 'node_env', 'default', 'prototype',
+  'constructor', 'length', 'name', 'value', 'error', 'warning',
+]);
+
 /** Build the [system, user] messages for Stage A (Subsystem Grouping) on mega-bundles (> 48 modules). */
 export function buildSubsystemArchitectMessages(subsystems, { filename = 'app.js', pageUrl = '' } = {}) {
-  const subSummaries = (subsystems || []).map((s) => ({
-    id: s.id,
-    layer: s.layer,
-    module_count: (s.modules || []).length,
-    sample_exports: [...new Set((s.modules || []).flatMap((m) => m.exports || []))].slice(0, 10),
-    sample_endpoints: [...new Set((s.modules || []).flatMap((m) => m.clues?.endpoints || []))].slice(0, 6),
-    sample_components: [...new Set((s.modules || []).flatMap((m) => m.clues?.componentNames || []))].slice(0, 8),
-    sample_strings: [...new Set((s.modules || []).flatMap((m) => m.strings || []))].slice(0, 8),
-  }));
+  const subSummaries = (subsystems || []).map((s) => {
+    const mods = s.modules || [];
+    const rawExports = [...new Set(mods.flatMap((m) => m.exports || []))];
+    const cleanExports = rawExports.filter((e) => e.length >= 3 && !/^_m\d+$/i.test(e) && !/^[a-z]\d+$/i.test(e));
+    const sampleExports = (cleanExports.length ? cleanExports : rawExports.filter((e) => !/^_m\d+$/i.test(e))).slice(0, 12);
+    const sampleEndpoints = [...new Set(mods.flatMap((m) => m.clues?.endpoints || []))].slice(0, 6);
+    const sampleComponents = [...new Set(mods.flatMap((m) => m.clues?.componentNames || []))].slice(0, 8);
+    const sampleApiProps = [...new Set(mods.flatMap((m) => m.clues?.apiProps || []))].slice(0, 12);
+    const sampleErrorClues = [...new Set(mods.flatMap((m) => m.clues?.errorClues || []))].slice(0, 4);
+    const sampleAttrClues = [...new Set(mods.flatMap((m) => m.clues?.attrClues || []))].slice(0, 6);
+    const distinctiveTokens = [...new Set(mods.flatMap((m) => m.distinctiveTokens || []))].slice(0, 10);
+    const latentTypes = [...new Set(mods.flatMap((m) => m.latentTypes || []))].slice(0, 6);
+    const sampleStrings = [...new Set(mods.flatMap((m) => m.strings || []))]
+      .filter((str) => {
+        const low = String(str || '').trim().toLowerCase();
+        return low.length >= 3 && !STAGE_A_BOILERPLATE_STRINGS.has(low);
+      })
+      .map((str) => String(str).slice(0, 70))
+      .slice(0, 10);
+    const sampleUnitNames = [...new Set(mods.flatMap((m) => (m.sampleUnits || []).map((u) => u?.name).filter((n) => n && n.length >= 4 && !/^_m\d+$/i.test(n))))].slice(0, 10);
+
+    const out = {
+      id: s.id,
+      layer: s.layer,
+      module_count: mods.length,
+    };
+    if (sampleExports.length) out.sample_exports = sampleExports;
+    if (distinctiveTokens.length) out.distinctive_tokens = distinctiveTokens;
+    if (sampleApiProps.length) out.api_props = sampleApiProps;
+    if (sampleEndpoints.length) out.sample_endpoints = sampleEndpoints;
+    if (sampleComponents.length) out.sample_components = sampleComponents;
+    if (sampleErrorClues.length) out.error_clues = sampleErrorClues;
+    if (sampleAttrClues.length) out.attr_clues = sampleAttrClues;
+    if (latentTypes.length) out.latent_types = latentTypes;
+    if (sampleUnitNames.length) out.sample_units = sampleUnitNames;
+    if (sampleStrings.length) out.sample_strings = sampleStrings;
+    return out;
+  });
   return [
     { role: 'system', content: SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT },
-    { role: 'user', content: `Bundle: ${filename}\nPage URL: ${pageUrl}\n\n## Subsystems\n${JSON.stringify(subSummaries, null, 2)}` },
+    { role: 'user', content: `Bundle: ${filename}${pageUrl ? `\nPage URL: ${pageUrl}` : ''}\n\n## Subsystems\n${subSummaries.map((s) => JSON.stringify(s)).join('\n')}` },
   ];
 }
 
@@ -933,7 +974,7 @@ export function buildArchitectMessages(modules, {
   ];
 }
 
-/** Salvage completed `rename` entries when a large Architect JSON response truncates at `max_tokens`. */
+/** Salvage completed `rename` (and valid `merge`) entries when a large Architect JSON response truncates at `max_tokens`. */
 export function salvageTruncatedArchitectJson(text) {
   const raw = String(text || '').trim();
   if (!raw || !raw.includes('"rename"')) return null;
@@ -946,7 +987,14 @@ export function salvageTruncatedArchitectJson(text) {
     rename[mid] = sum ? { path: p, summary: sum } : { path: p };
   }
   if (!Object.keys(rename).length) return null;
-  return { rename, merge: [], split: [] };
+  const merge = [];
+  const mergeSec = raw.match(/"merge"\s*:\s*\[([\s\S]*?)(?:\]|$)/);
+  if (mergeSec) {
+    for (const pm of mergeSec[1].matchAll(/\[\s*"(mod_[A-Za-z0-9_]+)"\s*,\s*"(mod_[A-Za-z0-9_]+)"\s*\]/g)) {
+      if (pm[1] !== pm[2]) merge.push([pm[1], pm[2]]);
+    }
+  }
+  return { rename, merge, split: [] };
 }
 
 function parseJsonLoose(text) {
@@ -1032,11 +1080,37 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     unitIds: [...(m.unitIds || [])],
     ...(Array.isArray(m.slots) ? { slots: [...m.slots] } : {}),
   }]));
+  // Determine which modules will be renamed, dropped via merge, or replaced via valid >=2-group split
+  // so we can pre-seed `usedPaths` with all surviving untouched module paths (preventing collisions
+  // when a split child or rename proposes a path already owned by an untouched module).
+  const renamedIds = new Set(Object.keys(plan.rename || {}));
+  const droppedIds = new Set(
+    (Array.isArray(plan.merge) ? plan.merge : [])
+      .filter((pair) => Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1])
+      .map((pair) => pair[1]),
+  );
+  const validSplitIds = new Set(
+    (Array.isArray(plan.split) ? plan.split : [])
+      .filter((sp) => sp && typeof sp === 'object' && Array.isArray(sp.groups) && sp.groups.length >= 2)
+      .map((sp) => sp.mod_id),
+  );
+  for (const mod of byId.values()) {
+    if (mod.library || (!renamedIds.has(mod.id) && !droppedIds.has(mod.id) && !validSplitIds.has(mod.id))) {
+      if (mod.path) usedPaths.add(sanitizeModulePath(mod.path, { ext }));
+    }
+  }
   for (const [mid, info] of Object.entries(plan.rename || {})) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
+    // If this module will be split into >= 2 new modules below, don't burn its proposed path in
+    // `usedPaths` yet — one of its split children typically inherits that path.
     if (typeof info.path === 'string' && info.path.trim()) {
-      mod.path = sanitizeModulePath(info.path, { ext, bundleStem, fallbackName: mid, usedPaths });
+      mod.path = sanitizeModulePath(info.path, {
+        ext,
+        bundleStem,
+        fallbackName: mid,
+        usedPaths: validSplitIds.has(mid) ? null : usedPaths,
+      });
     }
     if (typeof info.summary === 'string' && info.summary.trim()) {
       mod.summary = info.summary.trim().slice(0, 200);
@@ -1138,6 +1212,10 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       }
       byId.delete(orig.id);
       for (const nm of newMods) byId.set(nm.id, nm);
+    } else if (orig.path) {
+      // Split did not materialize into >= 2 non-empty groups, so `orig` survives: ensure its
+      // path is registered/deduplicated in `usedPaths`.
+      orig.path = sanitizeModulePath(orig.path, { ext, bundleStem, fallbackName: orig.id, usedPaths });
     }
   }
   return [...byId.values()].filter((m) => m.unitIds.length > 0);
