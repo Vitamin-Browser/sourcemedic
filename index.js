@@ -124,6 +124,19 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, heade
         throw new SourceMedicError('invalid_response', 'Incomplete SourceMedic app map result');
       return result.results;
     },
+    /**
+     * Fast Phase-1 structural skeleton (`POST /v1/skeleton`): lifts, partitions, size-balances, and
+     * names modules so callers can inspect/materialize the target `src/` tree immediately while full
+     * semantic restoration runs concurrently.
+     */
+    async skeleton(input, { signal, headers } = {}) {
+      if (!object(input) || (!input.code && !Array.isArray(input.assets))) {
+        throw new TypeError('Supply a code string or nonempty assets array');
+      }
+      const result = await request('/v1/skeleton', input, signal, headers);
+      if (!result || result.ok === false) throw new SourceMedicError('invalid_response', result?.error || 'Skeleton failed');
+      return result;
+    },
   };
 }
 

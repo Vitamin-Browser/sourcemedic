@@ -19,6 +19,7 @@ import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
+import { deriveBundleStem, runModuleArchitect } from './module_architect.mjs';
 import {
   PyError, has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
@@ -446,7 +447,16 @@ export class MapService {
         const filename = pyStr(or(own(req, 'filename'), 'app.js'));
         const base = { schema_version: MAP_SCHEMA_VERSION, filename, model: MODEL_ALIAS };
         if (truthy(res.ok) && truthy(res.source_map) && own(or(res.verification, {}), 'source_map') === 'passed') {
-          const mods = or(res.modules, []).map((m) => ({ id: own(m, 'id') ?? null, virtualPath: own(m, 'path') ?? null }));
+          const mods = or(res.modules, []).map((m) => ({
+            id: own(m, 'id') ?? null,
+            virtualPath: own(m, 'path') ?? null,
+            summary: own(m, 'summary') ?? null,
+            parentAsset: own(m, 'parentAsset') ?? filename,
+            lineCount: own(m, 'lineCount') ?? null,
+            charCount: own(m, 'charCount') ?? null,
+            ...(isStr(own(m, 'code')) ? { code: m.code } : {}),
+            ...(Array.isArray(own(m, 'slots')) ? { slots: m.slots } : {}),
+          }));
           results[i] = {
             ...base, ok: true, origin: 'recovered', source_map: res.source_map, report: or(res.source_map_report, {}),
             verification: or(res.verification, {}), stats: or(res.stats, {}), provenance: { ...this.provenance },
@@ -538,7 +548,16 @@ export class MapService {
         }
 
         if (truthy(res.ok) && truthy(res.source_map) && own(or(res.verification, {}), 'source_map') === 'passed') {
-          const mods = or(res.modules, []).map((m) => ({ id: own(m, 'id') ?? null, virtualPath: own(m, 'path') ?? null }));
+          const mods = or(res.modules, []).map((m) => ({
+            id: own(m, 'id') ?? null,
+            virtualPath: own(m, 'path') ?? null,
+            summary: own(m, 'summary') ?? null,
+            parentAsset: own(m, 'parentAsset') ?? filename,
+            lineCount: own(m, 'lineCount') ?? null,
+            charCount: own(m, 'charCount') ?? null,
+            ...(isStr(own(m, 'code')) ? { code: m.code } : {}),
+            ...(Array.isArray(own(m, 'slots')) ? { slots: m.slots } : {}),
+          }));
           return finish({
             ok: true,
             origin: 'recovered',
@@ -571,6 +590,69 @@ export class MapService {
     }
     attempts.push({ origin: 'normalized', error: or(own(fallback, 'error'), own(or(own(fallback, 'report'), {}), 'error')) ?? null });
     return finish({ ok: false, error: 'no_source_map', attempts });
+  }
+
+  /**
+   * Fast Phase-1 structural skeleton (`POST /v1/skeleton`): lifts, partitions, size-balances, and
+   * optionally runs 1 fast Module Architect naming call to return the target `src/` file tree and
+   * readable skeleton modules in ~0.2–2s while full semantic healing proceeds concurrently.
+   */
+  async skeletonAsset(body, rpc = null) {
+    const t0 = now();
+    if (!isDict(body)) throw new BadRequestError('body must be a JSON object');
+    const assets = Array.isArray(body.assets) ? body.assets : [{ code: body.code, filename: body.filename }];
+    if (!assets.length || !assets.every((a) => isDict(a) && isStr(own(a, 'code')) && pyStrip(a.code))) {
+      throw new BadRequestError('code or assets must be nonempty');
+    }
+    rpc = this._rpc(rpc);
+    const useArchitect = body.architect !== false && !this.mockMode;
+    let client = null;
+    if (useArchitect) {
+      try { client = await this.getClient(); } catch { client = null; }
+    }
+    const page = isDict(body.page) ? body.page : null;
+    const results = [];
+    for (const a of assets) {
+      const filename = pyStr(or(own(a, 'filename'), 'app.js'));
+      const skel = await rpc.call('structural-skeleton', {
+        code: a.code,
+        filename,
+        html: page?.html || '',
+        ref_dom: page?.ref_dom || null,
+        rebalance: body.rebalance !== false,
+        max_units_per_module: body.max_units_per_module,
+        max_chars_per_module: body.max_chars_per_module,
+      });
+      let modules = Array.isArray(skel?.modules) ? skel.modules : [];
+      let architectApplied = false;
+      if (client && modules.length > 1) {
+        const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+        const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+        const arch = await runModuleArchitect(client, modules, {
+          filename,
+          pageUrl: page?.url || '',
+          domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
+          bundleStem: deriveBundleStem(filename),
+          ext: targetExt,
+        });
+        if (arch.applied && arch.modules.length) {
+          modules = arch.modules;
+          architectApplied = true;
+        }
+      }
+      results.push({
+        ok: Boolean(skel?.ok),
+        filename,
+        bundle_stem: skel?.bundle_stem || deriveBundleStem(filename),
+        architect_applied: architectApplied,
+        modules,
+        stats: skel?.stats || {},
+      });
+    }
+    if (Array.isArray(body.assets)) {
+      return { ok: results.every((r) => r.ok), results, latency_ms: latency(t0) };
+    }
+    return { ...results[0], latency_ms: latency(t0) };
   }
 }
 

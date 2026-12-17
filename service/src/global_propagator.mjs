@@ -90,6 +90,10 @@ export class GlobalBeliefPropagator {
     resolution = 1.0,
     architect = null,
     anchors = null,
+    rebalance = false,
+    maxUnitsPerModule = 24,
+    maxCharsPerModule = 22000,
+    bundleFilename = '',
   } = {}) {
     this.engine = bundleInput instanceof BundleContextEngine
       ? bundleInput
@@ -108,6 +112,10 @@ export class GlobalBeliefPropagator {
     this.architect = architect;
     // Units matched to known library files (`unit_fingerprint.matchUnits`): their modules.
     this.anchors = anchors;
+    this.rebalance = Boolean(rebalance);
+    this.maxUnitsPerModule = maxUnitsPerModule;
+    this.maxCharsPerModule = maxCharsPerModule;
+    this.bundleFilename = bundleFilename;
 
     this.typeRegistry = new LatentTypeRegistry();
     this.partition = null;
@@ -139,6 +147,10 @@ export class GlobalBeliefPropagator {
       functionsOnly: false,
       architect: this.architect,
       anchors: this.anchors,
+      rebalance: this.rebalance,
+      maxUnitsPerModule: this.maxUnitsPerModule,
+      maxCharsPerModule: this.maxCharsPerModule,
+      bundleFilename: this.bundleFilename,
     });
     this.moduleById.clear();
     for (const m of this.partition.modules) {

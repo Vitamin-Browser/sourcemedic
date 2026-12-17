@@ -16,6 +16,7 @@
  * run concurrently here with the same limits, and their results are merged in the same order.
  */
 import { buildClusterMessages, buildRepairMessage } from './cluster_prompt.mjs';
+import { deriveBundleStem, runModuleArchitect, sanitizeModulePath } from './module_architect.mjs';
 import { buildClusterRestorationSchema } from './guided_schema.mjs';
 import { getRpcPool } from './local_rpc.mjs';
 import {
@@ -912,12 +913,37 @@ export class StructuralRestorer {
     if (!truthy(own(prep, 'ok'))) return { ok: false, error: or(own(prep, 'error'), 'structural_prepare_failed') };
 
     const liftedCode = prep.lifted_code;
-    const modules = [...listOr(own(prep, 'modules'))];
+    let modules = [...listOr(own(prep, 'modules'))];
+    const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+    const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+    const bundleStem = deriveBundleStem(filename);
+    // Phase-1 Module Architect: one fast call over module summaries to assign clean hierarchical
+    // filenames and summaries before cluster restoration starts.
+    if (modules.length > 1 && this.client && this.enableArchitect !== false) {
+      const arch = await runModuleArchitect(this.client, modules, {
+        filename,
+        pageUrl: page?.url || '',
+        domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
+        bundleStem,
+        ext: targetExt,
+      });
+      if (arch.applied && Array.isArray(arch.modules) && arch.modules.length) {
+        modules = arch.modules;
+      }
+    }
     const modById = D();
     for (const m of modules) put(modById, pyStr(m.id), m);
     const clusters = [...listOr(own(prep, 'clusters'))];
     const packsByCid = D();
-    for (const p of listOr(own(prep, 'cluster_packs'))) put(packsByCid, p.cluster_id, { ...p });
+    for (const p of listOr(own(prep, 'cluster_packs'))) {
+      const mid = pyStr(own(dictOr(own(p, 'module')), 'id') ?? '');
+      const updatedMod = own(modById, mid);
+      const packCopy = { ...p };
+      if (updatedMod && isDict(packCopy.module)) {
+        packCopy.module = { ...packCopy.module, path: updatedMod.path, summary: updatedMod.summary ?? packCopy.module.summary ?? null };
+      }
+      put(packsByCid, p.cluster_id, packCopy);
+    }
     const unitSpans = or(own(prep, 'unit_spans'), {});
     const typeRegistry = or(own(prep, 'type_registry'), { types: {} });
 
@@ -1665,7 +1691,11 @@ export class StructuralRestorer {
 
         const modRec = own(modById, pyStr(own(dictOr(own(pack, 'module')), 'id') ?? null));
         for (const [key, field] of [['module_path', 'path'], ['module_summary', 'summary']]) {
-          if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) modRec[field] = pyStrip(parsed[key]);
+          if (modRec && isStr(own(parsed, key)) && truthy(pyStrip(parsed[key]))) {
+            modRec[field] = field === 'path'
+              ? sanitizeModulePath(pyStrip(parsed[key]), { ext: targetExt, fallbackName: modRec.id })
+              : pyStrip(parsed[key]);
+          }
         }
 
         const newlyNamedTypes = [];

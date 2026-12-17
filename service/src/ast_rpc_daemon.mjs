@@ -17,6 +17,7 @@ import { buildShippedMap, buildReadableMap, checkNativeMap, libraryModuleMap, bu
 import { BundleContextEngine, detectWebpackRuntimeRole } from './bundle_explorer.mjs';
 import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
+import { deriveBundleStem, sanitizeModulePath } from './module_architect.mjs';
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { verifyContributionRpc } from './contribution_verifier.mjs';
@@ -319,6 +320,124 @@ export async function dispatch(method, params = {}) {
       });
       return { ok: Boolean(built.map), code: finalCode, virtual_path: vpath, deobfuscated, lifted_stages: lifted.stages || [], map: built.map, report: built.report };
     }
+    case 'structural-skeleton': {
+      // Fast deterministic Phase-1 skeleton (0 LLM tokens): lifts + partitions + size-balances the
+      // bundle into clean module files with byte-slots so Sliverback/agents can inspect and navigate
+      // the full `src/` tree immediately while semantic healing fills in each module concurrently.
+      const shipped = String(params.code || '');
+      const filename = String(params.filename || 'app.js');
+      const bundleStem = deriveBundleStem(filename);
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+      let workCode = shipped;
+      if (params.deobfuscate !== false && detectObfuscation(workCode)) {
+        try {
+          const d = await deobfuscateJs(workCode, { withMap: false, sourceFileName: filename });
+          if (d.deobfuscated && d.code) workCode = d.code;
+        } catch {}
+      }
+      const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
+      const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
+      const htmlStr = String(params.html || '');
+      const engine = new BundleContextEngine({ [filename]: liftedCode }, {
+        symbolTable: new SharedSymbolTable(),
+        html: htmlStr,
+        refDom: params.ref_dom || null,
+      });
+      const prop = new GlobalBeliefPropagator(engine, {
+        functionsOnly: false,
+        resolution: Number(params.resolution ?? 1.0),
+        rebalance: params.rebalance !== false,
+        maxUnitsPerModule: Number(params.max_units_per_module || 24),
+        maxCharsPerModule: Number(params.max_chars_per_module || 22000),
+        bundleFilename: filename,
+      });
+      await prop.prepare();
+      const rawMods = prop.partition?.modules || [];
+      const prettySlice = (src) => {
+        const ast = safeParseAst(src);
+        return ast ? babelGenerate(ast, { retainLines: false, compact: false }).code : src;
+      };
+      const used = new Set();
+      const modules = [];
+      for (let i = 0; i < rawMods.length; i++) {
+        const m = rawMods[i];
+        const parts = [];
+        const slots = [];
+        for (const uid of m.unitIds || []) {
+          const u = engine.units.get(uid);
+          if (!u || !Number.isInteger(u.start) || !Number.isInteger(u.end) || u.end <= u.start) continue;
+          const piece = liftedCode.slice(u.start, u.end);
+          if (piece.trim()) {
+            parts.push(prettySlice(piece));
+            slots.push({ unitId: uid, name: u.name || '', start: u.start, end: u.end });
+          }
+        }
+        if (!parts.length) continue;
+        const cleanPath = m.library
+          ? m.path
+          : sanitizeModulePath(m.path, { ext: targetExt, fallbackName: `part-${i + 1}`, usedPaths: used });
+        const body = parts.join('\n\n');
+        const header = `// [sourcemedic: skeleton — semantic naming in progress for ${filename}]\n`
+          + (m.summary ? `// ${m.summary}\n` : '') + '\n';
+        const code = header + body + '\n';
+        modules.push({
+          id: m.id,
+          path: cleanPath,
+          parentAsset: filename,
+          summary: m.summary || null,
+          status: 'skeleton',
+          library: Boolean(m.library),
+          unitIds: m.unitIds || [],
+          unitCount: (m.unitIds || []).length,
+          lineCount: code.split('\n').length,
+          charCount: code.length,
+          exports: m.exports || [],
+          strings: m.strings || [],
+          latentTypes: m.latentTypes || [],
+          domTriggers: m.domTriggers || [],
+          sampleUnits: m.sampleUnits || [],
+          slots,
+          code,
+        });
+      }
+      if (!modules.length) {
+        const fallbackPath = sanitizeModulePath(params.default_virtual_path || `src/${bundleStem || 'app'}${targetExt}`, { ext: targetExt });
+        const body = prettySlice(liftedCode);
+        const code = `// [sourcemedic: skeleton — semantic naming in progress for ${filename}]\n\n${body}\n`;
+        modules.push({
+          id: 'mod_0',
+          path: fallbackPath,
+          parentAsset: filename,
+          summary: null,
+          status: 'skeleton',
+          library: false,
+          unitIds: [],
+          unitCount: 0,
+          lineCount: code.split('\n').length,
+          charCount: code.length,
+          exports: [],
+          strings: [],
+          latentTypes: [],
+          domTriggers: [],
+          sampleUnits: [],
+          slots: [{ unitId: '__entry__', name: '__entry__', start: 0, end: liftedCode.length }],
+          code,
+        });
+      }
+      return {
+        ok: true,
+        filename,
+        bundle_stem: bundleStem,
+        modules,
+        lifted_code: liftedCode,
+        stats: {
+          module_count: modules.length,
+          unit_count: engine.units.size,
+          lifted_chars: liftedCode.length,
+        },
+      };
+    }
     case 'structural-prepare': {
       const shipped = String(params.code || '');
       const filename = String(params.filename || 'app.js');
@@ -444,6 +563,10 @@ export async function dispatch(method, params = {}) {
         functionsOnly: true,
         resolution: Number(params.resolution ?? 1.0),
         anchors: known.anchors,
+        rebalance: params.rebalance !== false,
+        maxUnitsPerModule: Number(params.max_units_per_module || 24),
+        maxCharsPerModule: Number(params.max_chars_per_module || 22000),
+        bundleFilename: filename,
       });
       await prop.prepare();
       let { clusters } = prop.buildTranslationClusters({
@@ -1048,6 +1171,7 @@ function finishAssembly(params, prepared, propertyEdits, props) {
           pushPart(`/** @typedef {{ ${(trec.fields || []).slice(0, 16).map(f => `${f}: *`).join(', ')} }} ${trec.name} */`);
         }
       }
+      const slots = [];
       for (const uid of modUnitIds) {
         const w = where[uid];
         if (!w) continue;
@@ -1068,9 +1192,36 @@ function finishAssembly(params, prepared, propertyEdits, props) {
           if (!matchesTopLevel) slicedNestedUnit = true;
         }
         const piece = displayCode.slice(rawStart, rawEnd);
-        if (piece.trim()) pushPart(pretty(piece), rawStart, rawEnd);
+        if (piece.trim()) {
+          pushPart(pretty(piece), rawStart, rawEnd);
+          const sp = params.unit_spans?.[uid];
+          slots.push({
+            unitId: uid,
+            name: sp?.name || '',
+            displayStart: rawStart,
+            displayEnd: rawEnd,
+            ...(Number.isInteger(sp?.shipped_start) && Number.isInteger(sp?.shipped_end)
+              ? { start: sp.shipped_start, end: sp.shipped_end }
+              : {}),
+          });
+        }
       }
-      if (parts.length) outModules.push({ id: m.id, path: m.path || `src/${m.id}.js`, code: parts.join('\n\n'), _parts: parts, _slices: slices, _genPos: genPos });
+      if (parts.length) {
+        const modCode = parts.join('\n\n');
+        outModules.push({
+          id: m.id,
+          path: m.path || `src/${m.id}.js`,
+          parentAsset: filename,
+          summary: m.summary || null,
+          code: modCode,
+          lineCount: modCode.split('\n').length,
+          charCount: modCode.length,
+          slots,
+          _parts: parts,
+          _slices: slices,
+          _genPos: genPos,
+        });
+      }
     }
     // Everything outside the units (wrappers, entry statements) goes with the last module.
     const entrySpans = [];
@@ -1112,16 +1263,17 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         outModules.push({ id: 'mod_entry', path: fallbackPath, code: eCode, _slices: eSlices });
       }
     }
-    // If slicing units out of compound statements, enclosing wrappers (IIFEs, Webpack module tables),
-    // or ES module files with `import`/`export` bindings left any unparseable module or broke lexical/
-    // module scope (when no original library files need separate display), keep the intact single-file
-    // view so closures, ESM imports/exports, runtime execution, and source map coverage all stay sound.
+    // Preserve clean, parseable per-module workspace views (`splitModules`) WITH exact `slots`
+    // before checking whether the executable `source_map` must stay single-file for enclosing
+    // closures (IIFE/Webpack lexical scopes) or ESM `import`/`export` bindings.
     const hasLibrary = outModules.some((m) => m.library);
     const isEsmModule = (displayAst?.program?.body || []).some(
       (stmt) => stmt.type === 'ImportDeclaration' || String(stmt.type || '').startsWith('Export'),
     );
-    if (outModules.some(m => !m.library && !safeParseAst(m.code)) || ((slicedNestedUnit || isEsmModule) && !hasLibrary)) {
-      outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+    const allParseCleanly = outModules.length > 1 && outModules.every((m) => m.library || safeParseAst(m.code));
+    const splitWorkspaceModules = allParseCleanly ? outModules.map((m) => ({ ...m })) : null;
+    if (!allParseCleanly || ((slicedNestedUnit || isEsmModule) && !hasLibrary)) {
+      outModules = [{ id: 'mod_0', path: fallbackPath, parentAsset: filename, code: finalCode, lineCount: finalCode.split('\n').length, charCount: finalCode.length }];
     } else if (outModules.length > 1) {
       for (const m of outModules) {
         if (!m.library && m._slices?.length) {
@@ -1129,24 +1281,29 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         }
       }
     }
+    var preservedSplitModules = splitWorkspaceModules;
   }
-  if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, code: finalCode }];
+  if (!outModules.length) outModules = [{ id: 'mod_0', path: fallbackPath, parentAsset: filename, code: finalCode, lineCount: finalCode.split('\n').length, charCount: finalCode.length }];
 
   // Ensure every output module has a unique virtual path; duplicate paths collapse in GenMapping.
-  const usedPaths = new Set();
-  for (const m of outModules) {
-    let p = String(m.path || fallbackPath);
-    if (usedPaths.has(p)) {
-      const dot = p.lastIndexOf('.');
-      const stem = dot > p.lastIndexOf('/') ? p.slice(0, dot) : p;
-      const ext = dot > p.lastIndexOf('/') ? p.slice(dot) : '';
-      let n = 2;
-      while (usedPaths.has(`${stem}_${n}${ext}`)) n++;
-      p = `${stem}_${n}${ext}`;
-      m.path = p;
+  const dedupePaths = (mods) => {
+    const usedPaths = new Set();
+    for (const m of mods) {
+      let p = String(m.path || fallbackPath);
+      if (usedPaths.has(p)) {
+        const dot = p.lastIndexOf('.');
+        const stem = dot > p.lastIndexOf('/') ? p.slice(0, dot) : p;
+        const ext = dot > p.lastIndexOf('/') ? p.slice(dot) : '';
+        let n = 2;
+        while (usedPaths.has(`${stem}_${n}${ext}`)) n++;
+        p = `${stem}_${n}${ext}`;
+        m.path = p;
+      }
+      usedPaths.add(p);
     }
-    usedPaths.add(p);
-  }
+  };
+  dedupePaths(outModules);
+  if (preservedSplitModules) dedupePaths(preservedSplitModules);
 
   const mapChain = [];
   const liftedForChain = typeof params.lifted_code === 'string' && params.lifted_code ? params.lifted_code : null;
@@ -1171,10 +1328,12 @@ function finishAssembly(params, prepared, propertyEdits, props) {
     virtualPath: m.path,
     map: buildReadableMap({ recovered: m.code, recoveredPath: m.path, shipped, shippedPath: filename, includeShippedContent: true, map: m.map || null, chain: mapChain.length ? mapChain : null }),
   }));
+  const exposedModules = (preservedSplitModules && preservedSplitModules.length > 1 ? preservedSplitModules : outModules)
+    .map(({ map, _parts, _slices, _genPos, ...m }) => m);
   return {
     ok: Boolean(built.map),
     code: finalCode,
-    modules: outModules.map(({ map, _parts, _slices, _genPos, ...m }) => m),
+    modules: exposedModules,
     source_map: built.map,
     source_map_report: built.report,
     readable,
