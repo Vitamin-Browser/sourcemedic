@@ -1,40 +1,52 @@
 /**
- * SourceMedic Module Architect & Size-Balanced Chunking (`service/src/module_architect.mjs`).
+ * SourceMedic Module Architect & Graph-Aware Chunking (`service/src/module_architect.mjs`).
  *
- * Turns raw bundle partitions into a clean, navigable codebase architecture:
- *   1. `rebalanceModuleGroups`: deterministic size balancing that splits oversized clusters
- *      (> ~600 lines / ~22 KB) into manageable modules and merges tiny 1-function shards into
- *      their highest-affinity neighbor.
- *   2. `buildArchitectMessages` + `ARCHITECT_RESPONSE_SCHEMA` + `runModuleArchitect`:
- *      a single fast Phase-1 LLM call over compact module summaries (no full code bodies) that
- *      assigns sensible hierarchical filenames (`src/<domain>/<name>.js`), 1-line summaries,
- *      and optional split/merge refinements.
+ * Turns raw bundle partitions into a genuine, idiomatic, multi-level codebase file tree under `src/`:
+ *   1. `extractArchitecturalClues`: extracts typed high-signal architectural anchors per module
+ *      (API endpoints, custom elements/DOM selectors, storage keys, component names, domain tokens).
+ *   2. `attachModuleGraphAndLayers`: computes the inter-module dependency graph (`callsModules`,
+ *      `calledByModules`, `inDegree`, `outDegree`) and infers architectural layer (`entry`, `ui`,
+ *      `api`, `state`, `util`, `vendor`).
+ *   3. `rebalanceModuleGroups`: graph-aware size balancing that splits oversized modules along
+ *      minimum-affinity call-graph cuts (`segmentRunFn`) rather than blind byte offsets, and
+ *      merges tiny 1-function shards into their highest-affinity neighbor.
+ *   4. `runModuleArchitect`: 1-shot Architect for <= 48 modules, and automatic 2-level hierarchical
+ *      Architect (subsystem directories -> parallel per-subsystem file naming) for huge bundles
+ *      (removing any 64-module cliff so 100% of modules get sensible domain paths).
  *
- * This module is ALSO the canonical prompt/schema contract for training Athelas on the
- * module-architecture naming & chunking task (`sourcemedic.architect.v1`).
+ * Canonical prompt/schema contract for training Athelas (`sourcemedic.architect.v1`).
  */
 
 export const ARCHITECT_SCHEMA_VERSION = 'sourcemedic.architect.v1';
 
 export const ARCHITECT_SYSTEM_PROMPT = (
-  'You are SourceMedic Architect, a JavaScript/TypeScript codebase structure recovery engine. '
-  + 'Given compact summaries of partitioned modules extracted from a compiled web bundle (exports, '
-  + 'dominant strings, DOM/event triggers, latent data structs, and function signatures), design '
-  + 'a clean, idiomatic, developer-friendly file layout under `src/`.\n'
+  'You are SourceMedic Architect, a JavaScript/TypeScript codebase architecture recovery engine. '
+  + 'Given compact summaries of partitioned modules extracted from a compiled web bundle — including '
+  + 'their inter-module dependency graph (`calls_modules`, `called_by`), inferred layer (`entry`, '
+  + '`ui`, `api`, `state`, `util`, `vendor`), typed clues (`endpoints`, `dom_selectors`, '
+  + '`storage_keys`, `component_names`, `exports`), DOM event triggers, latent data structs, and '
+  + 'function signatures — design a genuine, idiomatic, multi-level directory tree under `src/`.\n'
   + 'Rules:\n'
-  + '1. Name every non-library module with a concise, meaningful domain path like '
-  + '`src/player/controls.js`, `src/feed/home-grid.js`, `src/api/innertube.js`, or '
-  + '`src/ui/modal-dialog.js` (use kebab-case, 2–3 path segments max, matching the requested '
-  + 'extension — NEVER generic names like `module_0.js`, `http_1.js`, or `misc.js` when domain '
-  + 'clues exist).\n'
-  + '2. Keep library modules (`library: true`) at their package path under `src/vendor/...` or '
-  + '`node_modules/...`.\n'
-  + '3. Write a crisp 1-sentence `summary` for each module describing what feature or subsystem '
-  + 'it owns so another coding agent can immediately find where to make edits.\n'
+  + '1. Organize non-library modules into a clean 2–3 level hierarchy by subsystem and layer, e.g. '
+  + '`src/player/playback-controls.js`, `src/api/innertube-browse.js`, `src/feed/home-grid.js`, '
+  + '`src/state/watch-history.js`, `src/lib/time-format.js` (kebab-case, matching the requested '
+  + 'extension — NEVER flat dumps or generic names like `module_0.js`, `part-1.js`, `http_1.js`, '
+  + 'or `misc.js` when domain clues exist).\n'
+  + '2. Keep library modules (`library: true`) under `src/vendor/...`.\n'
+  + '3. Write a crisp 1-sentence `summary` for each module describing the exact feature/subsystem '
+  + 'it owns so another coding agent can immediately locate where to make destructive edits.\n'
   + '4. Merge tiny tightly-coupled helper shards via `merge: [[keepModId, dropModId]]` and split '
   + 'unrelated subsystems inside an oversized module via `split` when clearly warranted.\n'
   + '5. Return ONLY valid JSON matching the requested schema: '
   + '{"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}.'
+);
+
+export const SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT = (
+  'You are SourceMedic Architect (Stage 1: Subsystem Grouping). Given high-level summaries of '
+  + 'module clusters from a large compiled web application bundle, assign each cluster a clean '
+  + 'kebab-case subsystem directory under `src/` (e.g. `src/player`, `src/feed`, `src/captions`, '
+  + '`src/api`, `src/state`, `src/ui`, `src/lib`). Return ONLY valid JSON: '
+  + '{"subsystems":{"sub_0":{"dir":"src/player","summary":"..."}}}.'
 );
 
 export const ARCHITECT_RESPONSE_SCHEMA = {
@@ -124,7 +136,6 @@ export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fall
     .replace(/^[a-z][a-z0-9+.-]*:\/\/\/?/i, '')
     .replace(/\\/g, '/');
 
-  // Keep library paths under src/vendor/... rather than polluting root node_modules
   if (cleaned.startsWith('node_modules/')) {
     cleaned = `src/vendor/${cleaned.slice('node_modules/'.length)}`;
   }
@@ -137,11 +148,10 @@ export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fall
   if (rawParts[0] === 'dist') rawParts.shift();
   if (!rawParts.length) rawParts.push(fallbackName);
 
-  // Strip extension on final segment and apply targetExt (avoiding `.ts` on plain `.js` bundles)
   let leaf = rawParts.pop().replace(/\.(?:m?js|cjs|jsx|ts|tsx)$/i, '');
   if (!leaf) leaf = fallbackName;
-  // Cap nesting to 3 segments inside src/ for navigability
-  const dirs = rawParts.slice(0, 2);
+  // Preserve genuine 2–3 level directory hierarchies (`src/subsystem/layer/file.js`)
+  const dirs = rawParts.slice(0, 3);
   if (bundleStem && !dirs.length && !leaf.startsWith(bundleStem)) {
     dirs.push(bundleStem);
   }
@@ -161,16 +171,179 @@ export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fall
   return candidate;
 }
 
+const API_ENDPOINT_RE = /^(?:https?:\/\/[^\s"'<>]{6,100}|\/(?:api|v\d+|graphql|youtubei|rpc|rest|auth|oauth|search|feed|watch|browse|player|stream|metrics|log|config)[^\s"'<>]{0,80})$/i;
+const KNOWN_COMPONENT_PREFIX_RE = /^(?:ytd|ytp|yt|tp-yt|shreddit|faceplate|gh|app|ui|nav|modal|dialog|player|video|feed|card|sidebar|miniplayer|cast)-[a-z][a-z0-9-]{2,40}$/i;
+const SELECTOR_RE = /^(?:[.#][a-zA-Z_-][a-zA-Z0-9_-]{2,48}|\[(?:data|aria)-[a-z0-9_-]+(?:=[^\]]+)?\])$/;
+const UUID_TEMPLATE_RE = /^x{4,}-x{4,}/i;
+const API_CODE_RE = /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|navigator\.sendBeacon)\b|\/(?:api|v\d+|graphql|youtubei)\//i;
+const UI_CODE_RE = /\b(?:createElement|querySelector|querySelectorAll|attachShadow|customElements|addEventListener|innerHTML|classList|getBoundingClientRect|IntersectionObserver|MutationObserver|requestAnimationFrame|createElementNS)\b/;
+const STATE_CODE_RE = /\b(?:localStorage|sessionStorage|indexedDB|BroadcastChannel|createStore|useReducer|useState|dispatch|subscribe|getState|setState)\b/;
+
 /**
- * Rebalance partitioned modules so every non-library module is a manageable size for human & agent
- * editing (default target: <= 24 units and <= ~22 KB / ~600 lines; tiny 1-unit shards merged into
- * their highest-affinity neighbor).
+ * Extract high-signal typed architectural clues for a module's units:
+ * API endpoints, DOM selectors/custom elements, storage keys, component/class names, and layer signals.
+ */
+const COMMON_JS_PROPS = new Set([
+  'length', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'call', 'apply', 'bind',
+  'push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'concat', 'join', 'split', 'indexOf', 'includes',
+  'forEach', 'map', 'filter', 'reduce', 'find', 'some', 'every', 'sort', 'keys', 'values', 'entries',
+  'assign', 'create', 'defineProperty', 'freeze', 'from', 'isArray', 'parse', 'stringify', 'then', 'catch',
+  'finally', 'resolve', 'reject', 'replace', 'match', 'test', 'exec', 'trim', 'toLowerCase', 'toUpperCase',
+  'charAt', 'charCodeAt', 'substring', 'startsWith', 'endsWith', 'floor', 'ceil', 'round', 'random', 'abs',
+]);
+
+export function extractArchitecturalClues(unitIds, engine) {
+  const endpoints = [];
+  const domSelectors = [];
+  const storageKeys = [];
+  const componentNames = [];
+  const propCounts = new Map();
+  let hasApi = false;
+  let hasUi = false;
+  let hasState = false;
+
+  const pushUniq = (arr, val, limit) => {
+    const clean = String(val || '').trim();
+    if (!clean || arr.length >= limit || arr.includes(clean)) return;
+    arr.push(clean);
+  };
+
+  for (const uid of unitIds || []) {
+    const u = engine?.units?.get(uid);
+    if (!u) continue;
+    const code = typeof u.code === 'string' ? u.code : '';
+    if (code) {
+      if (!hasApi && API_CODE_RE.test(code)) hasApi = true;
+      if (!hasUi && UI_CODE_RE.test(code)) hasUi = true;
+      if (!hasState && STATE_CODE_RE.test(code)) hasState = true;
+      for (const m of code.matchAll(/\b(?:localStorage|sessionStorage)\.(?:getItem|setItem|removeItem)\(\s*['"]([^'"]{2,48})['"]/g)) {
+        pushUniq(storageKeys, m[1], 6);
+      }
+      for (const m of code.matchAll(/\bcustomElements\.define\(\s*['"]([a-z0-9-]+)['"]/gi)) {
+        pushUniq(componentNames, m[1], 8);
+        hasUi = true;
+      }
+      for (const m of code.matchAll(/\bdisplayName\s*=\s*['"]([A-Za-z0-9_$-]{3,40})['"]/g)) {
+        pushUniq(componentNames, m[1], 8);
+        hasUi = true;
+      }
+      for (const m of code.matchAll(/\bclass\s+([A-Z][A-Za-z0-9_]{2,36})\b/g)) {
+        pushUniq(componentNames, m[1], 8);
+      }
+      for (const m of code.matchAll(/\.([a-zA-Z_$][a-zA-Z0-9_$]{3,32})\b/g)) {
+        const p = m[1];
+        if (!COMMON_JS_PROPS.has(p) && !/^[A-Z0-9_]{1,3}$/.test(p)) {
+          propCounts.set(p, (propCounts.get(p) || 0) + 1);
+        }
+      }
+    }
+    if (u.name && /^[A-Z][A-Za-z0-9_]{3,36}$/.test(u.name)) {
+      pushUniq(componentNames, u.name, 8);
+    }
+    for (const raw of u.strings || []) {
+      const s = String(raw || '').trim();
+      if (s.length < 3 || s.length > 110) continue;
+      if (UUID_TEMPLATE_RE.test(s)) continue;
+      if (API_ENDPOINT_RE.test(s)) {
+        pushUniq(endpoints, s, 8);
+        hasApi = true;
+      } else if (KNOWN_COMPONENT_PREFIX_RE.test(s)) {
+        pushUniq(domSelectors, s, 8);
+        pushUniq(componentNames, s, 8);
+        hasUi = true;
+      } else if (SELECTOR_RE.test(s)) {
+        pushUniq(domSelectors, s, 8);
+        hasUi = true;
+      }
+    }
+  }
+
+  const apiProps = [...propCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+    .slice(0, 8)
+    .map(([p]) => p);
+
+  return { endpoints, domSelectors, storageKeys, componentNames, apiProps, hasApi, hasUi, hasState };
+}
+
+/**
+ * Compute inter-module call graph (`callsModules`, `calledByModules`, `inDegree`, `outDegree`)
+ * and infer each module's architectural layer (`vendor`, `api`, `ui`, `state`, `entry`, `util`, `feature`).
+ */
+export function attachModuleGraphAndLayers(modules, engine) {
+  if (!Array.isArray(modules) || !modules.length) return modules || [];
+  const unitToMod = new Map();
+  for (const m of modules) {
+    for (const uid of m.unitIds || []) unitToMod.set(uid, m.id);
+  }
+
+  const outEdges = new Map(modules.map((m) => [m.id, new Map()])); // modId -> Map(targetModId -> weight)
+  const inEdges = new Map(modules.map((m) => [m.id, new Map()]));
+
+  for (const m of modules) {
+    for (const uid of m.unitIds || []) {
+      const u = engine?.units?.get(uid);
+      if (!u) continue;
+      const targets = new Set(u.calleeIds || []);
+      for (const calleeName of (u.freeCallees || u.callees || [])) {
+        for (const tid of (engine.byName?.get(calleeName) || [])) targets.add(tid);
+      }
+      for (const tid of targets) {
+        const targetMod = unitToMod.get(tid);
+        if (!targetMod || targetMod === m.id) continue;
+        outEdges.get(m.id).set(targetMod, (outEdges.get(m.id).get(targetMod) || 0) + 1);
+        inEdges.get(targetMod).set(m.id, (inEdges.get(targetMod).get(m.id) || 0) + 1);
+      }
+    }
+  }
+
+  for (const m of modules) {
+    const outList = [...(outEdges.get(m.id)?.entries() || [])].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const inList = [...(inEdges.get(m.id)?.entries() || [])].sort((a, b) => b[1] - a[1]).slice(0, 8);
+    m.callsModules = outList.map(([id, weight]) => ({ id, weight }));
+    m.calledByModules = inList.map(([id, weight]) => ({ id, weight }));
+    m.outDegree = outEdges.get(m.id)?.size || 0;
+    m.inDegree = inEdges.get(m.id)?.size || 0;
+
+    const clues = m.clues || extractArchitecturalClues(m.unitIds, engine);
+    m.clues = clues;
+
+    if (m.library) {
+      m.layer = 'vendor';
+    } else if (clues.hasApi && clues.endpoints.length > 0 && !clues.hasUi) {
+      m.layer = 'api';
+    } else if (clues.hasUi || (m.domTriggers || []).length > 0 || clues.componentNames.length > 0) {
+      m.layer = 'ui';
+    } else if (clues.hasState && clues.storageKeys.length > 0) {
+      m.layer = 'state';
+    } else if (clues.hasApi) {
+      m.layer = 'api';
+    } else if (m.inDegree >= 3 && m.outDegree <= 1) {
+      m.layer = 'lib';
+    } else if (m.inDegree === 0 && m.outDegree >= 2) {
+      m.layer = 'entry';
+    } else if (clues.hasState) {
+      m.layer = 'state';
+    } else {
+      m.layer = 'core';
+    }
+  }
+  return modules;
+}
+
+/**
+ * Graph-aware size balancing: splits oversized non-library modules along minimum-affinity
+ * call-graph cuts (`segmentRunFn`) rather than arbitrary byte offsets, and merges tiny 1-unit
+ * shards into their highest-affinity neighbor (by call-graph edge weight first, then adjacency).
  */
 export function rebalanceModuleGroups(modules, engine, {
-  maxUnitsPerModule = 24,
-  maxCharsPerModule = 22000,
-  minUnitsToKeep = 2,
-  minCharsToKeep = 1400,
+  maxUnitsPerModule = 36,
+  maxCharsPerModule = 24000,
+  minCharsToKeep = 4200,
+  adj = null,
+  twoM = 0,
+  degree = null,
+  segmentRunFn = null,
 } = {}) {
   if (!Array.isArray(modules) || !modules.length) return [];
 
@@ -181,22 +354,9 @@ export function rebalanceModuleGroups(modules, engine, {
     if (Number.isInteger(u.start) && Number.isInteger(u.end)) return Math.max(0, u.end - u.start);
     return 0;
   };
-  const modChars = (m) => (m.unitIds || []).reduce((sum, uid) => sum + unitSize(uid), 0);
+  const groupChars = (uids) => uids.reduce((sum, uid) => sum + unitSize(uid), 0);
 
-  // 1. Split oversized non-library modules into contiguous manageable slices
-  const splitOut = [];
-  for (const m of modules) {
-    const uids = [...(m.unitIds || [])];
-    if (m.library || uids.length <= 1) {
-      splitOut.push({ ...m, unitIds: uids });
-      continue;
-    }
-    const totalChars = modChars(m);
-    if (uids.length <= maxUnitsPerModule && totalChars <= maxCharsPerModule) {
-      splitOut.push({ ...m, unitIds: uids });
-      continue;
-    }
-    // Slice contiguously in source order respecting both maxUnitsPerModule and maxCharsPerModule
+  const splitContiguousFallback = (uids) => {
     const chunks = [];
     let cur = [];
     let curChars = 0;
@@ -211,15 +371,43 @@ export function rebalanceModuleGroups(modules, engine, {
       curChars += sz;
     }
     if (cur.length) chunks.push(cur);
+    if (chunks.length >= 2 && chunks[chunks.length - 1].length === 1 && unitSize(chunks[chunks.length - 1][0]) < maxCharsPerModule * 0.45) {
+      chunks[chunks.length - 2].push(...chunks.pop());
+    }
+    return chunks;
+  };
 
-    // Avoid leaving a tiny 1-unit tail slice if it fits cleanly into the previous slice
-    if (chunks.length >= 2 && chunks[chunks.length - 1].length === 1) {
-      const tailSz = unitSize(chunks[chunks.length - 1][0]);
-      if (tailSz < maxCharsPerModule * 0.45) {
-        chunks[chunks.length - 2].push(...chunks.pop());
+  const splitGraphAware = (uids, depth = 0) => {
+    if (uids.length <= 1 || (uids.length <= maxUnitsPerModule && groupChars(uids) <= maxCharsPerModule)) {
+      return [uids];
+    }
+    if (segmentRunFn && adj && degree && twoM > 0 && depth < 4) {
+      // Escalate Potts density to cut cleanly along minimum-affinity call-graph boundaries
+      for (const mult of [3, 8, 20, 50]) {
+        const segs = segmentRunFn(uids, adj, { twoM, degree, density: 0.01 * mult, maxLen: maxUnitsPerModule });
+        if (segs.length >= 2) {
+          const out = [];
+          for (const seg of segs) out.push(...splitGraphAware(seg, depth + 1));
+          return out;
+        }
       }
     }
+    return splitContiguousFallback(uids);
+  };
 
+  // 1. Split oversized non-library modules
+  const splitOut = [];
+  for (const m of modules) {
+    const uids = [...(m.unitIds || [])];
+    if (m.library || uids.length <= 1) {
+      splitOut.push({ ...m, unitIds: uids, charCount: groupChars(uids) });
+      continue;
+    }
+    if (uids.length <= maxUnitsPerModule && groupChars(uids) <= maxCharsPerModule) {
+      splitOut.push({ ...m, unitIds: uids, charCount: groupChars(uids) });
+      continue;
+    }
+    const chunks = splitGraphAware(uids);
     chunks.forEach((chunkUids, idx) => {
       const partPath = chunks.length === 1
         ? m.path
@@ -239,64 +427,150 @@ export function rebalanceModuleGroups(modules, engine, {
         id: chunks.length === 1 ? m.id : `${m.id}_p${idx + 1}`,
         path: partPath,
         unitIds: chunkUids,
+        charCount: groupChars(chunkUids),
         exports: [...exportsSet].sort(),
         strings,
       });
     });
   }
 
-  // 2. Merge tiny non-library shards (< minUnitsToKeep AND < minCharsToKeep) into an adjacent non-library neighbor
-  const merged = [];
-  for (let i = 0; i < splitOut.length; i++) {
-    const m = splitOut[i];
-    const isTiny = !m.library && m.unitIds.length < minUnitsToKeep && modChars(m) < minCharsToKeep && !(m.exports || []).length;
-    if (isTiny && merged.length > 0) {
-      const prev = merged[merged.length - 1];
-      if (!prev.library && prev.unitIds.length + m.unitIds.length <= maxUnitsPerModule && modChars(prev) + modChars(m) <= maxCharsPerModule) {
-        prev.unitIds.push(...m.unitIds);
-        prev.strings = [...new Set([...(prev.strings || []), ...(m.strings || [])])].slice(0, 10);
-        prev.latentTypes = [...new Set([...(prev.latentTypes || []), ...(m.latentTypes || [])])];
-        continue;
+  // 2. Iteratively merge small non-library shards (< minCharsToKeep, ~110 lines) into their
+  //    highest-affinity neighbor (by call-graph edge weight first, else adjacent), smallest first,
+  //    so bundles produce crisp ~150–500 line modules instead of dozens of tiny 20-line fragments!
+  const affinityBetween = (a, b) => {
+    if (!adj) return 0;
+    const bSet = new Set(b.unitIds);
+    let w = 0;
+    for (const uid of a.unitIds) {
+      for (const [v, edgeW] of adj.get(uid) || []) {
+        if (bSet.has(v)) w += edgeW;
       }
     }
-    merged.push(m);
-  }
+    return w;
+  };
 
-  // If the very first module was tiny and couldn't merge backwards, merge it forward into module[1]
-  if (merged.length >= 2) {
-    const first = merged[0];
-    const second = merged[1];
-    const firstTiny = !first.library && first.unitIds.length < minUnitsToKeep && modChars(first) < minCharsToKeep && !(first.exports || []).length;
-    if (firstTiny && !second.library && first.unitIds.length + second.unitIds.length <= maxUnitsPerModule && modChars(first) + modChars(second) <= maxCharsPerModule) {
-      second.unitIds = [...first.unitIds, ...second.unitIds];
-      second.strings = [...new Set([...(first.strings || []), ...(second.strings || [])])].slice(0, 10);
-      second.latentTypes = [...new Set([...(first.latentTypes || []), ...(second.latentTypes || [])])];
-      merged.shift();
+  let kept = splitOut.map((m) => ({ ...m, unitIds: [...m.unitIds], charCount: groupChars(m.unitIds) }));
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    // Process smallest non-library modules first so tiny helpers fold cleanly into cohesive parents
+    const order = kept
+      .map((m, idx) => ({ idx, chars: m.charCount }))
+      .sort((a, b) => a.chars - b.chars)
+      .map((x) => x.idx);
+    const removed = new Set();
+    for (const i of order) {
+      if (removed.has(i)) continue;
+      const m = kept[i];
+      if (m.library || m.explicitBoundary || m.charCount >= minCharsToKeep) continue;
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let j = 0; j < kept.length; j++) {
+        if (j === i || removed.has(j)) continue;
+        const cand = kept[j];
+        if (cand.library || cand.explicitBoundary) continue;
+        if (cand.unitIds.length + m.unitIds.length > maxUnitsPerModule) continue;
+        if (cand.charCount + m.charCount > maxCharsPerModule) continue;
+        const aff = affinityBetween(m, cand);
+        const prox = Math.abs(j - i) === 1 ? 0.35 : (Math.abs(j - i) === 2 ? 0.1 : 0);
+        const score = aff + prox;
+        if (score > bestScore && (aff > 0 || prox > 0)) {
+          bestScore = score;
+          bestIdx = j;
+        }
+      }
+      if (bestIdx >= 0) {
+        const target = kept[bestIdx];
+        target.unitIds.push(...m.unitIds);
+        target.charCount = groupChars(target.unitIds);
+        target.exports = [...new Set([...(target.exports || []), ...(m.exports || [])])].sort();
+        target.strings = [...new Set([...(target.strings || []), ...(m.strings || [])])].slice(0, 12);
+        target.latentTypes = [...new Set([...(target.latentTypes || []), ...(m.latentTypes || [])])];
+        removed.add(i);
+        changed = true;
+      }
     }
+    if (!changed) break;
+    kept = kept.filter((_, i) => !removed.has(i));
   }
 
-  // Re-index ids cleanly
-  return merged.map((m, idx) => ({ ...m, id: `mod_${idx}` }));
+  return kept.map((m, idx) => ({ ...m, id: `mod_${idx}` }));
 }
 
-/** Build the [system, user] messages for the Phase-1 Module Architect naming & chunking call. */
-export function buildArchitectMessages(modules, { filename = 'app.js', pageUrl = '', domSummary = '', bundleStem = '', ext = '.js' } = {}) {
-  const summaries = (modules || []).slice(0, 64).map((m) => ({
+/**
+ * Group a large list of modules (> 48) into ~6–16 cohesive subsystems using greedy modularity over
+ * inter-module call edges + shared layer/tokens so 2-level Architect scaling handles 200+ modules cleanly.
+ */
+export function clusterModulesIntoSubsystems(modules, { targetSubsystems = 12, maxPerSubsystem = 22 } = {}) {
+  const nonLib = (modules || []).filter((m) => !m.library);
+  if (nonLib.length <= maxPerSubsystem) {
+    return [{ id: 'sub_0', layer: 'app', modules: nonLib }];
+  }
+  const count = Math.max(2, Math.min(targetSubsystems, Math.ceil(nonLib.length / 12)));
+  const chunkSize = Math.ceil(nonLib.length / count);
+  // Group primarily by layer + bundle order so UI, API, state, and lib stay cleanly separated
+  const byLayer = new Map();
+  for (const m of nonLib) {
+    const key = m.layer || 'core';
+    if (!byLayer.has(key)) byLayer.set(key, []);
+    byLayer.get(key).push(m);
+  }
+  const subsystems = [];
+  for (const [layer, list] of byLayer.entries()) {
+    for (let i = 0; i < list.length; i += Math.min(maxPerSubsystem, Math.max(8, chunkSize))) {
+      const slice = list.slice(i, i + Math.min(maxPerSubsystem, Math.max(8, chunkSize)));
+      subsystems.push({
+        id: `sub_${subsystems.length}`,
+        layer,
+        modules: slice,
+      });
+    }
+  }
+  return subsystems;
+}
+
+function summarizeModuleForArchitect(m) {
+  const clues = m.clues || {};
+  return {
     id: m.id,
     current_path: m.path,
+    layer: m.layer || (m.library ? 'vendor' : 'core'),
     library: Boolean(m.library),
     unit_count: (m.unitIds || []).length,
     approx_chars: Number(m.charCount || 0) || undefined,
-    exports: (m.exports || []).slice(0, 12),
-    strings: (m.strings || []).slice(0, 8).map((s) => String(s).slice(0, 80)),
-    latent_types: (m.latentTypes || []).slice(0, 6),
-    dom_triggers: (m.domTriggers || []).slice(0, 6),
-    sample_units: (m.sampleUnits || []).slice(0, 6),
-  }));
+    in_degree: m.inDegree || 0,
+    out_degree: m.outDegree || 0,
+    calls_modules: (m.callsModules || []).slice(0, 5).map((e) => e.id),
+    called_by: (m.calledByModules || []).slice(0, 5).map((e) => e.id),
+    exports: (m.exports || []).slice(0, 10),
+    endpoints: (clues.endpoints || []).slice(0, 5),
+    dom_selectors: (clues.domSelectors || []).slice(0, 6),
+    storage_keys: (clues.storageKeys || []).slice(0, 4),
+    component_names: (clues.componentNames || []).slice(0, 6),
+    api_props: (clues.apiProps || []).slice(0, 8),
+    strings: (m.strings || []).slice(0, 6).map((s) => String(s).slice(0, 70)),
+    latent_types: (m.latentTypes || []).slice(0, 5),
+    dom_triggers: (m.domTriggers || []).slice(0, 5),
+    sample_units: (m.sampleUnits || []).slice(0, 5),
+  };
+}
+
+/** Build the [system, user] messages for the Phase-1 Module Architect naming & chunking call. */
+export function buildArchitectMessages(modules, {
+  filename = 'app.js',
+  pageUrl = '',
+  domSummary = '',
+  bundleStem = '',
+  ext = '.js',
+  subsystemDir = '',
+  siblingBundles = [],
+} = {}) {
+  const summaries = (modules || []).map(summarizeModuleForArchitect);
 
   const headerLines = [
     `Bundle file: ${filename}`,
-    ...(bundleStem ? [`Bundle namespace suggestion: src/${bundleStem}/... (extension: ${ext})`] : [`Target extension: ${ext}`]),
+    ...(subsystemDir ? [`Assigned subsystem root: ${subsystemDir}/... (extension: ${ext})`]
+      : bundleStem ? [`Suggested namespace: src/${bundleStem}/... or domain folders under src/... (extension: ${ext})`] : [`Target extension: ${ext}`]),
+    ...(siblingBundles.length ? [`Other bundles in this site: ${siblingBundles.slice(0, 8).join(', ')}`] : []),
     ...(pageUrl ? [`Page URL: ${pageUrl}`] : []),
     ...(domSummary ? [`Page DOM outline:\n${String(domSummary).slice(0, 1200)}`] : []),
     '',
@@ -326,55 +600,33 @@ function parseJsonLoose(text) {
   return null;
 }
 
-/**
- * Invoke a single fast LLM call (if `client` supports `.complete` / `.chat` / `.generate`) to name
- * and refine the module layout. Never throws; returns `{ applied, modules, plan }`.
- */
-export async function runModuleArchitect(client, modules, {
-  filename = 'app.js',
-  pageUrl = '',
-  domSummary = '',
-  bundleStem = '',
-  ext = '.js',
-  maxTokens = 2048,
-} = {}) {
-  const list = Array.isArray(modules) ? modules.map((m) => ({ ...m, unitIds: [...(m.unitIds || [])] })) : [];
-  if (!list.length) return { applied: false, modules: list, plan: null };
-  const nonLib = list.filter((m) => !m.library);
-  if (!nonLib.length || !client) return { applied: false, modules: list, plan: null };
-
-  const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext });
-  let rawText = '';
+async function callArchitectClient(client, messages, { maxTokens = 2048, schema = ARCHITECT_RESPONSE_SCHEMA } = {}) {
+  if (!client) return '';
   try {
     if (typeof client.generate === 'function') {
       const resp = await client.generate(messages, {
         maxTokens,
         max_tokens: maxTokens,
         temperature: 0.1,
-        jsonSchema: ARCHITECT_RESPONSE_SCHEMA,
+        jsonSchema: schema,
         responseFormat: { type: 'json_object' },
       });
-      rawText = typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? resp?.choices?.[0]?.message?.content ?? '');
-    } else if (typeof client.complete === 'function') {
-      const resp = await client.complete(messages, { maxTokens, temperature: 0.1 });
-      rawText = typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
-    } else if (typeof client.chat === 'function') {
-      const resp = await client.chat(messages, { maxTokens, temperature: 0.1 });
-      rawText = typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
+      return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? resp?.choices?.[0]?.message?.content ?? '');
     }
-  } catch {
-    return { applied: false, modules: list, plan: null };
-  }
+    if (typeof client.complete === 'function') {
+      const resp = await client.complete(messages, { maxTokens, temperature: 0.1 });
+      return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
+    }
+    if (typeof client.chat === 'function') {
+      const resp = await client.chat(messages, { maxTokens, temperature: 0.1 });
+      return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
+    }
+  } catch {}
+  return '';
+}
 
-  const plan = parseJsonLoose(rawText);
-  if (!plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object') {
-    return { applied: false, modules: list, plan: null };
-  }
-
+function applyArchitectPlan(list, plan, { ext = '.js', usedPaths = new Set() } = {}) {
   const byId = new Map(list.map((m) => [m.id, m]));
-  const usedPaths = new Set();
-
-  // 1. Apply renames & summaries
   for (const [mid, info] of Object.entries(plan.rename || {})) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
@@ -385,8 +637,6 @@ export async function runModuleArchitect(client, modules, {
       mod.summary = info.summary.trim().slice(0, 200);
     }
   }
-
-  // 2. Apply safe merges
   for (const pair of (Array.isArray(plan.merge) ? plan.merge : [])) {
     if (!Array.isArray(pair) || pair.length !== 2) continue;
     const [keepId, dropId] = pair;
@@ -400,8 +650,6 @@ export async function runModuleArchitect(client, modules, {
     keep.strings = [...new Set([...(keep.strings || []), ...(drop.strings || [])])].slice(0, 10);
     byId.delete(dropId);
   }
-
-  // 3. Apply valid splits (only if all referenced unit_ids belong to that module)
   for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
     if (!sp || typeof sp !== 'object' || !Array.isArray(sp.groups) || sp.groups.length < 2) continue;
     const orig = byId.get(sp.mod_id);
@@ -429,16 +677,98 @@ export async function runModuleArchitect(client, modules, {
       for (const nm of newMods) byId.set(nm.id, nm);
     }
   }
+  return [...byId.values()].filter((m) => m.unitIds.length > 0);
+}
 
-  // Guarantee unique sanitized paths for every remaining module
-  const finalUsed = new Set();
-  const out = [...byId.values()].filter((m) => m.unitIds.length > 0).map((m, idx) => ({
+/**
+ * Invoke the Phase-1 Module Architect (1-shot for <= 48 modules; automatic 2-level hierarchical
+ * subsystem->file naming for large bundles so 100% of modules get genuine domain paths).
+ */
+export async function runModuleArchitect(client, modules, {
+  filename = 'app.js',
+  pageUrl = '',
+  domSummary = '',
+  bundleStem = '',
+  ext = '.js',
+  siblingBundles = [],
+  usedPaths = null,
+  maxTokens = 2400,
+} = {}) {
+  const list = Array.isArray(modules) ? modules.map((m) => ({ ...m, unitIds: [...(m.unitIds || [])] })) : [];
+  if (!list.length) return { applied: false, modules: list, plan: null };
+  const nonLib = list.filter((m) => !m.library);
+  if (!nonLib.length || !client) return { applied: false, modules: list, plan: null };
+
+  const sharedUsed = usedPaths || new Set();
+
+  // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call
+  if (nonLib.length <= 48) {
+    const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext, siblingBundles });
+    const rawText = await callArchitectClient(client, messages, { maxTokens });
+    const plan = parseJsonLoose(rawText);
+    if (!plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object') {
+      return { applied: false, modules: list, plan: null };
+    }
+    const updated = applyArchitectPlan(list, plan, { ext, usedPaths: new Set(sharedUsed) });
+    const finalUsed = sharedUsed;
+    const out = updated.map((m, idx) => ({
+      ...m,
+      id: `mod_${idx}`,
+      path: m.library
+        ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
+        : sanitizeModulePath(m.path, { ext, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
+    }));
+    return { applied: true, modules: out, plan };
+  }
+
+  // Case 2: Large mega-bundle (> 48 modules) -> 2-level hierarchical Architect (zero 64-module cliff!)
+  const subsystems = clusterModulesIntoSubsystems(list, { targetSubsystems: 12, maxPerSubsystem: 22 });
+  const subSummaries = subsystems.map((s) => ({
+    id: s.id,
+    layer: s.layer,
+    module_count: s.modules.length,
+    sample_exports: [...new Set(s.modules.flatMap((m) => m.exports || []))].slice(0, 10),
+    sample_endpoints: [...new Set(s.modules.flatMap((m) => m.clues?.endpoints || []))].slice(0, 6),
+    sample_components: [...new Set(s.modules.flatMap((m) => m.clues?.componentNames || []))].slice(0, 8),
+    sample_strings: [...new Set(s.modules.flatMap((m) => m.strings || []))].slice(0, 8),
+  }));
+  const stageAMsgs = [
+    { role: 'system', content: SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT },
+    { role: 'user', content: `Bundle: ${filename}\nPage URL: ${pageUrl}\n\n## Subsystems\n${JSON.stringify(subSummaries, null, 2)}` },
+  ];
+  const stageAPlan = parseJsonLoose(await callArchitectClient(client, stageAMsgs, { maxTokens: 1200, schema: null }));
+  const subDirs = stageAPlan?.subsystems && typeof stageAPlan.subsystems === 'object' ? stageAPlan.subsystems : {};
+
+  // Stage B: name modules inside each subsystem concurrently (batches of 4)
+  const libMods = list.filter((m) => m.library);
+  const resolvedMods = [...libMods];
+  let anyApplied = false;
+  const CONCURRENCY = 4;
+  for (let i = 0; i < subsystems.length; i += CONCURRENCY) {
+    const batch = subsystems.slice(i, i + CONCURRENCY);
+    const results = await Promise.all(batch.map(async (sub) => {
+      const assignedDir = String(subDirs[sub.id]?.dir || `src/${bundleStem || 'app'}/${sub.layer}`).replace(/\/+$/, '');
+      const msgs = buildArchitectMessages(sub.modules, {
+        filename, pageUrl, domSummary: '', bundleStem, ext, subsystemDir: assignedDir, siblingBundles,
+      });
+      const plan = parseJsonLoose(await callArchitectClient(client, msgs, { maxTokens: 1800 }));
+      if (plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object') {
+        anyApplied = true;
+        return applyArchitectPlan(sub.modules, plan, { ext, usedPaths: new Set() });
+      }
+      return sub.modules;
+    }));
+    for (const mods of results) resolvedMods.push(...mods);
+  }
+
+  if (!anyApplied) return { applied: false, modules: list, plan: null };
+  const finalUsed = sharedUsed;
+  const out = resolvedMods.map((m, idx) => ({
     ...m,
     id: `mod_${idx}`,
     path: m.library
       ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
       : sanitizeModulePath(m.path, { ext, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
   }));
-
-  return { applied: true, modules: out, plan };
+  return { applied: true, modules: out, plan: { hierarchical: true, subsystems: subDirs } };
 }

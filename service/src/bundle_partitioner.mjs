@@ -19,7 +19,13 @@
  */
 import {parse as babelParse} from '@babel/parser';
 import traverseModule from '@babel/traverse';
-import {deriveBundleStem, rebalanceModuleGroups, sanitizeModulePath} from './module_architect.mjs';
+import {
+  attachModuleGraphAndLayers,
+  deriveBundleStem,
+  extractArchitecturalClues,
+  rebalanceModuleGroups,
+  sanitizeModulePath,
+} from './module_architect.mjs';
 
 const traverse = traverseModule.default || traverseModule;
 
@@ -171,9 +177,19 @@ function toKebabSlug(raw) {
     .slice(0, 32);
 }
 
-function defaultModulePath(idx, members, engine, { bundleStem = '', ext = '.js' } = {}) {
-  const dir = bundleStem ? `src/${bundleStem}` : 'src/modules';
-  // 1. Prefer real non-mangled exported identifiers
+function defaultModulePath(idx, members, engine, { bundleStem = '', ext = '.js', layer = '', clues = null } = {}) {
+  const layerSubdir = layer && !['core', 'vendor'].includes(layer) ? layer : '';
+  const baseDir = bundleStem
+    ? (layerSubdir ? `src/${bundleStem}/${layerSubdir}` : `src/${bundleStem}`)
+    : (layerSubdir ? `src/${layerSubdir}` : 'src/modules');
+
+  // 1. Prefer component / custom-element / class names extracted from architectural clues
+  const compNames = clues?.componentNames || [];
+  if (compNames.length) {
+    const slug = toKebabSlug(compNames[0]);
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
+  }
+  // 2. Prefer real non-mangled exported identifiers
   const exported = [];
   for (const uid of members) {
     const u = engine.units.get(uid);
@@ -184,9 +200,16 @@ function defaultModulePath(idx, members, engine, { bundleStem = '', ext = '.js' 
   }
   if (exported.length) {
     const slug = toKebabSlug(exported[0]);
-    if (slug && slug.length >= 3) return `${dir}/${slug}${ext}`;
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
   }
-  // 2. Next prefer top-frequency domain string tokens (ranked by frequency, not arbitrary order)
+  // 3. Prefer API endpoint path stems (e.g. `/youtubei/v1/browse` -> `innertube-browse` / `browse`)
+  const endpoints = clues?.endpoints || [];
+  if (endpoints.length) {
+    const epPart = String(endpoints[0]).replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').filter((s) => s && !/^v\d+$/i.test(s) && s !== 'api').slice(-2).join('-');
+    const slug = toKebabSlug(epPart);
+    if (slug && slug.length >= 3) return `${baseDir}/${slug}${ext}`;
+  }
+  // 4. Next prefer top-frequency domain string tokens (ranked by frequency)
   const counts = new Map();
   for (const uid of members) {
     for (const tok of domainTokensOf(engine.units.get(uid)?.strings || [])) {
@@ -196,13 +219,13 @@ function defaultModulePath(idx, members, engine, { bundleStem = '', ext = '.js' 
   const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length);
   if (ranked.length >= 2) {
     const slug = toKebabSlug(`${ranked[0][0]}-${ranked[1][0]}`);
-    if (slug) return `${dir}/${slug}${ext}`;
+    if (slug) return `${baseDir}/${slug}${ext}`;
   }
   if (ranked.length === 1) {
     const slug = toKebabSlug(ranked[0][0]);
-    if (slug) return `${dir}/${slug}${ext}`;
+    if (slug) return `${baseDir}/${slug}${ext}`;
   }
-  return `${dir}/part-${idx + 1}${ext}`;
+  return `${baseDir}/part-${idx + 1}${ext}`;
 }
 
 /**
@@ -486,13 +509,12 @@ export async function partitionBundle(engine, {
         if (desc && domTriggers.length < 6 && !domTriggers.includes(desc)) domTriggers.push(desc);
       }
     }
-    const rawPath = g.path || defaultModulePath(cid, members, engine, { bundleStem, ext: targetExt });
-    const cleanPath = g.key.startsWith('lib:')
-      ? rawPath
-      : sanitizeModulePath(rawPath, { ext: targetExt, fallbackName: `part-${cid + 1}`, usedPaths });
+    const clues = extractArchitecturalClues(members, engine);
     modules.set(modId, {
       id: modId,
-      path: cleanPath,
+      path: g.path || null,
+      _hasExplicitPath: Boolean(g.path),
+      ...(g.key.startsWith('wrap:') || g.key.startsWith('exp:') ? {explicitBoundary: true} : {}),
       ...(g.key.startsWith('lib:') ? {library: true} : {}),
       summary: null,
       unitIds: [...members],
@@ -502,18 +524,42 @@ export async function partitionBundle(engine, {
       latentTypes: [...latentTypes],
       domTriggers,
       sampleUnits,
+      clues,
     });
   });
 
   if (rebalance) {
-    const balanced = rebalanceModuleGroups([...modules.values()], engine, { maxUnitsPerModule, maxCharsPerModule });
+    const balanced = rebalanceModuleGroups([...modules.values()], engine, {
+      maxUnitsPerModule,
+      maxCharsPerModule,
+      adj,
+      twoM,
+      degree,
+      segmentRunFn: segmentRun,
+    });
     modules.clear();
-    const reUsed = new Set();
     for (const bm of balanced) {
-      const p = bm.library ? bm.path : sanitizeModulePath(bm.path, { ext: targetExt, fallbackName: bm.id, usedPaths: reUsed });
-      modules.set(bm.id, { ...bm, path: p });
+      bm.clues = extractArchitecturalClues(bm.unitIds, engine);
+      modules.set(bm.id, bm);
     }
   }
+
+  // Compute inter-module call graph + architectural layer (`ui`, `api`, `state`, `entry`, `lib`, `vendor`),
+  // then synthesize multi-level deterministic paths (`src/<bundle>/<layer>/<domain>.js`) for any module
+  // without an explicit bundler/library path!
+  const modList = attachModuleGraphAndLayers([...modules.values()], engine);
+  modules.clear();
+  const finalUsed = new Set();
+  modList.forEach((m, cid) => {
+    const rawPath = (m._hasExplicitPath && m.path)
+      ? m.path
+      : defaultModulePath(cid, m.unitIds, engine, { bundleStem, ext: targetExt, layer: m.layer, clues: m.clues });
+    const cleanPath = m.library
+      ? rawPath
+      : sanitizeModulePath(rawPath, { ext: targetExt, fallbackName: `part-${cid + 1}`, usedPaths: finalUsed });
+    delete m._hasExplicitPath;
+    modules.set(m.id, { ...m, path: cleanPath });
+  });
 
   // Optional Agentic Architect refinement: may emit `{rename: {modId: {path, summary}}, merge: [[m1, m2]], move: [{unitId, toModId}]}`
   let architectApplied = [];

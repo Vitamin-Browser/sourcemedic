@@ -611,9 +611,13 @@ export class MapService {
       try { client = await this.getClient(); } catch { client = null; }
     }
     const page = isDict(body.page) ? body.page : null;
+    const allFilenames = assets.map((a) => pyStr(or(own(a, 'filename'), 'app.js')));
+    const siteUsedPaths = new Set();
     const results = [];
-    for (const a of assets) {
-      const filename = pyStr(or(own(a, 'filename'), 'app.js'));
+    for (let idx = 0; idx < assets.length; idx++) {
+      const a = assets[idx];
+      const filename = allFilenames[idx];
+      const siblingBundles = allFilenames.filter((_, j) => j !== idx);
       const skel = await rpc.call('structural-skeleton', {
         code: a.code,
         filename,
@@ -634,10 +638,17 @@ export class MapService {
           domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
           bundleStem: deriveBundleStem(filename),
           ext: targetExt,
+          siblingBundles,
+          usedPaths: siteUsedPaths,
         });
         if (arch.applied && arch.modules.length) {
           modules = arch.modules;
           architectApplied = true;
+        }
+      }
+      if (!architectApplied) {
+        for (const m of modules) {
+          if (m?.path) siteUsedPaths.add(m.path);
         }
       }
       results.push({
