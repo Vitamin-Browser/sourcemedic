@@ -1158,16 +1158,56 @@ function prepareAssembly(params) {
       .filter(p => !p.unit || p.anchor != null),
     ...wpList.filter(p => !keys || keys.has(p.key)),
   ];
-  let keys = null;
-  let rv;
-  let rd;
-  for (let round = 0; round < 3; round++) {
-    rv = applyScopedRenames(verified.code, proposalsFor(verified, wpVerified, keys), { foreignGlobals });
-    rd = applyScopedRenames(display.code, proposalsFor(display, wpDisplay, new Set(Object.keys(rv.applied))), { foreignGlobals });
-    if (Object.keys(rd.applied).length === Object.keys(rv.applied).length) break;
-    keys = new Set(Object.keys(rd.applied));
+  const runScopedPair = (allowedKeys) => {
+    let curKeys = allowedKeys ? new Set(allowedKeys) : null;
+    let curRv;
+    let curRd;
+    for (let round = 0; round < 3; round++) {
+      curRv = applyScopedRenames(verified.code, proposalsFor(verified, wpVerified, curKeys), { foreignGlobals });
+      curRd = applyScopedRenames(display.code, proposalsFor(display, wpDisplay, new Set(Object.keys(curRv.applied))), { foreignGlobals });
+      if (Object.keys(curRd.applied).length === Object.keys(curRv.applied).length) break;
+      curKeys = new Set(Object.keys(curRd.applied));
+    }
+    return { rv: curRv, rd: curRd };
+  };
+  let { rv, rd } = runScopedPair(null);
+  let renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error, clauses: [] };
+  const culpritSkipped = {};
+  // Do not discard all valid file-wide renames when a single colliding rename causes a whole-file
+  // equivalence mismatch (e.g. alpha_binder_capture): drop only the offending rename keys and
+  // re-verify full formal equivalence over the whole file.
+  if (!renameCheck.ok && rv.ok && Object.keys(rv.applied || {}).length > 1) {
+    const keyToFrom = new Map();
+    for (const p of proposalsFor(verified, wpVerified, null)) {
+      if (p?.key && p?.from && !keyToFrom.has(p.key)) keyToFrom.set(p.key, p.from);
+    }
+    let activeKeys = new Set(Object.keys(rv.applied));
+    for (let retry = 0; retry < 3 && !renameCheck.ok && activeKeys.size > 1; retry++) {
+      const badNames = new Set();
+      for (const cl of (renameCheck.clauses || [])) {
+        if (cl?.orig_name) badNames.add(String(cl.orig_name));
+        if (cl?.ren_name) badNames.add(String(cl.ren_name));
+      }
+      const culprits = [];
+      for (const k of activeKeys) {
+        const appliedTo = rv.applied[k];
+        const origFrom = keyToFrom.get(k);
+        if ((appliedTo && badNames.has(appliedTo)) || (origFrom && badNames.has(origFrom))) {
+          culprits.push(k);
+        }
+      }
+      if (!culprits.length || culprits.length >= activeKeys.size) break;
+      for (const k of culprits) {
+        activeKeys.delete(k);
+        culpritSkipped[k] = { wanted: rv.applied[k], reason: `whole_file_${renameCheck.error || 'equivalence_failed'}` };
+      }
+      ({ rv, rd } = runScopedPair(activeKeys));
+      renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error, clauses: [] };
+    }
   }
-  const renameCheck = rv.ok ? checkWholeFile(verified.code, rv.code) : { ok: false, error: rv.error };
+  if (Object.keys(culpritSkipped).length) {
+    rv = { ...rv, skipped: { ...(rv.skipped || {}), ...culpritSkipped } };
+  }
   const renamed = renameCheck.ok && rd.ok;
   const bindingMap = renamed ? rd.map : (o) => o;
   const where = {};
