@@ -37,7 +37,7 @@ from rl_cluster_structural import (  # noqa: E402
     load_api_key,
     score_cluster_rollout,
 )
-from ast_rpc_client import get_rpc_pool  # noqa: E402
+from node_rpc_pool import get_rpc_pool  # noqa: E402
 
 
 def _has_props(row: dict[str, Any]) -> bool:
