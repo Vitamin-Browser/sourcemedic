@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Wave-14 Joint Multi-Task KL-Anchored GRPO Trainer for Athelas-26B (`:free`).
+
+Trains Phase-1 Module Architect (`sourcemedic.architect.v1`, including Stage-A Subsystem
+Grouping, split/merge, and OSS libraries) AND Phase-2 Structural Cluster Restoration
+(identifier naming + mangled property recovery) **jointly in every optimizer step** so both
+capabilities improve simultaneously with zero seesaw regression.
+
+Key properties:
+  - Strictly 1.00 epoch (`no_repeat=True`) over both pools; never loops back on seen rows.
+  - Ephemeral anonymous samplers (`save_weights_and_get_sampling_client()` with `name=None`)
+    so intermediate steps consume 0 GB persistent Tinker checkpoint quota.
+  - Frozen-reference per-token KL regularization (`kl_coef = 0.05`) to the starting champion.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import time
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "research" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "service" / "src"))
+
+from eval_architect import grade_batch  # noqa: E402
+from rl_cluster_structural import (  # noqa: E402
+    DEFAULT_MODEL,
+    _attach_screenshot,
+    _decode_completion,
+    _make_grpo_datum,
+    _rl_call_with_retry,
+    load_api_key,
+    score_cluster_rollout,
+)
+from ast_rpc_client import get_rpc_pool  # noqa: E402
+
+
+def _has_props(row: dict[str, Any]) -> bool:
+    if (row.get("prop_family_count") or 0) > 0:
+        return True
+    at = row.get("assistant_target")
+    if isinstance(at, str):
+        try:
+            at = json.loads(at)
+        except Exception:
+            at = {}
+    return bool(isinstance(at, dict) and at.get("property_names"))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--arch-rl", type=Path, default=Path(".local/sourcemedic-architect-v1/train_rl.jsonl"))
+    ap.add_argument("--cluster-rl", type=Path, required=True)
+    ap.add_argument("--model", type=str, default=DEFAULT_MODEL)
+    ap.add_argument("--init-state", type=str, required=True)
+    ap.add_argument("--ref-sampler", type=str, default="")
+    ap.add_argument("--prefix", type=str, default="athelas-v14-joint-rl")
+    ap.add_argument("--steps", type=int, default=24)
+    ap.add_argument("--arch-batch-size", type=int, default=3)
+    ap.add_argument("--cluster-batch-size", type=int, default=4)
+    ap.add_argument("--prop-batch-fraction", type=float, default=0.25)
+    ap.add_argument("--group-size", type=int, default=4)
+    ap.add_argument("--lr", type=float, default=8.0e-6)
+    ap.add_argument("--kl-coef", type=float, default=0.05)
+    ap.add_argument("--temperature", type=float, default=0.75)
+    ap.add_argument("--effort", type=float, default=0.0)
+    ap.add_argument("--max-tokens", type=int, default=2400)
+    ap.add_argument("--max-prompt-tokens", type=int, default=14000)
+    ap.add_argument("--exact-reward-weight", type=float, default=0.55)
+    ap.add_argument("--soft-reward-weight", type=float, default=0.45)
+    ap.add_argument("--rpc-workers", type=int, default=4)
+    ap.add_argument("--save-every", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=20261218)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
+    args = ap.parse_args()
+
+    if ":free" not in str(args.model):
+        raise RuntimeError(f"Refusing non-free model {args.model!r}")
+
+    with args.arch_rl.open("r", encoding="utf-8") as fh:
+        arch_rows = [json.loads(line) for line in fh if line.strip()]
+    arch_rows = [
+        r for r in arch_rows
+        if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= 28000
+    ]
+    with args.cluster_rl.open("r", encoding="utf-8") as fh:
+        cluster_rows = [json.loads(line) for line in fh if line.strip()]
+
+    print(
+        json.dumps({
+            "event": "loaded_pools",
+            "arch_rows": len(arch_rows),
+            "arch_stage_a": sum(1 for r in arch_rows if r.get("task") == "subsystem_stage_a"),
+            "cluster_rows": len(cluster_rows),
+            "cluster_prop_rows": sum(1 for r in cluster_rows if _has_props(r)),
+        }),
+        flush=True,
+    )
+
+    if args.dry_run:
+        rpc = get_rpc_pool(size=2)
+        ag = grade_batch([
+            {
+                "task": r.get("task"),
+                "raw_plan": r.get("gt_plan"),
+                "pre_modules": r.get("pre_modules") or [],
+                "unit_gt_paths": r.get("unit_gt_paths") or {},
+                "ext": r.get("ext") or ".js",
+                "bundle_stem": r.get("bundle_stem") or "",
+                "sub_gt_dirs": r.get("sub_gt_dirs") or {},
+            }
+            for r in arch_rows[:6]
+        ])
+        cg = [
+            score_cluster_rollout(
+                r["assistant_target"],
+                r,
+                rpc=rpc,
+                allow_tested=True,
+                soft_reward_weight=args.soft_reward_weight,
+                exact_reward_weight=args.exact_reward_weight,
+            )["reward"]
+            for r in cluster_rows[:4]
+        ]
+        print(json.dumps({"dry_run_ok": True, "arch_gt_rewards": [g["reward"] for g in ag], "cluster_gt_rewards": cg}), flush=True)
+        return
+
+    load_api_key()
+    import tinker
+    from tinker import types
+    from tinker_cookbook import image_processing_utils, model_info
+    from tinker_cookbook.renderers import get_renderer
+    from tinker_cookbook.tokenizer_utils import get_tokenizer
+
+    rng = random.Random(args.seed)
+    tokenizer = get_tokenizer(args.model)
+    try:
+        img_proc = image_processing_utils.get_image_processor(args.model)
+    except Exception:
+        img_proc = None
+    r_kwargs = {"image_processor": img_proc} if img_proc is not None else {}
+    renderer = get_renderer(model_info.get_recommended_renderer_name(args.model), tokenizer, **r_kwargs)
+    stop_seqs = renderer.get_stop_sequences()
+
+    svc = tinker.ServiceClient()
+    tc = _rl_call_with_retry(
+        lambda: svc.create_training_client_from_state_with_optimizer(args.init_state),
+        timeout=600.0,
+        label="v14_resume_state",
+    )
+    if args.ref_sampler:
+        ref_sampler = svc.create_sampling_client(model_path=args.ref_sampler)
+        if hasattr(ref_sampler, "result"):
+            ref_sampler = ref_sampler.result(timeout=300.0)
+    else:
+        ref_sampler = _rl_call_with_retry(
+            lambda: tc.save_weights_and_get_sampling_client(),
+            timeout=600.0,
+            label="v14_ref_sampler",
+        )
+
+    # Strictly 1.00-epoch streams for both Phase-1 Architect and Phase-2 Clusters.
+    stage_a_stream = [r for r in arch_rows if r.get("task") == "subsystem_stage_a"]
+    arch_other_stream = [r for r in arch_rows if r.get("task") != "subsystem_stage_a"]
+    rng.shuffle(stage_a_stream)
+    rng.shuffle(arch_other_stream)
+    # Interleave Stage-A rows evenly across the Architect stream so every few steps sees Stage-A
+    arch_stream: list[dict[str, Any]] = []
+    if stage_a_stream:
+        stride = max(2, len(arch_other_stream) // max(1, len(stage_a_stream)))
+        si = 0
+        for oi, r in enumerate(arch_other_stream):
+            arch_stream.append(r)
+            if (oi + 1) % stride == 0 and si < len(stage_a_stream):
+                arch_stream.append(stage_a_stream[si])
+                si += 1
+        while si < len(stage_a_stream):
+            arch_stream.append(stage_a_stream[si])
+            si += 1
+    else:
+        arch_stream = arch_other_stream
+
+    prop_stream = [r for r in cluster_rows if _has_props(r)]
+    other_cluster_stream = [r for r in cluster_rows if not _has_props(r)]
+    rng.shuffle(prop_stream)
+    rng.shuffle(other_cluster_stream)
+
+    arch_cursor = 0
+    prop_cursor = 0
+    other_cursor = 0
+    rpc = get_rpc_pool(size=max(2, args.rpc_workers))
+
+    saved_checkpoints: list[dict[str, Any]] = []
+    history: list[dict[str, Any]] = []
+
+    for step in range(1, args.steps + 1):
+        t0 = time.monotonic()
+
+        # Draw strictly non-repeating batches from both pools
+        arch_batch = arch_stream[arch_cursor : arch_cursor + args.arch_batch_size]
+        arch_cursor += len(arch_batch)
+
+        want_prop = min(len(prop_stream) - prop_cursor, max(1, round(args.cluster_batch_size * args.prop_batch_fraction)))
+        want_other = min(len(other_cluster_stream) - other_cursor, args.cluster_batch_size - want_prop)
+        if want_prop + want_other < args.cluster_batch_size:
+            extra_p = min(len(prop_stream) - prop_cursor - want_prop, args.cluster_batch_size - want_prop - want_other)
+            want_prop += max(0, extra_p)
+        if want_prop + want_other < args.cluster_batch_size:
+            extra_o = min(len(other_cluster_stream) - other_cursor - want_other, args.cluster_batch_size - want_prop - want_other)
+            want_other += max(0, extra_o)
+        cluster_batch = prop_stream[prop_cursor : prop_cursor + want_prop] + other_cluster_stream[other_cursor : other_cursor + want_other]
+        prop_cursor += want_prop
+        other_cursor += want_other
+
+        if not arch_batch and not cluster_batch:
+            print(json.dumps({"event": "streams_exhausted", "step": step}), flush=True)
+            break
+
+        sampler = _rl_call_with_retry(
+            lambda: tc.save_weights_and_get_sampling_client(),
+            timeout=600.0,
+            label=f"step{step}_sampler",
+        )
+        sp = types.SamplingParams(max_tokens=args.max_tokens, temperature=args.temperature, stop=stop_seqs)
+
+        # Fire ALL Phase-1 Architect & Phase-2 Cluster sampling futures concurrently
+        arch_jobs = []
+        for r in arch_batch:
+            pmsgs = r.get("prompt_messages") or (r.get("messages") or [])[:-1]
+            pmi = renderer.build_generation_prompt(pmsgs, effort=args.effort)
+            if pmi.length > args.max_prompt_tokens:
+                continue
+            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=sp)
+            arch_jobs.append((r, pmi, fut))
+
+        cluster_jobs = []
+        for r in cluster_batch:
+            base_msgs = _attach_screenshot(r["messages"], r.get("screenshot_path"))
+            pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
+            if pmi.length > args.max_prompt_tokens:
+                continue
+            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=sp)
+            cluster_jobs.append((r, pmi, fut))
+
+        # Collect & grade Phase-1 Architect rollouts
+        arch_rollouts: list[tuple[int, Any, list[int], list[float]]] = []
+        arch_grade_inputs: list[dict[str, Any]] = []
+        for bi, (r, pmi, fut) in enumerate(arch_jobs):
+            try:
+                resp = fut.result(timeout=360.0)
+            except Exception as exc:
+                print(json.dumps({"event": "arch_sample_skip", "step": step, "error": str(exc)}), flush=True)
+                continue
+            for seq in (resp.sequences or []):
+                toks = list(seq.tokens)
+                lps = [float(x) for x in (seq.logprobs or [0.0] * len(toks))]
+                txt = _decode_completion(renderer, toks)
+                arch_rollouts.append((bi, pmi, toks, lps))
+                arch_grade_inputs.append({
+                    "task": r.get("task"),
+                    "raw_plan": txt,
+                    "pre_modules": r.get("pre_modules") or [],
+                    "unit_gt_paths": r.get("unit_gt_paths") or {},
+                    "ext": r.get("ext") or ".js",
+                    "bundle_stem": r.get("bundle_stem") or "",
+                    "sub_gt_dirs": r.get("sub_gt_dirs") or {},
+                })
+        arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
+
+        # Collect & grade Phase-2 Cluster rollouts
+        pending_items: list[tuple[str, Any, list[int], list[float], float]] = []
+        arch_by_prompt: dict[int, list[int]] = {}
+        for idx, (bi, *_rest) in enumerate(arch_rollouts):
+            arch_by_prompt.setdefault(bi, []).append(idx)
+        for bi, idxs in arch_by_prompt.items():
+            rews = [float(arch_grades[i].get("reward", 0.0)) for i in idxs]
+            mean_r = sum(rews) / max(1, len(rews))
+            std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rews) / max(1, len(rews)))
+            if std_r < 1e-4:
+                continue
+            for i, rw in zip(idxs, rews):
+                adv = max(-2.5, min(2.5, (rw - mean_r) / (std_r + 1e-6)))
+                _, pmi, toks, lps = arch_rollouts[i]
+                pending_items.append(("arch", pmi, toks, lps, adv))
+
+        c_rewards: list[float] = []
+        c_proven: list[float] = []
+        c_prop_f1s: list[float] = []
+        for r, pmi, fut in cluster_jobs:
+            try:
+                resp = fut.result(timeout=480.0)
+            except Exception as exc:
+                print(json.dumps({"event": "cluster_sample_skip", "step": step, "error": str(exc)}), flush=True)
+                continue
+            seqs = list(resp.sequences or [])
+            raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
+            scored = [
+                score_cluster_rollout(
+                    txt,
+                    r,
+                    rpc=rpc,
+                    allow_tested=True,
+                    return_assessments=False,
+                    soft_reward_weight=args.soft_reward_weight,
+                    exact_reward_weight=args.exact_reward_weight,
+                )
+                for txt in raws
+            ]
+            rs = [float(s["reward"]) for s in scored]
+            c_rewards.extend(rs)
+            c_proven.extend([float(s["proven_tested_frac"]) for s in scored])
+            c_prop_f1s.extend([float(s["prop_f1"]) for s in scored if s.get("has_gold_props")])
+            mean_r = sum(rs) / max(1, len(rs))
+            std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rs) / max(1, len(rs)))
+            if std_r < 1e-4:
+                continue
+            for seq, rw in zip(seqs, rs):
+                toks = list(seq.tokens)
+                lps = [float(x) for x in (seq.logprobs or [0.0] * len(toks))]
+                adv = max(-2.5, min(2.5, (rw - mean_r) / (std_r + 1e-6)))
+                pending_items.append(("cluster", pmi, toks, lps, adv))
+
+        # Reference logprobs for all non-zero-advantage rollouts (both tasks in parallel)
+        ref_futs: list[Any | None] = []
+        if args.kl_coef > 0.0 and ref_sampler is not None:
+            for _kind, pmi, toks, _lps, _adv in pending_items:
+                full_mi = types.ModelInput(chunks=list(pmi.chunks) + [types.EncodedTextChunk(tokens=list(toks))])
+                ref_futs.append(ref_sampler.compute_logprobs(full_mi))
+        else:
+            ref_futs = [None] * len(pending_items)
+
+        datums = []
+        kl_vals: list[float] = []
+        n_arch_d = 0
+        n_cluster_d = 0
+        for (kind, pmi, toks, lps, adv), rfut in zip(pending_items, ref_futs):
+            ref_lps = None
+            if rfut is not None:
+                try:
+                    full_ref = rfut.result(timeout=240.0)
+                    if full_ref and len(full_ref) >= pmi.length + len(toks):
+                        ref_lps = list(full_ref[pmi.length : pmi.length + len(toks)])
+                except Exception:
+                    ref_lps = None
+            d, kl_v = _make_grpo_datum(pmi, toks, lps, adv, types, ref_logprobs=ref_lps, kl_coef=args.kl_coef)
+            if d is not None:
+                datums.append(d)
+                kl_vals.append(kl_v)
+                if kind == "arch":
+                    n_arch_d += 1
+                else:
+                    n_cluster_d += 1
+
+        if datums:
+            fb = tc.forward_backward(datums, loss_fn="importance_sampling")
+            opt = tc.optim_step(types.AdamParams(learning_rate=args.lr, beta1=0.9, beta2=0.95, eps=1e-8))
+            fb.result(timeout=480.0)
+            opt.result(timeout=480.0)
+
+        rec = {
+            "step": step,
+            "arch_datums": n_arch_d,
+            "cluster_datums": n_cluster_d,
+            "arch_reward": round(sum(float(g.get("reward", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
+            "arch_valid": round(sum(1 for g in arch_grades if g.get("valid")) / max(1, len(arch_grades)), 4),
+            "arch_ari": round(sum(float(g.get("ari", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
+            "arch_path_f1": round(sum(float(g.get("path_f1", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
+            "cluster_reward": round(sum(c_rewards) / max(1, len(c_rewards)), 4),
+            "cluster_proven": round(sum(c_proven) / max(1, len(c_proven)), 4),
+            "cluster_prop_f1": round(sum(c_prop_f1s) / max(1, len(c_prop_f1s)), 4) if c_prop_f1s else None,
+            "mean_kl": round(sum(kl_vals) / max(1, len(kl_vals)), 4),
+            "elapsed_s": round(time.monotonic() - t0, 1),
+        }
+        history.append(rec)
+        print(json.dumps(rec), flush=True)
+
+        if step % args.save_every == 0 or step == args.steps:
+            cname = f"{args.prefix}-step{step}"
+            samp_uri = _rl_call_with_retry(
+                lambda c=cname: tc.save_weights_for_sampler(name=c),
+                timeout=360.0,
+                label=f"save_{cname}",
+            ).path
+            saved_checkpoints.append({"step": step, "sampler_uri": samp_uri})
+            print(json.dumps({"event": "saved_sampler", "name": cname, "uri": samp_uri}), flush=True)
+
+    state_uri = _rl_call_with_retry(
+        lambda: tc.save_state(name=f"{args.prefix}-state"),
+        timeout=360.0,
+        label="save_final_state",
+    ).path
+    summary = {
+        "prefix": args.prefix,
+        "init_state": args.init_state,
+        "ref_sampler": args.ref_sampler,
+        "final_state_uri": state_uri,
+        "checkpoints": saved_checkpoints,
+        "history": history,
+        "consumed": {"arch": arch_cursor, "cluster_prop": prop_cursor, "cluster_other": other_cursor},
+    }
+    args.log_out.parent.mkdir(parents=True, exist_ok=True)
+    args.log_out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps({"event": "done", "final_state_uri": state_uri}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

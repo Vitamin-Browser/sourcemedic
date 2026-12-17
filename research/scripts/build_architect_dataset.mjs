@@ -600,11 +600,11 @@ async function processBundle(cand, { resolution = 1.0, rebalance = true, modeTag
 
   const rows = [];
 
-  // Stage-A Subsystem row for mega-bundles (> 24 modules -> clusterModulesIntoSubsystems)
-  if (nonLib.length > 24 && modeTag === 'standard') {
+  // Stage-A Subsystem row for multi-subsystem bundles (>= 12 modules -> clusterModulesIntoSubsystems)
+  if (nonLib.length >= 12 && modeTag === 'standard') {
     const subsystems = clusterModulesIntoSubsystems(skel.modules, {
-      targetSubsystems: 10,
-      maxPerSubsystem: nonLib.length > 48 ? 22 : 14,
+      targetSubsystems: nonLib.length > 24 ? 10 : Math.min(6, Math.max(3, Math.floor(nonLib.length / 3))),
+      maxPerSubsystem: nonLib.length > 48 ? 22 : (nonLib.length > 24 ? 14 : 6),
     });
     if (subsystems.length >= 2) {
       const stageAMsgs = buildSubsystemArchitectMessages(subsystems, {
