@@ -528,6 +528,62 @@ export async function partitionBundle(engine, {
     });
   });
 
+  // Helper to build fresh per-module unit descriptors and optional split candidate subgroups.
+  const buildUnitMetadata = (m) => {
+    const uids = m.unitIds || [];
+    const maxUnits = (uids.length >= 6 || (m.charCount || 0) >= 8000) ? 36 : 6;
+    const sampleUnits = [];
+    const domTriggers = [];
+    for (const uid of uids) {
+      const u = engine.units.get(uid);
+      if (!u) continue;
+      if (sampleUnits.length < maxUnits) {
+        const topStrs = (u.strings || []).filter((s) => typeof s === 'string' && s.trim().length >= 3).slice(0, 2).map((s) => s.slice(0, 40));
+        sampleUnits.push({
+          id: uid,
+          name: u.name,
+          signature: String(u.signature || '').slice(0, 72),
+          ...(topStrs.length ? { strings: topStrs } : {}),
+        });
+      }
+      const trigs = engine.domEventGraph?.triggersForUnit?.(u.name) || [];
+      for (const tr of trigs) {
+        const desc = `${tr.event || ''} on ${tr.label || tr.selector || tr.element || ''}`.trim();
+        if (desc && domTriggers.length < 6 && !domTriggers.includes(desc)) domTriggers.push(desc);
+      }
+    }
+    m.sampleUnits = sampleUnits;
+    m.domTriggers = domTriggers;
+    // For larger non-library modules, precompute coherent graph-based split candidates so the
+    // Module Architect can inspect and emit clean `split` plans over all unit IDs.
+    if (!m.library && uids.length >= 6 && twoM > 0) {
+      const segs = segmentRun(uids, adj, { twoM, degree, density: 0.08, maxLen: Math.max(4, Math.ceil(uids.length / 2)) });
+      const coherent = segs.filter((s) => s.length >= 2);
+      if (coherent.length >= 2) {
+        m.candidateSubgroups = coherent.slice(0, 6).map((seg) => {
+          const segClues = extractArchitecturalClues(seg, engine);
+          const segStrings = [];
+          const segExports = [];
+          for (const uid of seg) {
+            const u = engine.units.get(uid);
+            if (!u) continue;
+            for (const e of (engine.exports.get(u.name) || [])) if (!segExports.includes(e)) segExports.push(e);
+            for (const s of (u.strings || []).slice(0, 2)) if (segStrings.length < 4 && !segStrings.includes(s)) segStrings.push(String(s).slice(0, 50));
+          }
+          return {
+            unit_ids: seg,
+            ...(segExports.length ? { exports: segExports.slice(0, 5) } : {}),
+            ...(segClues.endpoints.length ? { endpoints: segClues.endpoints.slice(0, 3) } : {}),
+            ...(segClues.componentNames.length ? { components: segClues.componentNames.slice(0, 3) } : {}),
+            ...(segStrings.length ? { strings: segStrings } : {}),
+          };
+        });
+      } else {
+        delete m.candidateSubgroups;
+      }
+    }
+  };
+
   if (rebalance) {
     const balanced = rebalanceModuleGroups([...modules.values()], engine, {
       maxUnitsPerModule,
@@ -540,8 +596,11 @@ export async function partitionBundle(engine, {
     modules.clear();
     for (const bm of balanced) {
       bm.clues = extractArchitecturalClues(bm.unitIds, engine);
+      buildUnitMetadata(bm);
       modules.set(bm.id, bm);
     }
+  } else {
+    for (const m of modules.values()) buildUnitMetadata(m);
   }
 
   // Compute inter-module call graph + architectural layer (`ui`, `api`, `state`, `entry`, `lib`, `vendor`),

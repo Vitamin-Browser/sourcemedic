@@ -49,6 +49,24 @@ export const SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT = (
   + '{"subsystems":{"sub_0":{"dir":"src/player","summary":"..."}}}.'
 );
 
+export const SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    subsystems: {
+      type: 'object',
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          dir: { type: 'string' },
+          summary: { type: 'string' },
+        },
+        required: ['dir'],
+      },
+    },
+  },
+  required: ['subsystems'],
+};
+
 export const ARCHITECT_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -496,46 +514,201 @@ export function rebalanceModuleGroups(modules, engine, {
   return kept.map((m, idx) => ({ ...m, id: `mod_${idx}` }));
 }
 
+const SUBSYSTEM_STOP_TOKENS = new Set([
+  'src', 'app', 'index', 'main', 'module', 'part', 'core', 'util', 'utils', 'lib', 'data', 'item', 'items',
+  'value', 'type', 'name', 'true', 'false', 'null', 'undefined', 'error', 'string', 'number', 'object',
+  'function', 'default', 'return', 'click', 'change', 'input', 'button', 'style', 'class', 'http', 'https',
+]);
+
+function moduleAffinityTokens(m) {
+  const toks = new Set();
+  const addFrom = (raw) => {
+    for (const tok of String(raw || '').toLowerCase().split(/[^a-z0-9]+/)) {
+      if (tok.length >= 3 && !SUBSYSTEM_STOP_TOKENS.has(tok) && !/^\d+$/.test(tok)) toks.add(tok);
+    }
+  };
+  for (const e of (m.exports || [])) addFrom(e);
+  for (const s of (m.strings || []).slice(0, 8)) addFrom(s);
+  const clues = m.clues || {};
+  for (const ep of (clues.endpoints || [])) addFrom(ep);
+  for (const cn of (clues.componentNames || [])) addFrom(cn);
+  for (const sk of (clues.storageKeys || [])) addFrom(sk);
+  return toks;
+}
+
+function modulePrefixAnchors(m) {
+  const anchors = new Set();
+  const clues = m.clues || {};
+  for (const cn of (clues.componentNames || [])) {
+    const seg = String(cn).toLowerCase().split(/[-_]/)[0];
+    if (seg.length >= 3) anchors.add(`comp:${seg}`);
+  }
+  for (const ep of (clues.endpoints || [])) {
+    const parts = String(ep).replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').filter((s) => s && !/^v\d+$/i.test(s) && s !== 'api');
+    if (parts[0] && parts[0].length >= 3) anchors.add(`ep:${parts[0].toLowerCase()}`);
+  }
+  for (const sk of (clues.storageKeys || [])) {
+    const seg = String(sk).toLowerCase().split(/[:._/-]/)[0];
+    if (seg.length >= 3) anchors.add(`store:${seg}`);
+  }
+  return anchors;
+}
+
 /**
- * Group a large list of modules (> 48) into ~6–16 cohesive subsystems using greedy modularity over
- * inter-module call edges + shared layer/tokens so 2-level Architect scaling handles 200+ modules cleanly.
+ * Group a large list of modules (> 48) into ~4–16 cohesive subsystems using greedy agglomerative
+ * affinity over inter-module call edges + shared architectural anchors/tokens (with gentle layer
+ * tie-breaking) so UI/API/state files for the same feature stay together under `src/<feature>/`.
  */
 export function clusterModulesIntoSubsystems(modules, { targetSubsystems = 12, maxPerSubsystem = 22 } = {}) {
   const nonLib = (modules || []).filter((m) => !m.library);
   if (nonLib.length <= maxPerSubsystem) {
     return [{ id: 'sub_0', layer: 'app', modules: nonLib }];
   }
-  const count = Math.max(2, Math.min(targetSubsystems, Math.ceil(nonLib.length / 12)));
-  const chunkSize = Math.ceil(nonLib.length / count);
-  // Group primarily by layer + bundle order so UI, API, state, and lib stay cleanly separated
-  const byLayer = new Map();
-  for (const m of nonLib) {
-    const key = m.layer || 'core';
-    if (!byLayer.has(key)) byLayer.set(key, []);
-    byLayer.get(key).push(m);
+  const n = nonLib.length;
+  const targetK = Math.max(2, Math.min(targetSubsystems, Math.ceil(n / 10)));
+  const idToIdx = new Map(nonLib.map((m, i) => [m.id, i]));
+  const tokenSets = nonLib.map(moduleAffinityTokens);
+  const anchorSets = nonLib.map(modulePrefixAnchors);
+
+  // Build symmetric pairwise module affinity matrix (sparse Map per module).
+  const pairAff = Array.from({ length: n }, () => new Map());
+  const addEdge = (i, j, w) => {
+    if (i === j || w <= 0) return;
+    pairAff[i].set(j, (pairAff[i].get(j) || 0) + w);
+    pairAff[j].set(i, (pairAff[j].get(i) || 0) + w);
+  };
+
+  for (let i = 0; i < n; i++) {
+    const m = nonLib[i];
+    for (const e of (m.callsModules || [])) {
+      const j = idToIdx.get(e.id);
+      if (j !== undefined) addEdge(i, j, Math.min(12, Number(e.weight || 1)) * 3.0);
+    }
+    for (const e of (m.calledByModules || [])) {
+      const j = idToIdx.get(e.id);
+      if (j !== undefined) addEdge(i, j, Math.min(12, Number(e.weight || 1)) * 1.5);
+    }
+    if (i + 1 < n) addEdge(i, i + 1, 0.25); // gentle bundle proximity tie-breaker
   }
-  const subsystems = [];
-  for (const [layer, list] of byLayer.entries()) {
-    for (let i = 0; i < list.length; i += Math.min(maxPerSubsystem, Math.max(8, chunkSize))) {
-      const slice = list.slice(i, i + Math.min(maxPerSubsystem, Math.max(8, chunkSize)));
-      subsystems.push({
-        id: `sub_${subsystems.length}`,
-        layer,
-        modules: slice,
-      });
+
+  for (let i = 0; i < n; i++) {
+    const ai = anchorSets[i];
+    const ti = tokenSets[i];
+    for (let j = i + 1; j < n; j++) {
+      let sharedAnchors = 0;
+      for (const a of ai) if (anchorSets[j].has(a)) sharedAnchors++;
+      let sharedToks = 0;
+      if (ti.size && tokenSets[j].size) {
+        for (const t of ti) if (tokenSets[j].has(t)) sharedToks++;
+      }
+      const unionToks = ti.size + tokenSets[j].size - sharedToks;
+      const jaccard = unionToks > 0 ? sharedToks / unionToks : 0;
+      const layerBonus = nonLib[i].layer && nonLib[i].layer === nonLib[j].layer ? 0.4 : 0;
+      const w = sharedAnchors * 2.5 + jaccard * 4.0 + layerBonus;
+      if (w > 0.35) addEdge(i, j, w);
     }
   }
-  return subsystems;
+
+  // Greedy agglomerative clustering up to `maxPerSubsystem` and down to `targetK`.
+  const clusters = nonLib.map((_, i) => [i]);
+  const active = new Set(clusters.map((_, i) => i));
+
+  const clusterAff = (ca, cb) => {
+    let sum = 0;
+    for (const i of ca) {
+      const row = pairAff[i];
+      for (const j of cb) sum += (row.get(j) || 0);
+    }
+    return sum / Math.sqrt(ca.length * cb.length);
+  };
+
+  while (active.size > targetK) {
+    let bestA = -1;
+    let bestB = -1;
+    let bestScore = -1;
+    const ids = [...active];
+    for (let p = 0; p < ids.length; p++) {
+      const a = ids[p];
+      for (let q = p + 1; q < ids.length; q++) {
+        const b = ids[q];
+        if (clusters[a].length + clusters[b].length > maxPerSubsystem) continue;
+        const score = clusterAff(clusters[a], clusters[b]);
+        if (score > bestScore) {
+          bestScore = score;
+          bestA = a;
+          bestB = b;
+        }
+      }
+    }
+    if (bestA < 0 || bestScore <= 0.05) break;
+    clusters[bestA].push(...clusters[bestB]);
+    active.delete(bestB);
+  }
+
+  // Pack tiny remaining clusters (< 3 modules) into their best-affinity neighbor if space permits.
+  for (const cid of [...active]) {
+    if (!active.has(cid) || clusters[cid].length >= 3 || active.size <= 2) continue;
+    let bestTarget = -1;
+    let bestScore = -1;
+    for (const other of active) {
+      if (other === cid || clusters[other].length + clusters[cid].length > maxPerSubsystem) continue;
+      const score = clusterAff(clusters[cid], clusters[other]);
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = other;
+      }
+    }
+    if (bestTarget >= 0) {
+      clusters[bestTarget].push(...clusters[cid]);
+      active.delete(cid);
+    }
+  }
+
+  const ordered = [...active]
+    .map((cid) => {
+      const idxs = [...clusters[cid]].sort((a, b) => a - b);
+      const mods = idxs.map((i) => nonLib[i]);
+      const layerCounts = new Map();
+      for (const m of mods) layerCounts.set(m.layer || 'core', (layerCounts.get(m.layer || 'core') || 0) + 1);
+      const topLayer = [...layerCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || 'core';
+      return { minIdx: idxs[0], layer: topLayer, modules: mods };
+    })
+    .sort((a, b) => a.minIdx - b.minIdx);
+
+  return ordered.map((s, idx) => ({
+    id: `sub_${idx}`,
+    layer: s.layer,
+    modules: s.modules,
+  }));
+}
+
+/** Build the [system, user] messages for Stage A (Subsystem Grouping) on mega-bundles (> 48 modules). */
+export function buildSubsystemArchitectMessages(subsystems, { filename = 'app.js', pageUrl = '' } = {}) {
+  const subSummaries = (subsystems || []).map((s) => ({
+    id: s.id,
+    layer: s.layer,
+    module_count: (s.modules || []).length,
+    sample_exports: [...new Set((s.modules || []).flatMap((m) => m.exports || []))].slice(0, 10),
+    sample_endpoints: [...new Set((s.modules || []).flatMap((m) => m.clues?.endpoints || []))].slice(0, 6),
+    sample_components: [...new Set((s.modules || []).flatMap((m) => m.clues?.componentNames || []))].slice(0, 8),
+    sample_strings: [...new Set((s.modules || []).flatMap((m) => m.strings || []))].slice(0, 8),
+  }));
+  return [
+    { role: 'system', content: SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT },
+    { role: 'user', content: `Bundle: ${filename}\nPage URL: ${pageUrl}\n\n## Subsystems\n${JSON.stringify(subSummaries, null, 2)}` },
+  ];
 }
 
 function summarizeModuleForArchitect(m) {
   const clues = m.clues || {};
-  return {
+  const unitCount = (m.unitIds || []).length;
+  const maxSampleUnits = (unitCount >= 6 || (Number(m.charCount) || 0) >= 8000 || (m.candidateSubgroups || []).length >= 2) ? 36 : 6;
+  const summary = {
     id: m.id,
     current_path: m.path,
     layer: m.layer || (m.library ? 'vendor' : 'core'),
     library: Boolean(m.library),
-    unit_count: (m.unitIds || []).length,
+    unit_count: unitCount,
     approx_chars: Number(m.charCount || 0) || undefined,
     in_degree: m.inDegree || 0,
     out_degree: m.outDegree || 0,
@@ -550,8 +723,12 @@ function summarizeModuleForArchitect(m) {
     strings: (m.strings || []).slice(0, 6).map((s) => String(s).slice(0, 70)),
     latent_types: (m.latentTypes || []).slice(0, 5),
     dom_triggers: (m.domTriggers || []).slice(0, 5),
-    sample_units: (m.sampleUnits || []).slice(0, 5),
+    sample_units: (m.sampleUnits || []).slice(0, maxSampleUnits),
   };
+  if (Array.isArray(m.candidateSubgroups) && m.candidateSubgroups.length >= 2) {
+    summary.candidate_subgroups = m.candidateSubgroups.slice(0, 6);
+  }
+  return summary;
 }
 
 /** Build the [system, user] messages for the Phase-1 Module Architect naming & chunking call. */
@@ -678,9 +855,20 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       mod.summary = info.summary.trim().slice(0, 200);
     }
   }
+  const redirect = new Map();
+  const resolveId = (id) => {
+    let cur = id;
+    const seen = new Set();
+    while (redirect.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = redirect.get(cur);
+    }
+    return cur;
+  };
   for (const pair of (Array.isArray(plan.merge) ? plan.merge : [])) {
     if (!Array.isArray(pair) || pair.length !== 2) continue;
-    const [keepId, dropId] = pair;
+    const keepId = resolveId(pair[0]);
+    const dropId = resolveId(pair[1]);
     const keep = byId.get(keepId);
     const drop = byId.get(dropId);
     if (!keep || !drop || keep === drop || keep.library || drop.library) continue;
@@ -704,14 +892,15 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     keep.latentTypes = [...new Set([...(keep.latentTypes || []), ...(drop.latentTypes || [])])];
     keep.domTriggers = [...new Set([...(keep.domTriggers || []), ...(drop.domTriggers || [])])].slice(0, 6);
     if (Array.isArray(keep.sampleUnits) || Array.isArray(drop.sampleUnits)) {
-      keep.sampleUnits = [...(keep.sampleUnits || []), ...(drop.sampleUnits || [])].slice(0, 6);
+      keep.sampleUnits = [...(keep.sampleUnits || []), ...(drop.sampleUnits || [])].slice(0, 36);
     }
     keep._planMutated = true;
+    redirect.set(dropId, keepId);
     byId.delete(dropId);
   }
   for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
     if (!sp || typeof sp !== 'object' || !Array.isArray(sp.groups) || sp.groups.length < 2) continue;
-    const orig = byId.get(sp.mod_id);
+    const orig = byId.get(resolveId(sp.mod_id));
     if (!orig || orig.library) continue;
     const origSet = new Set(orig.unitIds);
     const assigned = new Set();
@@ -828,20 +1017,11 @@ export async function runModuleArchitect(client, modules, {
 
   // Case 2: Large mega-bundle (> 48 modules) -> 2-level hierarchical Architect (zero 64-module cliff!)
   const subsystems = clusterModulesIntoSubsystems(list, { targetSubsystems: 12, maxPerSubsystem: 22 });
-  const subSummaries = subsystems.map((s) => ({
-    id: s.id,
-    layer: s.layer,
-    module_count: s.modules.length,
-    sample_exports: [...new Set(s.modules.flatMap((m) => m.exports || []))].slice(0, 10),
-    sample_endpoints: [...new Set(s.modules.flatMap((m) => m.clues?.endpoints || []))].slice(0, 6),
-    sample_components: [...new Set(s.modules.flatMap((m) => m.clues?.componentNames || []))].slice(0, 8),
-    sample_strings: [...new Set(s.modules.flatMap((m) => m.strings || []))].slice(0, 8),
+  const stageAMsgs = buildSubsystemArchitectMessages(subsystems, { filename, pageUrl });
+  const stageAPlan = parseJsonLoose(await callArchitectClient(client, stageAMsgs, {
+    maxTokens: 1200,
+    schema: SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   }));
-  const stageAMsgs = [
-    { role: 'system', content: SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT },
-    { role: 'user', content: `Bundle: ${filename}\nPage URL: ${pageUrl}\n\n## Subsystems\n${JSON.stringify(subSummaries, null, 2)}` },
-  ];
-  const stageAPlan = parseJsonLoose(await callArchitectClient(client, stageAMsgs, { maxTokens: 1200, schema: null }));
   const subDirs = stageAPlan?.subsystems && typeof stageAPlan.subsystems === 'object' ? stageAPlan.subsystems : {};
 
   // Stage B: name modules inside each subsystem concurrently (batches of 4)

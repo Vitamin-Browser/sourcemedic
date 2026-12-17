@@ -19,9 +19,12 @@ import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import {
   ARCHITECT_RESPONSE_SCHEMA,
+  SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   applyArchitectPlan,
   applyPriorModulePlan,
   buildArchitectMessages,
+  buildSubsystemArchitectMessages,
+  clusterModulesIntoSubsystems,
   deriveBundleStem,
   rebuildSkeletonModule,
   sanitizeModulePath,
@@ -414,6 +417,7 @@ export async function dispatch(method, params = {}) {
           latentTypes: m.latentTypes || [],
           domTriggers: m.domTriggers || [],
           sampleUnits: m.sampleUnits || [],
+          ...(Array.isArray(m.candidateSubgroups) && m.candidateSubgroups.length >= 2 ? { candidateSubgroups: m.candidateSubgroups } : {}),
           slots,
           code,
         });
@@ -471,6 +475,23 @@ export async function dispatch(method, params = {}) {
         siblingBundles: Array.isArray(params.sibling_bundles) ? params.sibling_bundles : [],
       });
       return { ok: true, messages, schema: ARCHITECT_RESPONSE_SCHEMA, bundle_stem: bundleStem, ext: targetExt };
+    }
+    case 'architect-subsystem-messages': {
+      const filename = String(params.filename || 'app.js');
+      const subsystems = clusterModulesIntoSubsystems(params.modules || [], {
+        targetSubsystems: Number(params.target_subsystems || 12),
+        maxPerSubsystem: Number(params.max_per_subsystem || 22),
+      });
+      const messages = buildSubsystemArchitectMessages(subsystems, {
+        filename,
+        pageUrl: String(params.page_url || ''),
+      });
+      return {
+        ok: true,
+        subsystems: subsystems.map((s) => ({ id: s.id, layer: s.layer, module_ids: s.modules.map((m) => m.id) })),
+        messages,
+        schema: SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
+      };
     }
     case 'architect-apply': {
       const filename = String(params.filename || 'app.js');

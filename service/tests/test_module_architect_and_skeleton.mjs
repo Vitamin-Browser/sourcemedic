@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {
   ARCHITECT_SCHEMA_VERSION,
   ARCHITECT_RESPONSE_SCHEMA,
+  SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
+  applyArchitectPlan,
   applyPriorModulePlan,
+  clusterModulesIntoSubsystems,
   deriveBundleStem,
   sanitizeModulePath,
   rebalanceModuleGroups,
@@ -285,4 +288,99 @@ test('runModuleArchitect works with real ModelClient sampleJson interface and sk
   assert.equal(singleMapped.modules[0].virtualPath, 'src/solo/locked-math.js');
   assert.equal(singleMapped.modules[0].summary, 'Locked single-module math helper.');
   assert.ok(Array.isArray(singleMapped.modules[0].slots) && singleMapped.modules[0].slots.length > 0);
+});
+
+test('chained merges, graph-affinity subsystem clustering, Stage-A schema, and split candidateSubgroups', async () => {
+  // 1. Chained merges: [["mod_0", "mod_1"], ["mod_1", "mod_2"]] must fold all 3 into mod_0.
+  const chained = applyArchitectPlan(
+    [
+      { id: 'mod_0', path: 'src/a.js', unitIds: ['u1'], slots: [{ unitId: 'u1' }] },
+      { id: 'mod_1', path: 'src/b.js', unitIds: ['u2'], slots: [{ unitId: 'u2' }] },
+      { id: 'mod_2', path: 'src/c.js', unitIds: ['u3'], slots: [{ unitId: 'u3' }] },
+    ],
+    {
+      rename: { mod_0: { path: 'src/player/core.js', summary: 'Combined player core.' } },
+      merge: [['mod_0', 'mod_1'], ['mod_1', 'mod_2']],
+      split: [],
+    },
+  );
+  assert.equal(chained.length, 1);
+  assert.deepEqual(chained[0].unitIds, ['u1', 'u2', 'u3']);
+  assert.equal(chained[0].slots.length, 3);
+
+  // 2. Call-graph + clue affinity keeps player-ui + player-api + player-state in the same subsystem!
+  const megaMods = [];
+  for (let i = 0; i < 60; i++) {
+    const group = Math.floor(i / 15); // 4 domains x 15 modules each (mixed layers ui/api/state)
+    const domain = ['player', 'feed', 'billing', 'settings'][group];
+    const layer = ['ui', 'api', 'state'][i % 3];
+    const calls = [];
+    if (i % 15 > 0) calls.push({ id: `mod_${i - 1}`, weight: 4 });
+    megaMods.push({
+      id: `mod_${i}`,
+      path: `src/part-${i}.js`,
+      layer,
+      unitIds: [`u_${i}`],
+      exports: [`${domain}Action${i}`],
+      strings: [`${domain}-feature`, `${domain}-item`],
+      clues: {
+        endpoints: layer === 'api' ? [`/api/${domain}/list`] : [],
+        componentNames: layer === 'ui' ? [`${domain}-panel`] : [],
+        storageKeys: layer === 'state' ? [`${domain}:prefs`] : [],
+      },
+      callsModules: calls,
+      calledByModules: [],
+    });
+  }
+  const subs = clusterModulesIntoSubsystems(megaMods, { targetSubsystems: 8, maxPerSubsystem: 20 });
+  assert.ok(subs.length >= 4 && subs.length <= 8, `expected 4..8 subsystems, got ${subs.length}`);
+  // Player UI (mod_0) and Player API (mod_1) and Player State (mod_2) must co-cluster!
+  const subOf = (id) => subs.find((s) => s.modules.some((m) => m.id === id))?.id;
+  assert.equal(subOf('mod_0'), subOf('mod_1'), 'call-connected player UI and API should share subsystem');
+  assert.equal(subOf('mod_0'), subOf('mod_2'), 'call-connected player UI and state should share subsystem');
+  assert.notEqual(subOf('mod_0'), subOf('mod_15'), 'distinct domains should separate');
+
+  // 3. 2-level hierarchical runModuleArchitect (> 48 modules) sends SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA
+  //    and anchors Stage B single-segment filenames under assignedDir.
+  let sawStageASchema = false;
+  const hierClient = {
+    async sampleJson({ messages, jsonSchema }) {
+      if (messages[0].content.includes('Stage 1: Subsystem Grouping')) {
+        sawStageASchema = Boolean(jsonSchema === SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA);
+        const subIds = [...messages[1].content.matchAll(/"id":\s*"(sub_\d+)"/g)].map((m) => m[1]);
+        const subsystems = {};
+        for (const sid of subIds) subsystems[sid] = { dir: `src/domain-${sid}`, summary: `Subsystem ${sid}` };
+        return [{ parsed: { subsystems }, raw: '{}' }];
+      }
+      const modIds = [...messages[1].content.matchAll(/"id":\s*"(mod_\d+)"/g)].map((m) => m[1]);
+      const rename = {};
+      for (const mid of modIds) rename[mid] = { path: `${mid}-panel.js`, summary: `Module ${mid}` };
+      return [{ parsed: { rename, merge: [], split: [] }, raw: '{}' }];
+    },
+  };
+  const hierOut = await runModuleArchitect(hierClient, megaMods, { filename: 'dist/mega.js' });
+  assert.equal(sawStageASchema, true, 'Stage A must send SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA');
+  assert.equal(hierOut.applied, true);
+  assert.equal(hierOut.modules.length, 60);
+  assert.ok(hierOut.modules.every((m) => /^src\/domain-sub_\d+\//.test(m.path)), `Stage B single-segment paths must anchor under assigned subsystem dir, got sample: ${hierOut.modules[0].path}`);
+
+  // 4. Expanded sampleUnits (> 6) and candidateSubgroups for larger mixed modules.
+  const mixedBundle = `
+    (function() {
+      function p1(x) { console.log("player-seek", "captions"); return p2(x); }
+      function p2(x) { console.log("player-volume", "captions"); return p3(x); }
+      function p3(x) { console.log("player-mute", "captions"); return p1(x); }
+      function b1(x) { console.log("billing-invoice", "stripe"); return b2(x); }
+      function b2(x) { console.log("billing-tax", "stripe"); return b3(x); }
+      function b3(x) { console.log("billing-receipt", "stripe"); return b1(x); }
+      function s1(x) { console.log("search-query", "autocomplete"); return s2(x); }
+      function s2(x) { console.log("search-rank", "autocomplete"); return s1(x); }
+      window.App = { p1, b1, s1 };
+    })();
+  `;
+  const skel = await dispatch('structural-skeleton', { code: mixedBundle, filename: 'dist/app.js', resolution: 0.1, rebalance: false });
+  assert.equal(skel.ok, true);
+  const bigMod = skel.modules.find((m) => m.unitIds.length >= 6);
+  assert.ok(bigMod, 'low-resolution un-rebalanced skeleton should produce a >= 6 unit module');
+  assert.ok(bigMod.sampleUnits.length >= 6, `expected >= 6 sampleUnits exposed for large module, got ${bigMod.sampleUnits.length}`);
 });
