@@ -19,7 +19,7 @@ import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
-import { deriveBundleStem, runModuleArchitect } from './module_architect.mjs';
+import { applyPriorModulePlan, deriveBundleStem, runModuleArchitect } from './module_architect.mjs';
 import {
   PyError, has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
@@ -638,11 +638,21 @@ export class MapService {
         max_chars_per_module: body.max_chars_per_module,
       });
       let modules = Array.isArray(skel?.modules) ? skel.modules : [];
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
+      const priorPlan = Array.isArray(a.prior_module_plan)
+        ? a.prior_module_plan
+        : (Array.isArray(body.prior_module_plan) && assets.length === 1 ? body.prior_module_plan : null);
+      let carriedForward = 0;
+      if (priorPlan && priorPlan.length && modules.length) {
+        const carried = applyPriorModulePlan(modules, priorPlan, { ext: targetExt, usedPaths: siteUsedPaths });
+        modules = carried.modules;
+        carriedForward = carried.matchedCount;
+      }
       let architectApplied = false;
-      if (client && modules.length > 1) {
-        const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
-        const targetExt = extMatch ? `.${extMatch[1].toLowerCase()}` : '.js';
-        const arch = await runModuleArchitect(client, modules, {
+      const unmatched = modules.filter((m) => !m.library && !m._carriedForward);
+      if (client && unmatched.length > 0 && (modules.length > 1 || carriedForward > 0)) {
+        const arch = await runModuleArchitect(client, unmatched, {
           filename,
           pageUrl: page?.url || '',
           domSummary: page?.html ? String(page.html).slice(0, 1200) : '',
@@ -652,20 +662,21 @@ export class MapService {
           usedPaths: siteUsedPaths,
         });
         if (arch.applied && arch.modules.length) {
-          modules = arch.modules;
+          const carriedMods = modules.filter((m) => m.library || m._carriedForward);
+          modules = [...carriedMods, ...arch.modules].map((m, i) => ({ ...m, id: m.id || `mod_${i}` }));
           architectApplied = true;
         }
       }
-      if (!architectApplied) {
-        for (const m of modules) {
-          if (m?.path) siteUsedPaths.add(m.path);
-        }
+      for (const m of modules) {
+        if (m?._carriedForward) delete m._carriedForward;
+        if (m?.path) siteUsedPaths.add(m.path);
       }
       results.push({
         ok: Boolean(skel?.ok),
         filename,
         bundle_stem: skel?.bundle_stem || deriveBundleStem(filename),
         architect_applied: architectApplied,
+        carried_forward: carriedForward,
         modules,
         stats: skel?.stats || {},
       });

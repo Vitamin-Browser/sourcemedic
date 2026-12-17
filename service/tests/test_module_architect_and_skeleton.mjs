@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ARCHITECT_SCHEMA_VERSION,
   ARCHITECT_RESPONSE_SCHEMA,
+  applyPriorModulePlan,
   deriveBundleStem,
   sanitizeModulePath,
   rebalanceModuleGroups,
@@ -153,4 +154,40 @@ test('structural-skeleton RPC and MapService.skeletonAsset return clean multi-mo
     assert.ok(mappedPaths.includes(entry.path), `locked path ${entry.path} preserved in Phase 2 (got ${mappedPaths.join(', ')})`);
   }
   assert.ok(!mappedPaths.includes('src/drifted/should-be-ignored.js'), 'cluster module_path did not drift locked path');
+
+  // Carrying forward prior_module_plan across upstream deploys preserves filenames with 0 LLM tokens!
+  const carried = applyPriorModulePlan(
+    [{ id: 'mod_new_0', path: 'src/generic-0.js', unitIds: ['u_x'], exports: ['seek', 'volume'], strings: ['player-seek', 'captions-track'], clues: { endpoints: ['/api/player'] } }],
+    [{ id: 'mod_old_0', path: 'src/player/controls.js', summary: 'Video controls', exports: ['seek', 'volume'], strings: ['player-seek'], clues: { endpoints: ['/api/player'] } }],
+  );
+  assert.equal(carried.matchedCount, 1);
+  assert.equal(carried.unmatchedCount, 0);
+  assert.equal(carried.modules[0].path, 'src/player/controls.js');
+
+  const priorSkelPlan = httpSkel.modules.map((m, idx) => ({
+    id: m.id,
+    path: `src/deploy-stable/mod-${idx}.js`,
+    summary: `Deploy stable ${idx}`,
+    unitIds: m.unitIds || [],
+    exports: m.exports || [],
+    strings: m.strings || [],
+    clues: m.clues || {},
+  }));
+  const noLlmClient = {
+    async generate() {
+      throw new Error('runModuleArchitect should NOT be called when 100% of modules carry forward from prior_module_plan');
+    },
+  };
+  const carrySvc = new MapService({ getClient: async () => noLlmClient, mockMode: false });
+  const carriedSkel = await carrySvc.skeletonAsset({
+    code: sampleBundle,
+    filename: 'dist/youtube/base.v2.js',
+    prior_module_plan: priorSkelPlan,
+  });
+  assert.equal(carriedSkel.ok, true);
+  assert.equal(carriedSkel.carried_forward, priorSkelPlan.length);
+  assert.equal(carriedSkel.architect_applied, false);
+  for (const entry of priorSkelPlan) {
+    assert.ok(carriedSkel.modules.some((m) => m.path === entry.path), `carried path ${entry.path} kept across deploy`);
+  }
 });

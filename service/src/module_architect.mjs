@@ -772,3 +772,97 @@ export async function runModuleArchitect(client, modules, {
   }));
   return { applied: true, modules: out, plan: { hierarchical: true, subsystems: subDirs } };
 }
+
+/**
+ * Carry forward locked module filenames & summaries from a previous upstream deploy's `module_plan`.
+ * Matches new skeleton modules to prior entries via explicit bundler IDs, shared exports,
+ * architectural clues (endpoints, components, DOM selectors, storage keys), strings, and unitIds
+ * so user Git edits three-way-merge cleanly across upstream deploys.
+ */
+export function applyPriorModulePlan(modules, priorPlan, { ext = '.js', usedPaths = null } = {}) {
+  const list = Array.isArray(modules) ? modules : [];
+  const priors = Array.isArray(priorPlan) ? priorPlan.filter((p) => p && typeof p.path === 'string' && p.path.trim()) : [];
+  if (!list.length || !priors.length) {
+    return { modules: list, matchedCount: 0, unmatchedCount: list.filter((m) => !m.library).length };
+  }
+
+  const normSet = (arr) => new Set((Array.isArray(arr) ? arr : []).map((x) => String(x || '').trim()).filter(Boolean));
+  const clueSet = (obj) => {
+    const c = obj?.clues && typeof obj.clues === 'object' ? obj.clues : {};
+    return normSet([
+      ...(c.endpoints || []),
+      ...(c.componentNames || []),
+      ...(c.domSelectors || []),
+      ...(c.storageKeys || []),
+    ]);
+  };
+  const overlapCount = (a, b) => {
+    let n = 0;
+    for (const v of a) if (b.has(v)) n++;
+    return n;
+  };
+  const isExplicitBundlerId = (id) => typeof id === 'string' && /^(?:wrap|exp|mod_webpack):/i.test(id);
+
+  const priorFeatures = priors.map((p, idx) => ({
+    idx,
+    entry: p,
+    exports: normSet(p.exports),
+    clues: clueSet(p),
+    strings: normSet(p.strings),
+    unitIds: normSet(p.unitIds),
+  }));
+
+  // Score all (newModIdx, priorIdx) candidate pairs and assign greedily by highest score.
+  const candidates = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (m.library) continue;
+    const mExports = normSet(m.exports);
+    const mClues = clueSet(m);
+    const mStrings = normSet(m.strings);
+    const mUnits = normSet(m.unitIds);
+    for (const pf of priorFeatures) {
+      let score = 0;
+      if (isExplicitBundlerId(m.id) && m.id === pf.entry.id) score += 100;
+      const sharedExports = overlapCount(mExports, pf.exports);
+      const sharedClues = overlapCount(mClues, pf.clues);
+      const sharedStrings = overlapCount(mStrings, pf.strings);
+      const sharedUnits = overlapCount(mUnits, pf.unitIds);
+      score += sharedExports * 12 + sharedClues * 8 + Math.min(20, sharedStrings * 2) + sharedUnits * 10;
+      if (score >= 12) {
+        candidates.push({ modIdx: i, priorIdx: pf.idx, score });
+      }
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score || a.modIdx - b.modIdx || a.priorIdx - b.priorIdx);
+
+  const assignedMod = new Map();
+  const usedPrior = new Set();
+  for (const c of candidates) {
+    if (assignedMod.has(c.modIdx) || usedPrior.has(c.priorIdx)) continue;
+    assignedMod.set(c.modIdx, priors[c.priorIdx]);
+    usedPrior.add(c.priorIdx);
+  }
+
+  const sharedUsed = usedPaths || new Set();
+  let matchedCount = 0;
+  let unmatchedCount = 0;
+  const out = list.map((m, idx) => {
+    const prior = assignedMod.get(idx);
+    if (!prior) {
+      if (!m.library) unmatchedCount += 1;
+      return m;
+    }
+    matchedCount += 1;
+    const lockedPath = sanitizeModulePath(prior.path, { ext, fallbackName: `module-${idx}`, usedPaths: sharedUsed });
+    return {
+      ...m,
+      path: lockedPath,
+      summary: prior.summary || m.summary || null,
+      layer: prior.layer || m.layer || 'core',
+      _carriedForward: true,
+    };
+  });
+
+  return { modules: out, matchedCount, unmatchedCount };
+}
