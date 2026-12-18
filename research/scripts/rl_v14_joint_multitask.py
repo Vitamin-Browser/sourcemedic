@@ -401,11 +401,14 @@ def main() -> None:
             saved_checkpoints.append({"step": step, "sampler_uri": samp_uri, "state_uri": st_uri})
             print(json.dumps({"event": "saved_checkpoint", "name": cname, "sampler_uri": samp_uri, "state_uri": st_uri}), flush=True)
 
-    state_uri = _rl_call_with_retry(
-        lambda: tc.save_state(name=f"{args.prefix}-state"),
-        timeout=360.0,
-        label="save_final_state",
-    ).path
+    if saved_checkpoints and history and saved_checkpoints[-1]["step"] == history[-1]["step"]:
+        state_uri = saved_checkpoints[-1]["state_uri"]
+    else:
+        state_uri = _rl_call_with_retry(
+            lambda: tc.save_state(name=f"{args.prefix}-state"),
+            timeout=360.0,
+            label="save_final_state",
+        ).path
     summary = {
         "prefix": args.prefix,
         "init_state": args.init_state,
