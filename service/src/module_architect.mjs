@@ -105,6 +105,7 @@ export const ARCHITECT_RESPONSE_SCHEMA = {
           mod_id: { type: 'string' },
           groups: {
             type: 'array',
+            minItems: 2,
             items: {
               type: 'object',
               properties: {
