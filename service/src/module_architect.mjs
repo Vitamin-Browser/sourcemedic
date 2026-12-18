@@ -135,13 +135,31 @@ export function deriveBundleStem(filename = '') {
     .filter((p) => p && p !== '.' && p !== '..' && p !== 'src' && p !== 'dist' && p !== 'assets' && p !== 'js' && p !== 'jsbin');
   if (!parts.length) return '';
   const last = parts[parts.length - 1].replace(/\.[a-z0-9]+$/i, '');
-  const cleanPart = (p) => String(p || '')
-    .replace(/\.[a-f0-9]{6,}$/i, '')
-    .replace(/[-_][a-f0-9]{7,}$/i, '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase()
-    .slice(0, 28);
+  const isMixedHashSuffix = (suffix) => {
+    if (!/^[A-Za-z0-9]{7,12}$/.test(suffix)) return false;
+    const uppers = (suffix.match(/[A-Z]/g) || []).length;
+    const lowers = (suffix.match(/[a-z]/g) || []).length;
+    const digits = (suffix.match(/[0-9]/g) || []).length;
+    // Vite/Rollup base64url content hashes (e.g. `CYaapO0u`, `B2J3GE0r`, `BEjXOQbb`):
+    // either mix digits + upper + lower, or have >= 3 uppercase letters alongside lowercase.
+    return (digits >= 1 && uppers >= 1 && lowers >= 1) || (uppers >= 3 && lowers >= 2);
+  };
+  const cleanPart = (p) => {
+    let s = String(p || '')
+      .replace(/\.(?:cjs|esm|es|umd|iife)(?:\.(?:production|development|prod|dev|min))?$/i, '')
+      .replace(/\.(?:production|development|prod|dev|bundle)$/i, '')
+      .replace(/\.[a-f0-9]{6,}$/i, '')
+      .replace(/[-_][a-f0-9]{7,}$/i, '');
+    const mHash = /[-_]([A-Za-z0-9]{7,12})$/.exec(s);
+    if (mHash && isMixedHashSuffix(mHash[1])) {
+      s = s.slice(0, mHash.index);
+    }
+    return s
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase()
+      .slice(0, 28);
+  };
   const stem = cleanPart(last);
   if (!stem || GENERIC_STEMS.has(stem) || /^[a-f0-9]{8,}$/i.test(stem)) {
     for (let i = parts.length - 2; i >= 0; i--) {
@@ -201,6 +219,8 @@ export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fall
 const API_ENDPOINT_RE = /^(?:https?:\/\/[^\s"'<>]{6,100}|\/(?:api|v\d+|graphql|youtubei|rpc|rest|auth|oauth|search|feed|watch|browse|player|stream|metrics|log|config)[^\s"'<>]{0,80})$/i;
 const KNOWN_COMPONENT_PREFIX_RE = /^(?:ytd|ytp|yt|tp-yt|shreddit|faceplate|gh|app|ui|nav|modal|dialog|player|video|feed|card|sidebar|miniplayer|cast)-[a-z][a-z0-9-]{2,40}$/i;
 const SELECTOR_RE = /^(?:[.#][a-zA-Z_-][a-zA-Z0-9_-]{2,48}|\[(?:data|aria)-[a-z0-9_-]+(?:=[^\]]+)?\])$/;
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}(?:[0-9a-f]{2})?)$/i;
+const VUE_SCOPE_ATTR_RE = /^data-v-[0-9a-f]{6,12}$/i;
 const UUID_TEMPLATE_RE = /^x{4,}-x{4,}/i;
 const API_CODE_RE = /\b(?:fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|navigator\.sendBeacon)\b|\/(?:api|v\d+|graphql|youtubei)\//i;
 const UI_CODE_RE = /\b(?:createElement|querySelector|querySelectorAll|attachShadow|customElements|addEventListener|innerHTML|classList|getBoundingClientRect|IntersectionObserver|MutationObserver|requestAnimationFrame|createElementNS)\b/;
@@ -276,7 +296,8 @@ export function extractArchitecturalClues(unitIds, engine) {
         pushUniq(errorClues, m[1], 4);
       }
       for (const m of code.matchAll(/['"]((?:data|aria)-[a-z0-9-]{2,32})['"]/gi)) {
-        pushUniq(attrClues, m[1].toLowerCase(), 6);
+        const attr = m[1].toLowerCase();
+        if (!VUE_SCOPE_ATTR_RE.test(attr)) pushUniq(attrClues, attr, 6);
       }
       for (const m of code.matchAll(/['"]data-(?:scope|part)['"]\s*[,:]\s*['"]([a-z0-9_-]{2,32})['"]/gi)) {
         pushUniq(attrClues, `part:${m[1].toLowerCase()}`, 6);
@@ -303,10 +324,10 @@ export function extractArchitecturalClues(unitIds, engine) {
         pushUniq(domSelectors, s, 8);
         pushUniq(componentNames, s, 8);
         hasUi = true;
-      } else if (SELECTOR_RE.test(s)) {
+      } else if (SELECTOR_RE.test(s) && !HEX_COLOR_RE.test(s)) {
         pushUniq(domSelectors, s, 8);
         hasUi = true;
-      } else if (/^(?:data|aria)-[a-z0-9-]{2,32}$/i.test(s)) {
+      } else if (/^(?:data|aria)-[a-z0-9-]{2,32}$/i.test(s) && !VUE_SCOPE_ATTR_RE.test(s)) {
         pushUniq(attrClues, s.toLowerCase(), 6);
       }
     }

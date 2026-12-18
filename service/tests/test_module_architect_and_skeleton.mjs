@@ -548,3 +548,49 @@ test('applyArchitectPlan prevents duplicate paths against untouched modules, Sta
   assert.equal(folded.find((m) => m.id === 'mod_1')?.path, 'src/region.js');
   assert.equal(folded.find((m) => m.id === 'mod_1')?.summary, 'Toast region container.');
 });
+
+test('Vite/Rollup bundle hash stripping, CSS hex/Vue-scope clue filtering, and top-level cluster metadata', async () => {
+  // 1. Vite/Rollup mixed-case hashes & build flavor suffixes strip cleanly without touching real words.
+  assert.equal(deriveBundleStem('assets/Calendar-CYaapO0u.js'), 'calendar');
+  assert.equal(deriveBundleStem('assets/databases-B2J3GE0r.js'), 'databases');
+  assert.equal(deriveBundleStem('assets/Notifications-BEjXOQbb.js'), 'notifications');
+  assert.equal(deriveBundleStem('dist/immer.cjs.production.js'), 'immer');
+  assert.equal(deriveBundleStem('assets/theme-provider.js'), 'theme-provider');
+
+  // 2. CSS hex colors and Vue scoped CSS hashes must not pollute domSelectors or attrClues.
+  const fakeEngine = {
+    units: new Map([
+      ['u0', {
+        id: 'u0',
+        name: 'palette',
+        code: 'const c = ["#ff6363", "#8eb7ff", "#b0b0b0"]; const el = document.querySelector("#dialog-root"); el.setAttribute("data-v-d7c41cfa", ""); el.setAttribute("data-theme", "dark");',
+        strings: ['#ff6363', '#8eb7ff', '#b0b0b0', '#dialog-root', 'data-v-d7c41cfa', 'data-theme'],
+      }],
+    ]),
+  };
+  const clues = extractArchitecturalClues(['u0'], fakeEngine);
+  assert.ok(!clues.domSelectors.includes('#ff6363'), 'CSS hex color must not be classified as DOM selector');
+  assert.ok(!clues.domSelectors.includes('#8eb7ff'), 'CSS hex color must not be classified as DOM selector');
+  assert.ok(clues.domSelectors.includes('#dialog-root'), 'real DOM ID selector must be preserved');
+  assert.ok(!clues.attrClues.includes('data-v-d7c41cfa'), 'Vue scope attribute must not pollute attrClues');
+  assert.ok(clues.attrClues.includes('data-theme'), 'real data-* attribute must be preserved');
+
+  // 3. structural-prepare on Vite SPA top-level bundle avoids hex filenames & populates strings_in_unit/exports on cluster_top_*.
+  const viteTopCode = [
+    'const B = ["#ff6363", "#8eb7ff", "#b0b0b0"];',
+    'const T = () => B[Math.floor(Math.random() * B.length)];',
+    'const W = "/assets/mysql_logo-CIRT7PW4.png";',
+    'const E = "/assets/postgresql_logo-ICELupJd.png";',
+    'console.log(W, E, T());',
+    'export { B as paletteColors, T as pickColor, W as mysqlLogo };',
+  ].join('\n');
+  const prep = await dispatch('structural-prepare', { code: viteTopCode, filename: 'databases-B2J3GE0r.js' });
+  assert.equal(prep.ok, true);
+  assert.ok(prep.modules.every((m) => !/8eb7ff|ff6363|b2j3ge0r/i.test(m.path)), `unexpected hash/hex in module path: ${prep.modules.map((m) => m.path).join(', ')}`);
+  const topPacks = (prep.cluster_packs || []).filter((p) => String(p.cluster_id).startsWith('cluster_top_'));
+  assert.ok(topPacks.length >= 1, 'expected at least one cluster_top_* pack for top-level statements');
+  const allTopStrs = topPacks.flatMap((p) => p.units.flatMap((u) => u.strings_in_unit || []));
+  assert.ok(allTopStrs.some((s) => s.includes('mysql_logo')), `expected top-level string clues, got: ${JSON.stringify(allTopStrs)}`);
+  const allTopExps = topPacks.flatMap((p) => p.units.flatMap((u) => u.exports || []));
+  assert.ok(allTopExps.includes('mysqlLogo'), `expected top-level export clues, got: ${JSON.stringify(allTopExps)}`);
+});

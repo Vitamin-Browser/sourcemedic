@@ -44,8 +44,14 @@ const STOP_TOKENS = new Set([
 function domainTokensOf(strings) {
   const out = new Set();
   for (const s of strings || []) {
-    for (const tok of String(s).toLowerCase().split(/[^a-z0-9]+/)) {
-      if (tok.length >= 4 && !STOP_TOKENS.has(tok) && !/^\d+$/.test(tok)) out.add(tok);
+    const cleaned = String(s)
+      .replace(/#(?:[0-9a-f]{3,4}|[0-9a-f]{6}(?:[0-9a-f]{2})?)\b/gi, ' ')
+      .replace(/\bdata-v-[0-9a-f]{6,12}\b/gi, ' ')
+      .replace(/[-_](?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[a-z])[A-Za-z0-9]{7,12}(?=\.[a-z0-9]{2,5}\b|$)/g, ' ');
+    for (const tok of cleaned.toLowerCase().split(/[^a-z0-9]+/)) {
+      if (tok.length < 4 || STOP_TOKENS.has(tok) || /^\d+$/.test(tok)) continue;
+      if (/^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{6,8}$/.test(tok)) continue;
+      out.add(tok);
     }
   }
   return out;

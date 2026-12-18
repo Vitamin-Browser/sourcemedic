@@ -765,20 +765,43 @@ export async function dispatch(method, params = {}) {
               app_context_header: engine.domEventGraph.getAppContextHeader(),
               dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 12),
               latent_types: [],
-              units: bucket.map((u) => ({
-                unit_id: u.id,
-                emitted_name: u.name,
-                code: u.code,
-                compiled_signature: `${u.name}()`,
-                exports: [],
-                strings_in_unit: [],
-                dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 8),
-                inherited_dom_triggers: [],
-                caller_sites: [],
-                caller_arg_shapes: {},
-                return_value_props: [],
-                incoming_top_down_hints: null,
-              })),
+              units: bucket.map((u) => {
+                const topStrings = [];
+                const seenStr = new Set();
+                for (const m of String(u.code || '').matchAll(/(?:"([^"\\\n]{2,80})"|'([^'\\\n]{2,80})')/g)) {
+                  const s = (m[1] ?? m[2] ?? '').trim();
+                  if (!s || seenStr.has(s) || /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}(?:[0-9a-f]{2})?)$/i.test(s)) continue;
+                  seenStr.add(s);
+                  topStrings.push(s);
+                  if (topStrings.length >= 16) break;
+                }
+                const topExports = [];
+                if (engine.exports && engine.exports.size) {
+                  const seenExp = new Set();
+                  for (const m of String(u.code || '').matchAll(/\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)\b/g)) {
+                    for (const expName of (engine.exports.get(m[1]) || [])) {
+                      if (!seenExp.has(expName)) {
+                        seenExp.add(expName);
+                        topExports.push(expName);
+                      }
+                    }
+                  }
+                }
+                return {
+                  unit_id: u.id,
+                  emitted_name: u.name,
+                  code: u.code,
+                  compiled_signature: `${u.name}()`,
+                  exports: topExports,
+                  strings_in_unit: topStrings,
+                  dom_event_triggers: engine.domEventGraph.allTriggers.slice(0, 8),
+                  inherited_dom_triggers: [],
+                  caller_sites: [],
+                  caller_arg_shapes: {},
+                  return_value_props: [],
+                  incoming_top_down_hints: null,
+                };
+              }),
               connected_names: {},
               external_callees_to_name: [],
               propagation_inbox: [],
