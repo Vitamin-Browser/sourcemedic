@@ -74,6 +74,25 @@ def _is_forbidden(repo: str, slug: str) -> bool:
     return False
 
 
+_TEMP_PATH_RE = re.compile(
+    r"^(?:.*/)?(?:\.local/[^/]+/[^/]+/(?:source|src|pkg|package)/|(?:tmp|work|pkg|package)/)+",
+    re.I,
+)
+
+
+def _clean_authored_path(raw: str) -> str:
+    """Strip local build/staging wrapper prefixes (e.g. `home/werg/.../.local/sourcemedic-wave15-oss/<pkg>/source/`) so module paths stay repo-relative."""
+    s = str(raw or "").replace("\\", "/").lstrip("/")
+    s = _TEMP_PATH_RE.sub("", s)
+    while s.startswith("./") or s.startswith("../"):
+        s = s.split("/", 1)[1] if "/" in s else s
+    if not s:
+        return "src/index.js"
+    if "/" not in s:
+        return f"src/{s}"
+    return s
+
+
 def _enrich_family_props_from_namecache(
     ren_props: list[dict[str, Any]],
     fam_props: dict[str, str],
@@ -224,11 +243,12 @@ def build_asset_dual_rows(
                 continue
 
             valid_uids.append(uid)
-            matched_paths.append(m["authored_path"])
+            clean_ap = _clean_authored_path(m["authored_path"])
+            matched_paths.append(clean_ap)
             orig_units[uid] = orig
             units_target[uid] = {
                 "restored_name": m["suggested_name"],
-                "summary": f"Restored {m['suggested_name']} from {m['authored_path']}",
+                "summary": f"Restored {m['suggested_name']} from {clean_ap}",
                 "code": chosen_proven,
             }
 
@@ -253,7 +273,7 @@ def build_asset_dual_rows(
             if tm is None and emitted_counts.get(em, 0) == 1:
                 tm = truth_by_emitted.get(em)
             if tm and tm["suggested_name"] != em:
-                callee_hints_target[em] = {"name": tm["suggested_name"], "role": f"helper in {tm['authored_path']}"}
+                callee_hints_target[em] = {"name": tm["suggested_name"], "role": f"helper in {_clean_authored_path(tm['authored_path'])}"}
 
         dominant_path = Counter(matched_paths).most_common(1)[0][0]
         supervised_pack = dict(pack)
