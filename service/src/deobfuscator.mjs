@@ -1045,7 +1045,7 @@ export function detectObfuscation(code) {
  * Deterministic de-obfuscation via `webcrack` with strict AST parse verification.
  * Returns { ok, code, deobfuscated, orig_len, out_len }.
  */
-export async function deobfuscateJs(code, { force = false, timeoutMs = 8000, withMap = false, sourceFileName = 'input.js' } = {}) {
+export async function deobfuscateJs(code, { force = false, timeoutMs = 15000, withMap = false, sourceFileName = 'input.js' } = {}) {
   const src = String(code || '');
   if (!src.trim()) return { ok: true, code: src, deobfuscated: false, orig_len: 0, out_len: 0 };
   const looksObfuscated = detectObfuscation(src);

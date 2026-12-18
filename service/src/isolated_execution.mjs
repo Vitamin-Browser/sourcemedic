@@ -71,15 +71,22 @@ export function runIsolated(operation, payload, { timeoutMs = 10000, moduleDir =
     for (const mount of embedderMounts(moduleDir)) embedderArgs.push('--ro-bind', mount, mount);
     embedderArgs.push('--setenv', 'SOURCEMEDIC_MODULE_DIR', fs.realpathSync(moduleDir));
   }
+  const wallTimeoutMs = Math.min(30000, Math.max(100, timeoutMs));
+  // webcrack runs multi-threaded V8 JIT/GC + Babel 7 parse/transform/sourcemap generation on
+  // 100-300 KB obfuscated bundles (while keeping its inner vm.runInContext decoder sandbox capped
+  // at 500ms); `--cpu=5` sums all V8 threads and randomly triggers SIGKILL (exit 137) mid-parse.
+  const isWebcrack = operation === 'webcrack';
+  const cpuLimitSec = isWebcrack ? Math.min(30, Math.max(20, Math.ceil(wallTimeoutMs / 1000) * 2)) : 5;
+  const maxOldSpaceMb = isWebcrack ? 256 : 128;
   args.push('--dir', '/run', '--ro-bind', process.execPath, '/run/sourcemedic-node',
     '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', ...embedderArgs, '--chdir', '/tmp', '--',
-    '/usr/bin/prlimit', '--as=4294967296', '--cpu=5', '--nofile=64', '--nproc=64', '--fsize=16777216', '--',
-    '/run/sourcemedic-node', '--max-old-space-size=128', '--max-semi-space-size=16', '--disable-wasm-trap-handler',
+    '/usr/bin/prlimit', '--as=4294967296', `--cpu=${cpuLimitSec}`, '--nofile=64', '--nproc=64', '--fsize=16777216', '--',
+    '/run/sourcemedic-node', `--max-old-space-size=${maxOldSpaceMb}`, '--max-semi-space-size=16', '--disable-wasm-trap-handler',
     '/app/src/isolated_execution_worker.mjs');
   const input = JSON.stringify({ operation, payload });
   if (Buffer.byteLength(input) > 16 * 1024 * 1024) throw new Error('isolation_input_too_large');
   const result = spawnSync('/usr/bin/bwrap', args, {
-    input, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: Math.min(30000, Math.max(100, timeoutMs)),
+    input, encoding: 'utf8', env: { PATH: '/usr/bin:/bin' }, timeout: wallTimeoutMs,
     maxBuffer: 16 * 1024 * 1024, killSignal: 'SIGKILL',
   });
   if (result.error || result.status !== 0) {
