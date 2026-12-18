@@ -273,8 +273,9 @@ function runClosure(inputCode, unminMap, level, assetName, tmpDir) {
   const inFile = path.join(tmpDir, `cc_in_${level}.js`);
   const outFile = path.join(tmpDir, `cc_out_${level}.js`);
   const mapFile = `${outFile}.map`;
+  const propMapFile = `${outFile}.propmap`;
   fs.writeFileSync(inFile, closureIn, 'utf8');
-  execFileSync('java', [
+  const ccArgs = [
     '-Xmx768m', '-jar', CLOSURE_JAR,
     '--compilation_level', level,
     '--language_in', 'ECMASCRIPT_NEXT',
@@ -285,12 +286,28 @@ function runClosure(inputCode, unminMap, level, assetName, tmpDir) {
     '--js', inFile,
     '--js_output_file', outFile,
     '--create_source_map', mapFile,
-  ], { stdio: 'pipe', timeout: 45_000 });
+  ];
+  if (level === 'ADVANCED_OPTIMIZATIONS') {
+    ccArgs.push('--property_renaming_report', propMapFile);
+  }
+  execFileSync('java', ccArgs, { stdio: 'pipe', timeout: 45_000 });
   const code = stripSmComment(fs.readFileSync(outFile, 'utf8'));
   const rawMap = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
   rawMap.sources = ['bundle.unmin.js'];
   const composed = remapping([rawMap, { ...unminMap, file: 'bundle.unmin.js' }], () => null);
-  return { code, map: composed };
+  const propMap = {};
+  if (level === 'ADVANCED_OPTIMIZATIONS' && fs.existsSync(propMapFile)) {
+    for (const line of fs.readFileSync(propMapFile, 'utf8').split(/\r?\n/)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const orig = line.slice(0, idx).trim();
+      const mangled = line.slice(idx + 1).trim();
+      if (orig && mangled && orig !== mangled && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(orig) && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(mangled)) {
+        propMap[mangled] = orig;
+      }
+    }
+  }
+  return { code, map: composed, propMap };
 }
 
 function runSwcEs5(unminCode, unminMap) {
@@ -637,13 +654,13 @@ async function processOnePackage(item, outRoot, stats) {
       } catch (e) { stats.errors.push(`${item.slug}:closure_simple:${String(e.message || e).slice(0, 80)}`); }
     }
 
-    // 3. Closure ADVANCED
+    // 3. Closure ADVANCED (includes exact --property_map_output_file prop_map.json!)
     if (built.unminCode.length <= 160_000) {
       try {
         const asset = `${item.slug}.closure-advanced.js`;
-        const { code, map } = runClosure(built.unminCode, built.unminMap, 'ADVANCED_OPTIMIZATIONS', asset, tmpDir);
+        const { code, map, propMap } = runClosure(built.unminCode, built.unminMap, 'ADVANCED_OPTIMIZATIONS', asset, tmpDir);
         const pairs = extractPairsFromMap({ code, map, assetName: asset, repo: item.repo, profile: 'closure_advanced' });
-        saveVariant('closure_advanced', asset, code, pairs);
+        saveVariant('closure_advanced', asset, code, pairs, { propMap });
       } catch (e) { stats.errors.push(`${item.slug}:closure_advanced:${String(e.message || e).slice(0, 80)}`); }
     }
 
