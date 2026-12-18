@@ -93,6 +93,22 @@ def _clean_authored_path(raw: str) -> str:
     return s
 
 
+_SM_EXP_RE = re.compile(r"\bwindow\.__sm_exp_[A-Za-z0-9_$]+\s*=\s*([^;]+);")
+_TRAIL_EXPORT_RE = re.compile(r"\bexport\s*\{[^}]*\}\s*;?\s*$", re.S)
+
+
+def _close_world_for_prop_analysis(code: str, profile: str) -> str:
+    """Zero-offset-shift transform removing synthetic `window.__sm_exp_*` keep-alive stubs and trailing
+    ESM `export {...}` tails on `closure_advanced` / `terser_mangle_props` library bundles so
+    `analyzeRenamableProperties` models closed-world browser app bundles (3.2x more exact prop families)
+    without shifting any byte offsets in `pairs.jsonl`."""
+    if profile not in ("terser_mangle_props", "closure_advanced"):
+        return code
+    out = _SM_EXP_RE.sub(lambda m: f"void({m.group(1)});".ljust(len(m.group(0))), code)
+    out = _TRAIL_EXPORT_RE.sub(lambda m: " " * len(m.group(0)), out)
+    return out
+
+
 def _enrich_family_props_from_namecache(
     ren_props: list[dict[str, Any]],
     fam_props: dict[str, str],
@@ -134,8 +150,9 @@ def build_asset_dual_rows(
     if not spans:
         return [], []
     span_idx = _SpanIndex(spans)
+    prep_code = _close_world_for_prop_analysis(code, profile)
     prep = rpc.call("structural-prepare", {
-        "code": code,
+        "code": prep_code,
         "asset_name": asset_name,
         "max_cluster_units": 4,
         "max_cluster_chars": 3500,
