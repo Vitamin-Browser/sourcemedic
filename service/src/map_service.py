@@ -609,7 +609,7 @@ class MapService:
                         samples = client.sample_json(
                             messages=arch_req["messages"],
                             json_schema=arch_req.get("schema"),
-                            temperature=0.1,
+                            temperature=0.0,
                             max_tokens=2400,
                             num_samples=1,
                         )

@@ -1033,7 +1033,7 @@ function parseJsonLoose(text) {
   return salvageTruncatedArchitectJson(candidate);
 }
 
-async function callArchitectClient(client, messages, { maxTokens = 2048, schema = ARCHITECT_RESPONSE_SCHEMA } = {}) {
+async function callArchitectClient(client, messages, { maxTokens = 2048, schema = ARCHITECT_RESPONSE_SCHEMA, temperature = 0.0 } = {}) {
   if (!client) return '';
   try {
     // Primary path: real SourceMedic `ModelClient` (`OpenAICompatibleClient`, `PiClient`, etc.)
@@ -1041,7 +1041,7 @@ async function callArchitectClient(client, messages, { maxTokens = 2048, schema 
       const samples = await client.sampleJson({
         messages,
         jsonSchema: schema,
-        temperature: 0.1,
+        temperature,
         maxTokens,
         numSamples: 1,
       });
@@ -1060,7 +1060,7 @@ async function callArchitectClient(client, messages, { maxTokens = 2048, schema 
       const samples = await client.sampleManifest({
         messages,
         jsonSchema: schema,
-        temperature: 0.1,
+        temperature,
         maxTokens,
         numSamples: 1,
       });
@@ -1077,18 +1077,18 @@ async function callArchitectClient(client, messages, { maxTokens = 2048, schema 
       const resp = await client.generate(messages, {
         maxTokens,
         max_tokens: maxTokens,
-        temperature: 0.1,
+        temperature,
         jsonSchema: schema,
         responseFormat: { type: 'json_object' },
       });
       return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? resp?.choices?.[0]?.message?.content ?? '');
     }
     if (typeof client.complete === 'function') {
-      const resp = await client.complete(messages, { maxTokens, temperature: 0.1 });
+      const resp = await client.complete(messages, { maxTokens, temperature });
       return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
     }
     if (typeof client.chat === 'function') {
-      const resp = await client.chat(messages, { maxTokens, temperature: 0.1 });
+      const resp = await client.chat(messages, { maxTokens, temperature });
       return typeof resp === 'string' ? resp : String(resp?.text ?? resp?.content ?? '');
     }
   } catch {}

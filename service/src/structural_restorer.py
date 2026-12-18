@@ -1047,7 +1047,7 @@ class StructuralRestorer:
                         samples = self.client.sample_json(
                             messages=arch_req["messages"],
                             json_schema=arch_req.get("schema"),
-                            temperature=0.1,
+                            temperature=self.temperature,
                             max_tokens=eff_max_tokens,
                             num_samples=1,
                         )
