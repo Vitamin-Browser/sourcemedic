@@ -4,7 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
-- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://eeb9ff01-17ac-5259-9b78-6ea9a7258f31:train:0/sampler_weights/athelas-v15d-v13f-kl-rl-step6`).
+- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://dccf7c44-ba10-540c-bc38-c94627a2d8bd:train:0/sampler_weights/athelas-v17b-v15d-prop-kl-rl-step6`).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -23,16 +23,16 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Byte-Exact Valid Map (0 mismatches)** | **42 / 42 (100.0%)** | **42 / 42 (100.0%)** | 36 / 42 (85.7%) | 30 / 42 (71.4%) | **272 / 272 (100.0%)** |
 | **Runtime Load Parity** | **42 / 42 (100.0%)** | — | — | — | — |
-| **Grounded Bindings Renamed** | **95.8%** | 93.7% | 48.4% | 40.6% | 0.0% |
-| **Verified Subtoken F1 (`vF1`)** | **55.9%** *(+9.9 vs base; **60.3% softF1**)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
-| **Exact Identifier Match** | **44.7%** *(+12.4 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
-| **Mangled Property F1 (`propF1`)** | **47.8%** *(55.4% softPropF1, 90.2% cov)* | 31.3% | 0.0% | 0.0% | 0.0% |
-| **Repair Turns Required** | **66** *(2.5× fewer)* | 164 | — | — | 0 |
-| **Mean Wall Time / Timeouts** | **23.7s** *(2.9× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
+| **Grounded Bindings Renamed** | **95.7%** | 93.7% | 48.4% | 40.6% | 0.0% |
+| **Verified Subtoken F1 (`vF1`)** | **55.5%** *(+9.5 vs base; **60.1% softF1**)* | 46.0% *(2.6× / 2.7×)* | 17.9% | 17.3% | 0.0% |
+| **Exact Identifier Match** | **44.8%** *(+12.5 vs base)* | 32.3% *(3.0×–3.1×)* | 10.4% | 10.8% | 0.0% |
+| **Mangled Property F1 (`propF1`)** | **44.2%** *(51.2% softPropF1, **52.5% Terser**, 87.0% cov)* | 31.3% | 0.0% | 0.0% | 0.0% |
+| **Repair Turns Required** | **90** *(1.8× fewer)* | 164 | — | — | 0 |
+| **Mean Wall Time / Timeouts** | **32.2s** *(2.1× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
-- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets):** **51 / 51 (100.0%)** strict-valid, rename-check & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **95.2% renamed**, **54.4% vF1 / 56.7% softF1** (`57.2%` vF1|renamed), **41.2% exact**, **30.9% propF1 / 39.4% unique-family propF1**.
-- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **96.4%** renamed (`2,275 / 2,360`), **45.8%** exact identifier match (`44.0%` family macro), **53.6%** strict micro subtoken F1 (`52.5%` family macro; **52.5%** minified / **53.7%** compiled / **54.9%** obfuscated).
-- **Module Architect (80 unseen cases across held-out repos, incl. Stage-A subsystem grouping):** **`86.25%` valid plan rate** (`+16.25 pp` over Wave 13), **`0.4798` ARI**, **`0.6281` V-measure**, **`45.0%` Path F1**, `22` merges / `77` splits.
+- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets):** **51 / 51 (100.0%)** strict-valid, rename-check & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **95.1% renamed**, **54.5% vF1 / 56.7% softF1** (`57.3%` vF1|renamed), **40.8% exact**, **31.4% propF1** (**`65.1%` Terser**, `43.8%` Closure Advanced) / **38.7% unique-family propF1**.
+- **24-app headless Chrome `/v1/map` parity:** **24 / 24 (100.0%, 0 errors)** runtime parity, **96.1%** renamed (`2,269 / 2,360`), **44.5%** exact identifier match, **52.8%** strict micro subtoken F1.
+- **Module Architect (80 unseen cases across held-out repos, incl. Stage-A subsystem grouping):** **`85.0%` valid plan rate**, **`0.4655` reward**, **`0.4669` ARI**, **`0.6314` V-measure**, **`44.9%` Path F1** (**`38.2%` Dir F1**), `10` merges / `76` splits.
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 
@@ -56,7 +56,7 @@ SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by th
 
 **Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
 
-Athelas-26B is publicly published on Tinker (`tinker://eeb9ff01-17ac-5259-9b78-6ea9a7258f31:train:0/sampler_weights/athelas-v15d-v13f-kl-rl-step6`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+Athelas-26B is publicly published on Tinker (`tinker://dccf7c44-ba10-540c-bc38-c94627a2d8bd:train:0/sampler_weights/athelas-v17b-v15d-prop-kl-rl-step6`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
 
 ```sh
 cd service && npm ci
