@@ -74,6 +74,7 @@ def main() -> None:
     ap.add_argument("--exact-reward-weight", type=float, default=0.55)
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry to eliminate 1-group splits")
+    ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--save-every", type=int, default=8)
     ap.add_argument("--seed", type=int, default=20261218)
@@ -151,7 +152,11 @@ def main() -> None:
 
     svc = tinker.ServiceClient()
     tc = _rl_call_with_retry(
-        lambda: svc.create_training_client_from_state_with_optimizer(args.init_state),
+        lambda: (
+            svc.create_training_client_from_state(args.init_state)
+            if args.fresh_optimizer
+            else svc.create_training_client_from_state_with_optimizer(args.init_state)
+        ),
         timeout=600.0,
         label="v14_resume_state",
     )
