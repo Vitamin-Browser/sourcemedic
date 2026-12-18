@@ -1083,7 +1083,21 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
   // Determine which modules will be renamed, dropped via merge, or replaced via valid >=2-group split
   // so we can pre-seed `usedPaths` with all surviving untouched module paths (preventing collisions
   // when a split child or rename proposes a path already owned by an untouched module).
-  const renamedIds = new Set(Object.keys(plan.rename || {}));
+  // Normalize any degenerate 1-group split entries into effective renames so production
+  // callers preserve the model's semantic path & summary instead of dropping them on the floor.
+  const effectiveRename = { ...(plan.rename || {}) };
+  for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
+    if (sp && typeof sp === 'object' && typeof sp.mod_id === 'string' && Array.isArray(sp.groups) && sp.groups.length === 1) {
+      const grp = sp.groups[0];
+      if (grp && typeof grp.path === 'string' && grp.path.trim() && !effectiveRename[sp.mod_id]) {
+        effectiveRename[sp.mod_id] = {
+          path: grp.path,
+          ...(typeof grp.summary === 'string' && grp.summary.trim() ? { summary: grp.summary } : {}),
+        };
+      }
+    }
+  }
+  const renamedIds = new Set(Object.keys(effectiveRename));
   const droppedIds = new Set(
     (Array.isArray(plan.merge) ? plan.merge : [])
       .filter((pair) => Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1])
@@ -1099,7 +1113,7 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       if (mod.path) usedPaths.add(sanitizeModulePath(mod.path, { ext }));
     }
   }
-  for (const [mid, info] of Object.entries(plan.rename || {})) {
+  for (const [mid, info] of Object.entries(effectiveRename)) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
     // If this module will be split into >= 2 new modules below, don't burn its proposed path in

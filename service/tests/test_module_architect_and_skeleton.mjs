@@ -534,4 +534,17 @@ test('applyArchitectPlan prevents duplicate paths against untouched modules, Sta
   const famA = propInfo.families.find((f) => f.key === 'a');
   assert.ok(famA, 'expected mangled webpack export family `a`');
   assert.match(famA.sample, /exports c: function c\(x,y\)/, `expected target snippet in sample, got: ${famA.sample}`);
+
+  // 4. Degenerate 1-group split entries normalize into renames in production applyArchitectPlan.
+  const folded = applyArchitectPlan([
+    { id: 'mod_0', path: 'src/part-1.js', summary: 'Part 1.', unitIds: ['u0', 'u1'] },
+    { id: 'mod_1', path: 'src/part-2.js', summary: 'Part 2.', unitIds: ['u2', 'u3'] },
+  ], {
+    rename: { mod_0: { path: 'src/toast.js', summary: 'Toast state machine.' } },
+    merge: [],
+    split: [{ mod_id: 'mod_1', groups: [{ path: 'src/region.js', summary: 'Toast region container.', unit_ids: ['u2', 'u3'] }] }],
+  }, { ext: '.js' });
+  assert.equal(folded.length, 2);
+  assert.equal(folded.find((m) => m.id === 'mod_1')?.path, 'src/region.js');
+  assert.equal(folded.find((m) => m.id === 'mod_1')?.summary, 'Toast region container.');
 });
