@@ -392,8 +392,14 @@ def main() -> None:
                 timeout=360.0,
                 label=f"save_{cname}",
             ).path
-            saved_checkpoints.append({"step": step, "sampler_uri": samp_uri})
-            print(json.dumps({"event": "saved_sampler", "name": cname, "uri": samp_uri}), flush=True)
+            st_name = f"{args.prefix}-step{step}-state"
+            st_uri = _rl_call_with_retry(
+                lambda c=st_name: tc.save_state(name=c),
+                timeout=360.0,
+                label=f"save_{st_name}",
+            ).path
+            saved_checkpoints.append({"step": step, "sampler_uri": samp_uri, "state_uri": st_uri})
+            print(json.dumps({"event": "saved_checkpoint", "name": cname, "sampler_uri": samp_uri, "state_uri": st_uri}), flush=True)
 
     state_uri = _rl_call_with_retry(
         lambda: tc.save_state(name=f"{args.prefix}-state"),
