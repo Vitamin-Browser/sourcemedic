@@ -93,18 +93,27 @@ def _clean_authored_path(raw: str) -> str:
     return s
 
 
-_SM_EXP_RE = re.compile(r"\bwindow\.__sm_exp_[A-Za-z0-9_$]+\s*=\s*([^;]+);")
+_SM_EXP_LHS_RE = re.compile(r"\bwindow\.__sm_exp_[A-Za-z0-9_$]+\s*=")
 _TRAIL_EXPORT_RE = re.compile(r"\bexport\s*\{[^}]*\}\s*;?\s*$", re.S)
 
 
 def _close_world_for_prop_analysis(code: str, profile: str) -> str:
     """Zero-offset-shift transform removing synthetic `window.__sm_exp_*` keep-alive stubs and trailing
     ESM `export {...}` tails on `closure_advanced` / `terser_mangle_props` library bundles so
-    `analyzeRenamableProperties` models closed-world browser app bundles (3.2x more exact prop families)
-    without shifting any byte offsets in `pairs.jsonl`."""
+    `analyzeRenamableProperties` models closed-world browser app bundles without shifting any byte
+    offsets in `pairs.jsonl`. Replacing only the LHS (`window.__sm_exp_*=` -> `var _kN=` padded to
+    identical length) preserves valid syntax even when Closure inlines multi-statement functions."""
     if profile not in ("terser_mangle_props", "closure_advanced"):
         return code
-    out = _SM_EXP_RE.sub(lambda m: f"void({m.group(1)});".ljust(len(m.group(0))), code)
+    counter = [0]
+
+    def _lhs_repl(m: re.Match[str]) -> str:
+        counter[0] += 1
+        stub = f"var _k{counter[0]}="
+        raw = m.group(0)
+        return stub.ljust(len(raw)) if len(stub) <= len(raw) else raw
+
+    out = _SM_EXP_LHS_RE.sub(_lhs_repl, code)
     out = _TRAIL_EXPORT_RE.sub(lambda m: " " * len(m.group(0)), out)
     return out
 
