@@ -73,6 +73,7 @@ def main() -> None:
     ap.add_argument("--max-prompt-tokens", type=int, default=14000)
     ap.add_argument("--exact-reward-weight", type=float, default=0.55)
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
+    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry to eliminate 1-group splits")
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--save-every", type=int, default=8)
     ap.add_argument("--seed", type=int, default=20261218)
@@ -272,6 +273,10 @@ def main() -> None:
                     "sub_gt_dirs": r.get("sub_gt_dirs") or {},
                 })
         arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
+        if args.split_invalid_penalty > 0.0:
+            for g in arch_grades:
+                if not g.get("valid") and g.get("reason") == "invalid_split_entry":
+                    g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
 
         # Collect & grade Phase-2 Cluster rollouts
         pending_items: list[tuple[str, Any, list[int], list[float], float]] = []
