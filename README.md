@@ -4,7 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
-- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://930d3fa7-2b90-58b4-9ec3-c264a0f2aeeb:train:0/sampler_weights/athelas-v26b-balanced-5050-rl-step4`).
+- **Athelas-26B open model:** Fine-tuned LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://cffe1ed8-5604-5912-b72a-3ef9baf2c574:train:0/sampler_weights/athelas-v27-prop-spa-5050-rl-step6`).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -56,7 +56,7 @@ SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by th
 
 **Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
 
-Athelas-26B is publicly published on Tinker (`tinker://930d3fa7-2b90-58b4-9ec3-c264a0f2aeeb:train:0/sampler_weights/athelas-v26b-balanced-5050-rl-step4`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+Athelas-26B is publicly published on Tinker (`tinker://cffe1ed8-5604-5912-b72a-3ef9baf2c574:train:0/sampler_weights/athelas-v27-prop-spa-5050-rl-step6`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
 
 ```sh
 cd service && npm ci
