@@ -406,6 +406,7 @@ def score_cluster_rollout(
     return_assessments: bool = False,
     soft_reward_weight: float = 0.50,
     exact_reward_weight: float = 0.45,
+    local_cov_weight: float = 0.30,
 ) -> dict[str, Any]:
     """Compute a dense, verifier-grounded reward in `[-1.0, +2.0]` using production `structural-verify-unit`."""
     parsed, ok = parse_cluster_json(raw_text)
@@ -687,6 +688,7 @@ def score_cluster_rollout(
 
     has_any_pred_props = bool(pred_family_props) or any(bool((a.get("prop_proposals") or {})) for a in assessments.values())
     empty_prop_penalty = 0.45 if (has_gold_props and not has_any_pred_props) else 0.0
+    empty_local_penalty = 0.35 if (has_gold_locals and float(local_cov_weight) > 0.30 and mean_local_cov < 0.05) else 0.0
     exact_match_rate = sum(exact_hits) / len(exact_hits) if exact_hits else 0.0
     verbose_rate = min(1.0, verbose_hits / max(1, len(exact_hits)))
     disambig_leak_rate = disambig_leak_hits / total
@@ -696,7 +698,7 @@ def score_cluster_rollout(
         1.10 * mean_tier
         + 0.55 * blended_name_f1
         + float(exact_reward_weight) * exact_match_rate
-        + (0.75 * blended_local_f1 + 0.30 * mean_local_cov if has_gold_locals else 0.0)
+        + (0.75 * blended_local_f1 + float(local_cov_weight) * mean_local_cov - empty_local_penalty if has_gold_locals else 0.0)
         + (1.65 * blended_prop_f1 + 0.35 * prop_exact_rate + 0.25 * prop_cov_rate if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate

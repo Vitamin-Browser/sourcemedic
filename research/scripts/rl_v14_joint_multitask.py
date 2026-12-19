@@ -73,6 +73,8 @@ def main() -> None:
     ap.add_argument("--max-prompt-tokens", type=int, default=14000)
     ap.add_argument("--exact-reward-weight", type=float, default=0.55)
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
+    ap.add_argument("--local-cov-weight", type=float, default=0.30, help="Reward weight on local/param rename_coverage (bump to ~0.60 to cure empty_renames)")
+    ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry to eliminate 1-group splits")
     ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
@@ -125,9 +127,10 @@ def main() -> None:
                 r["assistant_target"],
                 r,
                 rpc=rpc,
-                allow_tested=True,
+                allow_tested=not args.no_allow_tested,
                 soft_reward_weight=args.soft_reward_weight,
                 exact_reward_weight=args.exact_reward_weight,
+                local_cov_weight=args.local_cov_weight,
             )["reward"]
             for r in cluster_rows[:4]
         ]
@@ -306,6 +309,7 @@ def main() -> None:
         c_rewards: list[float] = []
         c_proven: list[float] = []
         c_prop_f1s: list[float] = []
+        c_local_covs: list[float] = []
         for r, pmi, fut in cluster_jobs:
             try:
                 resp = fut.result(timeout=480.0)
@@ -319,10 +323,11 @@ def main() -> None:
                     txt,
                     r,
                     rpc=rpc,
-                    allow_tested=True,
+                    allow_tested=not args.no_allow_tested,
                     return_assessments=False,
                     soft_reward_weight=args.soft_reward_weight,
                     exact_reward_weight=args.exact_reward_weight,
+                    local_cov_weight=args.local_cov_weight,
                 )
                 for txt in raws
             ]
@@ -330,6 +335,7 @@ def main() -> None:
             c_rewards.extend(rs)
             c_proven.extend([float(s["proven_tested_frac"]) for s in scored])
             c_prop_f1s.extend([float(s["prop_f1"]) for s in scored if s.get("has_gold_props")])
+            c_local_covs.extend([float(s["local_cov"]) for s in scored if s.get("has_gold_locals")])
             mean_r = sum(rs) / max(1, len(rs))
             std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rs) / max(1, len(rs)))
             if std_r < 1e-4:
@@ -388,6 +394,7 @@ def main() -> None:
             "cluster_reward": round(sum(c_rewards) / max(1, len(c_rewards)), 4),
             "cluster_proven": round(sum(c_proven) / max(1, len(c_proven)), 4),
             "cluster_prop_f1": round(sum(c_prop_f1s) / max(1, len(c_prop_f1s)), 4) if c_prop_f1s else None,
+            "cluster_local_cov": round(sum(c_local_covs) / max(1, len(c_local_covs)), 4) if c_local_covs else None,
             "mean_kl": round(sum(kl_vals) / max(1, len(kl_vals)), 4),
             "elapsed_s": round(time.monotonic() - t0, 1),
         }

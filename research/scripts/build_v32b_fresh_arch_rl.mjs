@@ -756,19 +756,27 @@ for (const rel of ['.local/bench-v2-corpus', '.local/wide-bench-corpus', '.local
   }
 }
 
-// Exclude ALL repos already used in ANY existing architect-v1 file so every prompt is 100% fresh!
+// Exclude ALL repos already used in ANY existing architect-v1 file OR extra exclude files so every prompt is 100% fresh!
 const usedArchBuckets = new Set();
 const archV1Dir = path.join(REPO_ROOT, '.local', 'sourcemedic-architect-v1');
+const excludeFiles = [];
 if (fs.existsSync(archV1Dir)) {
   for (const fn of fs.readdirSync(archV1Dir)) {
-    if (!fn.endsWith('.jsonl')) continue;
-    for (const l of fs.readFileSync(path.join(archV1Dir, fn), 'utf8').split('\n')) {
-      if (!l.trim()) continue;
-      try {
-        const r = JSON.parse(l);
-        if (r.repo) usedArchBuckets.add(canonicalRepoBucket(r.repo));
-      } catch {}
-    }
+    if (fn.endsWith('.jsonl')) excludeFiles.push(path.join(archV1Dir, fn));
+  }
+}
+for (const extra of String(process.env.EXTRA_EXCLUDE_ARCH_FILES || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+  const full = path.resolve(REPO_ROOT, extra);
+  if (fs.existsSync(full)) excludeFiles.push(full);
+}
+for (const fp of excludeFiles) {
+  for (const l of fs.readFileSync(fp, 'utf8').split('\n')) {
+    if (!l.trim()) continue;
+    try {
+      const r = JSON.parse(l);
+      if (r.repo) usedArchBuckets.add(canonicalRepoBucket(r.repo));
+      if (r.bundle_stem) usedArchBuckets.add(canonicalRepoBucket(r.bundle_stem));
+    } catch {}
   }
 }
 
