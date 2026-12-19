@@ -213,17 +213,20 @@ def main() -> None:
         arch_batch = arch_stream[arch_cursor : arch_cursor + args.arch_batch_size]
         arch_cursor += len(arch_batch)
 
-        want_prop = min(len(prop_stream) - prop_cursor, max(1, round(args.cluster_batch_size * args.prop_batch_fraction)))
-        want_other = min(len(other_cluster_stream) - other_cursor, args.cluster_batch_size - want_prop)
-        if want_prop + want_other < args.cluster_batch_size:
-            extra_p = min(len(prop_stream) - prop_cursor - want_prop, args.cluster_batch_size - want_prop - want_other)
-            want_prop += max(0, extra_p)
-        if want_prop + want_other < args.cluster_batch_size:
-            extra_o = min(len(other_cluster_stream) - other_cursor - want_other, args.cluster_batch_size - want_prop - want_other)
-            want_other += max(0, extra_o)
-        cluster_batch = prop_stream[prop_cursor : prop_cursor + want_prop] + other_cluster_stream[other_cursor : other_cursor + want_other]
-        prop_cursor += want_prop
-        other_cursor += want_other
+        if args.cluster_batch_size <= 0:
+            cluster_batch = []
+        else:
+            want_prop = min(len(prop_stream) - prop_cursor, max(1, round(args.cluster_batch_size * args.prop_batch_fraction)))
+            want_other = min(len(other_cluster_stream) - other_cursor, args.cluster_batch_size - want_prop)
+            if want_prop + want_other < args.cluster_batch_size:
+                extra_p = min(len(prop_stream) - prop_cursor - want_prop, args.cluster_batch_size - want_prop - want_other)
+                want_prop += max(0, extra_p)
+            if want_prop + want_other < args.cluster_batch_size:
+                extra_o = min(len(other_cluster_stream) - other_cursor - want_other, args.cluster_batch_size - want_prop - want_other)
+                want_other += max(0, extra_o)
+            cluster_batch = prop_stream[prop_cursor : prop_cursor + want_prop] + other_cluster_stream[other_cursor : other_cursor + want_other]
+            prop_cursor += want_prop
+            other_cursor += want_other
 
         if not arch_batch and not cluster_batch:
             print(json.dumps({"event": "streams_exhausted", "step": step}), flush=True)
