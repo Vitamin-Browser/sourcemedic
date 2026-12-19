@@ -78,6 +78,7 @@ def main() -> None:
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--save-every", type=int, default=8)
     ap.add_argument("--seed", type=int, default=20261218)
+    ap.add_argument("--max-arch-chars", type=int, default=80000)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
     args = ap.parse_args()
@@ -89,7 +90,7 @@ def main() -> None:
         arch_rows = [json.loads(line) for line in fh if line.strip()]
     arch_rows = [
         r for r in arch_rows
-        if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= 28000
+        if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= args.max_arch_chars
     ]
     with args.cluster_rl.open("r", encoding="utf-8") as fh:
         cluster_rows = [json.loads(line) for line in fh if line.strip()]
