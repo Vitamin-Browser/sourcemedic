@@ -274,7 +274,24 @@ class StructuralRestorer:
             return [{"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}]
         out: list[dict[str, Any]] = []
         for s in (samples or []):
-            parsed = s.get("parsed") if isinstance(s.get("parsed"), dict) else {}
+            raw_parsed = s.get("parsed") if isinstance(s.get("parsed"), dict) else {}
+            parsed = dict(raw_parsed)
+            for dict_key in ("units", "property_names", "callee_hints", "type_names"):
+                val = parsed.get(dict_key)
+                if val is not None and not isinstance(val, dict):
+                    parsed[dict_key] = {}
+            if isinstance(parsed.get("units"), dict):
+                clean_units: dict[str, Any] = {}
+                for uk, uv in parsed["units"].items():
+                    if isinstance(uv, dict):
+                        u_copy = dict(uv)
+                        for sub_key in ("renames", "prop_renames"):
+                            if u_copy.get(sub_key) is not None and not isinstance(u_copy.get(sub_key), dict):
+                                u_copy[sub_key] = {}
+                        clean_units[uk] = u_copy
+                    else:
+                        clean_units[uk] = uv
+                parsed["units"] = clean_units
             out.append({
                 "parsed": parsed,
                 "raw": str(s.get("raw") or json.dumps(parsed)),
