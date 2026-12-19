@@ -147,7 +147,7 @@ try {
       + "export function formatBytes(bytes, digits = 1) { let size = bytes; let unit = 0; while (size >= 1024 && unit < UNITS.length - 1) { size /= 1024; unit++; } return size.toFixed(unit ? digits : 0) + ' ' + UNITS[unit]; }\n"
       + "export function padLeft(text, width, fill = ' ') { let out = String(text); while (out.length < width) out = fill + out; return out; }\n");
     const index = path.join(tmp, 'libs.jsonl.gz');
-    execFileSync(process.execPath, ['scripts/build_library_index.mjs', '-o', index, '--quick', '--package', pkg], { cwd: SERVICE, stdio: 'ignore' });
+    execFileSync(process.execPath, ['scripts/build_library_index.mjs', '-o', index, '--quick', '--min-free-mb', '0', '--package', pkg], { cwd: SERVICE, stdio: 'ignore' });
     fs.writeFileSync(path.join(tmp, 'main.js'), "import { formatBytes, padLeft } from 'tiny-fmt';\nfunction a(b){return b+1}\nconsole.log(padLeft(formatBytes(a(2048)), 12));\n");
     const { buildSync } = await import('esbuild');
     const built = buildSync({ entryPoints: [path.join(tmp, 'main.js')], bundle: true, minify: true, format: 'iife', target: 'es2015', write: false, absWorkingDir: tmp }).outputFiles[0].text;

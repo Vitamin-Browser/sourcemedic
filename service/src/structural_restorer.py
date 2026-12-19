@@ -54,6 +54,118 @@ def tier_of(assessment: dict[str, Any]) -> str:
 IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 MAX_CONNECTED = 60
 
+_DISAMBIG_RE = re.compile(r"^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$")
+_MINIFIED_RE = re.compile(
+    r"^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$",
+    re.IGNORECASE,
+)
+_JSCONFUSER_GIBBERISH_RE = re.compile(
+    r"^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))"
+)
+
+_WEBPACK_RUNTIME_GUARD_RES = (
+    re.compile(r"\b(?:__webpack_require__|__webpack_modules__|__webpack_module_cache__|__webpack_exports__|webpackChunk[A-Za-z0-9_$]*)\b"),
+    re.compile(r"\bObject\.defineProperty\s*\([^)]*['\"]__esModule['\"]"),
+    re.compile(r"\bObject\.defineProperty\s*\(\s*(?:exports\b|[A-Za-z_$][A-Za-z0-9_$]*\.exports\b)"),
+    re.compile(r"\bObject\.defineProperty\s*\([^;]*(?:\benumerable\s*:\s*(?:true|!0)\b[^;]*\bget\s*:|\bget\s*:[^;]*\benumerable\s*:\s*(?:true|!0)\b)"),
+    re.compile(r"\bObject\.defineProperty\s*\([^;]*\bSymbol\.toStringTag\b[^;]*['\"]Module['\"]"),
+    re.compile(r"\{\s*exports\s*:\s*\{\s*\}\s*\}[\s\S]*?\.exports\b"),
+)
+
+_HARD_CLUSTER_OBF_RES = (
+    re.compile(r"\b_0x[0-9a-f]{3,}\b", re.IGNORECASE),
+    re.compile(r"\bwhile\s*\(\s*(?:true|!0|1)\s*\)\s*\{[\s\S]{0,160}\bswitch\s*\("),
+    re.compile(r"\.split\(\s*['\"]\|['\"]\s*\)"),
+)
+
+
+def _is_minified_or_obf(name: str) -> bool:
+    return bool(_MINIFIED_RE.match(name) or _JSCONFUSER_GIBBERISH_RE.match(name))
+
+
+def _parse_positive_int_env(name: str, default: int = 1) -> int:
+    raw = str(os.environ.get(name) or "").strip()
+    if not raw:
+        return max(1, int(default))
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return max(1, int(default))
+
+
+def is_webpack_runtime_or_export_getter(code: str | None) -> bool:
+    """Return True if a unit looks like webpack runtime / export-getter plumbing.
+
+    Differential fuzzing (`tested` tier) is disallowed on these units because subtle
+    descriptor/cache/export-getter mutations can pass unit-level fuzzing yet break
+    whole-bundle module loading in Chrome. Require formal proof (`proven` tier) or
+    fall back cleanly.
+    """
+    if not isinstance(code, str) or not code:
+        return False
+    return any(rx.search(code) for rx in _WEBPACK_RUNTIME_GUARD_RES)
+
+
+def is_hard_or_obfuscated_cluster(pack: dict[str, Any] | None, *, deobfuscated: bool = False) -> bool:
+    """Return True when a cluster warrants Best-of-N verifier consensus sampling."""
+    if deobfuscated:
+        return True
+    if not isinstance(pack, dict):
+        return False
+    total_bindings = 0
+    minified_bindings = 0
+    gibberish_bindings = 0
+    for u in pack.get("units") or []:
+        if not isinstance(u, dict):
+            continue
+        code = str(u.get("code") or "")
+        if code and any(rx.search(code) for rx in _HARD_CLUSTER_OBF_RES):
+            return True
+        uid = str(u.get("unit_id") or "")
+        ids = u.get("identifiers") if isinstance(u.get("identifiers"), dict) else {}
+        own = ids.get("own")
+        if own and "__top_" not in uid:
+            s_own = str(own)
+            total_bindings += 1
+            if _JSCONFUSER_GIBBERISH_RE.match(s_own):
+                gibberish_bindings += 1
+            if _is_minified_or_obf(s_own) or _DISAMBIG_RE.match(s_own):
+                minified_bindings += 1
+        for b in ids.get("ordered_bindings") or []:
+            if not isinstance(b, dict) or not b.get("id"):
+                continue
+            bid = str(b["id"])
+            total_bindings += 1
+            if _JSCONFUSER_GIBBERISH_RE.match(bid):
+                gibberish_bindings += 1
+            if _is_minified_or_obf(bid) or _DISAMBIG_RE.match(bid):
+                minified_bindings += 1
+    if gibberish_bindings >= 2:
+        return True
+    if minified_bindings >= 10:
+        return True
+    if minified_bindings >= 6 and total_bindings > 0 and (minified_bindings / total_bindings) >= 0.70:
+        return True
+    renamable_props = [p for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")]
+    if len(renamable_props) >= 4 and minified_bindings >= 4:
+        return True
+    return False
+
+
+def cluster_sample_count(
+    pack: dict[str, Any] | None,
+    *,
+    deobfuscated: bool = False,
+    consensus_n: int = 1,
+    hard_cluster_samples: int = 1,
+) -> int:
+    """Compute effective sample count for a cluster given global and hard-cluster settings."""
+    base = max(1, int(consensus_n))
+    hard = max(1, int(hard_cluster_samples))
+    if hard > base and is_hard_or_obfuscated_cluster(pack, deobfuscated=deobfuscated):
+        return hard
+    return base
+
 
 def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any] | None = None,
                     screenshot_path: str | None = None, screenshot_data_url: str | None = None,
@@ -349,11 +461,12 @@ class StructuralRestorer:
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "missing", "message": message}],
                     "feedback": f"### {unit['unit_id']} (original)\n- {message}"}
+        disallow_tested = is_webpack_runtime_or_export_getter(original) or is_webpack_runtime_or_export_getter(cand_code)
         req: dict[str, Any] = {
             "unit_id": unit["unit_id"],
             "orig_code": original,
             "cand_code": cand_code,
-            "allow_tested": self.allow_tested,
+            "allow_tested": bool(self.allow_tested and not disallow_tested),
             "allow_unused_param_renames": bool(allow_unused_param_renames),
         }
         if renamable_keys is not None:
@@ -363,6 +476,19 @@ class StructuralRestorer:
             return {"tier": "original", "code": original, "verified_code": original, "own_renames": {}, "callee_proposals": {},
                     "local_renames": {}, "rejected_names": {}, "issues": [{"kind": "internal", "message": str(v.get("error"))}],
                     "feedback": ""}
+        if disallow_tested and tier_of(v) == "tested":
+            fallback_code = v.get("verified_code") if isinstance(v.get("verified_code"), str) and v.get("verified_code") and v.get("verified_code") != v.get("code") else original
+            has_names = bool(
+                v.get("local_renames") or v.get("own_renames") or v.get("callee_proposals") or v.get("prop_proposals")
+            )
+            v = {
+                **v,
+                "tier": "names_only" if has_names else "original",
+                "proof": None,
+                "code": fallback_code,
+                "verified_code": fallback_code,
+            }
+            v.pop("tested", None)
         v["summary"] = candidate.get("summary") if isinstance(candidate, dict) else None
         return v
 
@@ -1579,19 +1705,27 @@ class StructuralRestorer:
                     best_name = cand
             return best_name
 
-        consensus_n = max(1, int(os.environ.get("SOURCEMEDIC_CONSENSUS_N") or 1))
+        consensus_n = _parse_positive_int_env("SOURCEMEDIC_CONSENSUS_N", 1)
+        hard_cluster_samples = _parse_positive_int_env("SOURCEMEDIC_HARD_CLUSTER_SAMPLES", 1)
         consensus_temp = float(os.environ.get("SOURCEMEDIC_CONSENSUS_TEMP") or 0.50)
+        asset_deobfuscated = bool(prep.get("deobfuscated"))
 
         def process_cluster(cid: str, pack: dict[str, Any]) -> dict[str, Any]:
             units = pack["units"]
             unit_ids = [u["unit_id"] for u in units]
             c_mode = self._effective_cluster_mode(pack)
             messages = build_cluster_messages(pack, mode=c_mode)
-            if consensus_n > 1:
+            effective_samples = cluster_sample_count(
+                pack,
+                deobfuscated=asset_deobfuscated,
+                consensus_n=consensus_n,
+                hard_cluster_samples=hard_cluster_samples,
+            )
+            if effective_samples > 1:
                 # Sample 1 greedy anchor + (N-1) batched low-temp draws concurrently for subtoken-medoid consensus
                 with ThreadPoolExecutor(max_workers=2) as cpool:
                     f_greedy = cpool.submit(self._sample_many, messages, unit_ids, pack, screenshot_path, mode=c_mode, temperature=0.0, num_samples=1)
-                    f_div = cpool.submit(self._sample_many, messages, unit_ids, pack, screenshot_path, mode=c_mode, temperature=consensus_temp, num_samples=consensus_n - 1)
+                    f_div = cpool.submit(self._sample_many, messages, unit_ids, pack, screenshot_path, mode=c_mode, temperature=consensus_temp, num_samples=effective_samples - 1)
                     all_samples = f_greedy.result() + f_div.result()
                 sample = all_samples[0]
                 local_calls = 2
@@ -1670,6 +1804,8 @@ class StructuralRestorer:
                             assessed[uid] = cons_a
                         elif best_single is not assessed[uid]:
                             assessed[uid] = best_single
+                    elif len(top_a) == 1 and top_a[0] is not assessed[uid]:
+                        assessed[uid] = top_a[0]
                 # Consensus over cluster-level `property_names` and `callee_hints`
                 prop_votes: dict[str, list[str]] = {}
                 for s_item in all_samples:
@@ -1689,13 +1825,6 @@ class StructuralRestorer:
                     parsed["callee_hints"] = {csym: _consensus_pick(vs) for csym, vs in callee_votes_map.items()}
 
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
-
-            _DISAMBIG_RE = re.compile(r"^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$")
-            _MINIFIED_RE = re.compile(r"^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$", re.IGNORECASE)
-            _JSCONFUSER_GIBBERISH_RE = re.compile(r"^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))")
-
-            def _is_minified_or_obf(name: str) -> bool:
-                return bool(_MINIFIED_RE.match(name) or _JSCONFUSER_GIBBERISH_RE.match(name))
 
             def _missed_minified(uid: str, a: dict[str, Any]) -> tuple[list[str], list[str], int]:
                 """Return (all_missed_minified, leaked_disambig_ids, total_minified_bindings) for a unit."""

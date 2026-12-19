@@ -219,6 +219,79 @@ const DISAMBIG_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$/u;
 const MINIFIED_RE = /^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$/iu;
 const JSCONFUSER_GIBBERISH_RE = /^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))/u;
 const isMinifiedOrObf = (name) => MINIFIED_RE.test(name) || JSCONFUSER_GIBBERISH_RE.test(name);
+
+const WEBPACK_RUNTIME_GUARD_RES = [
+  /\b(?:__webpack_require__|__webpack_modules__|__webpack_module_cache__|__webpack_exports__|webpackChunk[A-Za-z0-9_$]*)\b/,
+  /\bObject\.defineProperty\s*\([^)]*['"]__esModule['"]/,
+  /\bObject\.defineProperty\s*\(\s*(?:exports\b|[A-Za-z_$][A-Za-z0-9_$]*\.exports\b)/,
+  /\bObject\.defineProperty\s*\([^;]*(?:\benumerable\s*:\s*(?:true|!0)\b[^;]*\bget\s*:|\bget\s*:[^;]*\benumerable\s*:\s*(?:true|!0)\b)/,
+  /\bObject\.defineProperty\s*\([^;]*\bSymbol\.toStringTag\b[^;]*['"]Module['"]/,
+  /\{\s*exports\s*:\s*\{\s*\}\s*\}[\s\S]*?\.exports\b/,
+];
+
+const HARD_CLUSTER_OBF_RES = [
+  /\b_0x[0-9a-f]{3,}\b/i,
+  /\bwhile\s*\(\s*(?:true|!0|1)\s*\)\s*\{[\s\S]{0,160}\bswitch\s*\(/,
+  /\.split\(\s*['"]\|['"]\s*\)/,
+];
+
+function parsePositiveIntEnv(name, fallback = 1) {
+  const raw = pyStrip(strOrEmpty(process.env[name]));
+  if (!raw) return Math.max(1, pyInt(fallback));
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && String(parsed) === raw.replace(/^\+/, '') ? Math.max(1, parsed) : Math.max(1, pyInt(fallback));
+}
+
+/** Return true if a unit looks like webpack runtime / export-getter plumbing where `tested`-tier
+ * differential fuzzing is unsafe and formal proof (`proven` tier) must be required instead. */
+export function isWebpackRuntimeOrExportGetter(code) {
+  if (!isStr(code) || !code) return false;
+  return WEBPACK_RUNTIME_GUARD_RES.some((rx) => rx.test(code));
+}
+
+/** Return true when a cluster warrants Best-of-N verifier consensus sampling. */
+export function isHardOrObfuscatedCluster(pack, { deobfuscated = false } = {}) {
+  if (deobfuscated) return true;
+  if (!isDict(pack)) return false;
+  let totalBindings = 0;
+  let minifiedBindings = 0;
+  let gibberishBindings = 0;
+  for (const u of listOr(own(pack, 'units'))) {
+    if (!isDict(u)) continue;
+    const code = strOrEmpty(own(u, 'code'));
+    if (code && HARD_CLUSTER_OBF_RES.some((rx) => rx.test(code))) return true;
+    const uid = strOrEmpty(own(u, 'unit_id'));
+    const ids = dictOr(own(u, 'identifiers'));
+    const ownName = own(ids, 'own');
+    if (truthy(ownName) && !uid.includes('__top_')) {
+      const sOwn = pyStr(ownName);
+      totalBindings += 1;
+      if (JSCONFUSER_GIBBERISH_RE.test(sOwn)) gibberishBindings += 1;
+      if (isMinifiedOrObf(sOwn) || DISAMBIG_RE.test(sOwn)) minifiedBindings += 1;
+    }
+    for (const b of listOr(own(ids, 'ordered_bindings'))) {
+      if (!isDict(b) || !truthy(own(b, 'id'))) continue;
+      const bid = pyStr(b.id);
+      totalBindings += 1;
+      if (JSCONFUSER_GIBBERISH_RE.test(bid)) gibberishBindings += 1;
+      if (isMinifiedOrObf(bid) || DISAMBIG_RE.test(bid)) minifiedBindings += 1;
+    }
+  }
+  if (gibberishBindings >= 2) return true;
+  if (minifiedBindings >= 10) return true;
+  if (minifiedBindings >= 6 && totalBindings > 0 && (minifiedBindings / totalBindings) >= 0.70) return true;
+  const renamableProps = listOr(own(pack, 'renamable_properties')).filter((p) => isDict(p) && truthy(own(p, 'key')));
+  if (renamableProps.length >= 4 && minifiedBindings >= 4) return true;
+  return false;
+}
+
+/** Compute effective sample count for a cluster given global and hard-cluster settings. */
+export function clusterSampleCount(pack, { deobfuscated = false, consensusN = 1, hardClusterSamples = 1 } = {}) {
+  const base = Math.max(1, pyInt(consensusN));
+  const hard = Math.max(1, pyInt(hardClusterSamples));
+  if (hard > base && isHardOrObfuscatedCluster(pack, { deobfuscated })) return hard;
+  return base;
+}
 const WHOLE_CLASS_RE = new RegExp(`^(?:export\\s+(?:default\\s+)?)?(?:class\\s+(?!__SM_Class__(?![${W}]))|[A-Za-z_$][${W}$]*\\s*=\\s*(?:new\\s+)?class(?![${W}]))`, 'u');
 
 const GENERIC_UNIT_NAMES = new Set([
@@ -381,16 +454,33 @@ export class StructuralRestorer {
         feedback: `### ${pyStr(unit.unit_id)} (original)\n- ${message}`,
       };
     }
+    const disallowTested = isWebpackRuntimeOrExportGetter(original) || isWebpackRuntimeOrExportGetter(candCode);
     const req = {
       unit_id: unit.unit_id,
       orig_code: original,
       cand_code: candCode,
-      allow_tested: this.allowTested,
+      allow_tested: Boolean(this.allowTested && !disallowTested),
       allow_unused_param_renames: allowUnused,
     };
     if (renamableKeys !== null) req.renamable_keys = renamableKeys;
-    const v = await this.rpc.call('structural-verify-unit', req);
+    let v = await this.rpc.call('structural-verify-unit', req);
     if (!truthy(own(v, 'ok'))) return internalFailure(v);
+    if (disallowTested && tierOf(v) === 'tested') {
+      const vc = own(v, 'verified_code');
+      const fallbackCode = (isStr(vc) && vc && vc !== own(v, 'code')) ? vc : original;
+      const hasNames = Boolean(
+        truthy(own(v, 'local_renames')) || truthy(own(v, 'own_renames'))
+        || truthy(own(v, 'callee_proposals')) || truthy(own(v, 'prop_proposals')),
+      );
+      v = {
+        ...v,
+        tier: hasNames ? 'names_only' : 'original',
+        proof: null,
+        code: fallbackCode,
+        verified_code: fallbackCode,
+      };
+      delete v.tested;
+    }
     v.summary = isDict(candidate) ? (own(candidate, 'summary') ?? null) : null;
     return v;
   }
@@ -1509,24 +1599,31 @@ export class StructuralRestorer {
       }
     }
 
-    const consensusN = Math.max(1, pyInt(or(process.env.SOURCEMEDIC_CONSENSUS_N, 1)));
+    const consensusN = parsePositiveIntEnv('SOURCEMEDIC_CONSENSUS_N', 1);
+    const hardClusterSamples = parsePositiveIntEnv('SOURCEMEDIC_HARD_CLUSTER_SAMPLES', 1);
     const consensusTemp = pyFloatOf(or(process.env.SOURCEMEDIC_CONSENSUS_TEMP, 0.50));
+    const assetDeobfuscated = truthy(own(prep, 'deobfuscated'));
 
     const processCluster = async (cid, pack) => {
       const units = pack.units;
       const unitIds = units.map((u) => u.unit_id);
       const cMode = this._effectiveClusterMode(pack);
       const messages = buildClusterMessages(pack, { mode: cMode });
+      const effectiveSamples = clusterSampleCount(pack, {
+        deobfuscated: assetDeobfuscated,
+        consensusN,
+        hardClusterSamples,
+      });
       let sample;
       let allSamples;
       let localCalls;
       let localPromptTokens;
       let localTokens;
-      if (consensusN > 1) {
+      if (effectiveSamples > 1) {
         // 1 greedy anchor + (N-1) batched low-temp draws, concurrently, for subtoken-medoid consensus.
         const [greedy, diverse] = await Promise.all([
           this._sampleMany(messages, unitIds, pack, screenshotPath, { mode: cMode, temperature: 0.0, numSamples: 1 }),
-          this._sampleMany(messages, unitIds, pack, screenshotPath, { mode: cMode, temperature: consensusTemp, numSamples: consensusN - 1 }),
+          this._sampleMany(messages, unitIds, pack, screenshotPath, { mode: cMode, temperature: consensusTemp, numSamples: effectiveSamples - 1 }),
         ]);
         allSamples = [...greedy, ...diverse];
         sample = allSamples[0];
@@ -1615,6 +1712,8 @@ export class StructuralRestorer {
             } else if (bestSingle !== assessed[uid]) {
               put(assessed, uid, bestSingle);
             }
+          } else if (topA.length === 1 && topA[0] !== assessed[uid]) {
+            put(assessed, uid, topA[0]);
           }
         }
         // Consensus over cluster-level `property_names` and `callee_hints`.

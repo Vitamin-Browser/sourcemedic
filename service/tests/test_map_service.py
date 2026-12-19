@@ -184,7 +184,7 @@ class MapTests(unittest.TestCase):
             "export function padLeft(text, width, fill = ' ') { let out = String(text); while (out.length < width) out = fill + out; return out; }\n")
         index = tmp / "libs.jsonl.gz"
         service = Path(__file__).resolve().parents[1]
-        subprocess.run(["node", "scripts/build_library_index.mjs", "-o", str(index), "--quick", "--package", str(pkg)],
+        subprocess.run(["node", "scripts/build_library_index.mjs", "-o", str(index), "--quick", "--min-free-mb", "0", "--package", str(pkg)],
                        cwd=service, check=True, capture_output=True)
         (tmp / "main.js").write_text("import { formatBytes, padLeft } from 'tiny-fmt';\nfunction a(b){return b+1}\nconsole.log(padLeft(formatBytes(a(2048)), 12));\n")
         built = subprocess.run(

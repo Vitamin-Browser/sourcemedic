@@ -129,6 +129,8 @@ export async function startFakeModel() {
       res.end(out);
     });
   });
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 65_000;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
