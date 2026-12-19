@@ -328,7 +328,11 @@ def run_tinker_sft(args: argparse.Namespace, train_rows: list[dict[str, Any]], d
     rc = sc.create_rest_client()
     if args.init_state:
         tc = _call_with_retry(
-            lambda: sc.create_training_client_from_state_with_optimizer(args.init_state),
+            lambda: (
+                sc.create_training_client_from_state(args.init_state)
+                if args.fresh_optimizer
+                else sc.create_training_client_from_state_with_optimizer(args.init_state)
+            ),
             timeout=600.0,
             label="resume_state",
         )
@@ -495,6 +499,7 @@ def main() -> None:
     ap.add_argument("--extra-jsonl", type=Path, default=None, help="Optional Stage-1b solver-feedback fixup JSONL to mix in")
     ap.add_argument("--extra-share", type=float, default=0.45, help="Effective gradient share for --extra-jsonl fixup rows")
     ap.add_argument("--init-state", default=None, help="Optional Tinker training state URI to resume from (for Stage 1b)")
+    ap.add_argument("--fresh-optimizer", action="store_true", help="Load only weights from --init-state and reset Adam optimizer state")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--prefix", default="sourcemedic-v2-cluster-sft")
     ap.add_argument("--rank", type=int, default=32)
