@@ -287,6 +287,39 @@ function programFunctions(origCode) {
   return names;
 }
 
+function hasSelfRecursiveReference(ast, fnName) {
+  if (!ast || !fnName) return false;
+  let found = false;
+  traverse(ast, {
+    Program(path) {
+      const b = path.scope.getOwnBinding(fnName);
+      if (!b || !b.path) return;
+      const declNode = b.path.node;
+      const start = declNode?.start;
+      const end = declNode?.end;
+      if (start != null && end != null) {
+        for (const rp of b.referencePaths || []) {
+          const rs = rp.node?.start;
+          if (rs != null && rs >= start && rs < end) {
+            found = true;
+            return;
+          }
+        }
+      }
+      if (b.path.isVariableDeclarator()) {
+        const initPath = b.path.get('init');
+        if (initPath?.isFunctionExpression() && initPath.node.id?.name) {
+          const innerB = initPath.scope.getOwnBinding(initPath.node.id.name);
+          if (innerB && (innerB.referencePaths?.length || 0) > 0) {
+            found = true;
+          }
+        }
+      }
+    },
+  });
+  return found;
+}
+
 function freeNames(origCode) {
   const ast = parse(origCode);
   const out = new Set();
@@ -500,10 +533,11 @@ function describeCounterexample(diff) {
   if (f.reason === 'not_exercised') return `\`${f.name}\` could not be exercised in the sandbox, so the change could not be tested.`;
   if (!f.counterexample) return `\`${f.name}\`: ${f.reason}.`;
   const { args, original, yours } = f.counterexample;
-  const outcome = (r) => (r.out?.threw ? `threw ${r.out.threw}` : `returned ${show(r.out?.returned)}`);
+  const outcome = (r) => (r?.timeout ? 'timed out' : r?.out?.threw ? `threw ${r.out.threw}` : `returned ${show(r?.out?.returned)}`);
   const parts = [`Calling \`${f.name}(${args.map(show).join(', ')})\`: the original ${outcome(original)}, yours ${outcome(yours)}.`];
-  if (JSON.stringify(original.calls) !== JSON.stringify(yours.calls)) parts.push(`Calls made: original ${show(original.calls)}, yours ${show(yours.calls)}.`);
-  if (JSON.stringify(original.args_after) !== JSON.stringify(yours.args_after)) parts.push(`Arguments afterwards: original ${show(original.args_after)}, yours ${show(yours.args_after)}.`);
+  if (JSON.stringify(original?.calls) !== JSON.stringify(yours?.calls)) parts.push(`Calls made: original ${show(original?.calls)}, yours ${show(yours?.calls)}.`);
+  if (JSON.stringify(original?.args_after) !== JSON.stringify(yours?.args_after)) parts.push(`Arguments afterwards: original ${show(original?.args_after)}, yours ${show(yours?.args_after)}.`);
+  if (JSON.stringify(original?.cb_probes || []) !== JSON.stringify(yours?.cb_probes || [])) parts.push(`Callback behaviour differed when probed: original ${show(original?.cb_probes)}, yours ${show(yours?.cb_probes)}.`);
   return parts.join(' ');
 }
 
@@ -783,12 +817,17 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
         result.issues.push({ kind: 'binding', message: 'A local or parameter in your code has the same name as something defined outside this unit; rename the local.' });
       } else if (rebound) {
         // Soundness guard: never allow differential fuzzing to certify a rewrite that silently
-        // kept an un-reverted property rename (`incident.severity` when original read `e.t`).
-        const origPropSet = new Set(propertySites(parse(origCode)).names);
+        // kept an un-reverted property rename (`incident.severity` when original read `e.t`)
+        // or introduced brand-new self-recursion on a function that was not recursive in the original.
+        const origAstForGuard = parse(origCode);
+        const origPropSet = new Set(propertySites(origAstForGuard).names);
         const rebPropSet = reboundAst ? new Set(propertySites(reboundAst).names) : new Set();
         const extraProps = [...rebPropSet].filter((k) => !origPropSet.has(k));
+        const newSelfRec = functions.filter((fnName) => !hasSelfRecursiveReference(origAstForGuard, fnName) && hasSelfRecursiveReference(reboundAst, fnName));
         if (extraProps.length) {
           result.issues.push({ kind: 'property', message: `Kept un-reverted property key(s) ${extraProps.slice(0, 5).map((k) => `\`${k}\``).join(', ')} not present in the original unit.` });
+        } else if (newSelfRec.length) {
+          result.issues.push({ kind: 'structure', message: `Introduced self-recursive reference to ${newSelfRec.slice(0, 5).map((k) => `\`${k}\``).join(', ')} that was not recursive in the original unit.` });
         } else {
           const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
           if (diff.ok) return finalize({ ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) });

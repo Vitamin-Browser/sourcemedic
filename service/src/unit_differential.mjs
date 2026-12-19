@@ -15,6 +15,10 @@ const __log = [];
 const __paths = new WeakMap();
 const __cache = new Map();
 let __seed = 12345;
+let __capturedFns = [];
+let __capturedMap = new Map();
+let __curCbDepth = 0;
+let __unprobedCb = false;
 Math.random = () => { __seed = (__seed * 16807) % 2147483647; return (__seed - 1) / 2147483646; };
 Date.now = () => 1700000000000;
 function __child(path) { if (!__cache.has(path)) __cache.set(path, __stub(path)); return __cache.get(path); }
@@ -40,7 +44,15 @@ function __ser(v, depth = 0, seen = new Set()) {
   if (v === undefined) return '<undefined>';
   if (typeof v === 'number') return Number.isNaN(v) ? '<NaN>' : Object.is(v, -0) ? '<-0>' : v === Infinity ? '<Inf>' : v === -Infinity ? '<-Inf>' : v;
   if (typeof v === 'bigint') return v + 'n';
-  if (typeof v === 'function') return '<function ' + (v.length) + '>';
+  if (typeof v === 'function') {
+    let id = __capturedMap.get(v);
+    if (id === undefined) {
+      id = __capturedFns.length;
+      __capturedMap.set(v, id);
+      __capturedFns.push({ fn: v, id, depth: __curCbDepth });
+    }
+    return '<fn#' + id + ':' + (v.length) + '>';
+  }
   if (typeof v === 'symbol') return '<symbol>';
   if (v && typeof v === 'object') {
     if (seen.has(v)) return '<cycle>';
@@ -60,17 +72,64 @@ function __ser(v, depth = 0, seen = new Set()) {
   }
   return v;
 }
+function __probeCapturedCallbacks() {
+  const MAX_CB_DEPTH = 2;
+  const MAX_CB_PROBES = 16;
+  const cbProbes = [];
+  for (let ci = 0; ci < __capturedFns.length; ci++) {
+    const entry = __capturedFns[ci];
+    if (entry.depth >= MAX_CB_DEPTH || cbProbes.length >= MAX_CB_PROBES) {
+      __unprobedCb = true;
+      break;
+    }
+    const probes = [];
+    const vecs = [
+      [0],
+      [1, 2, 3],
+      ['a', 1, 'b'],
+      [[0, 1], 0, [0, 1]],
+      [__child('cbArg0'), __child('cbArg1'), __child('cbArg2')],
+    ];
+    __curCbDepth = entry.depth + 1;
+    for (let vi = 0; vi < vecs.length; vi++) {
+      __seed = 12345;
+      __log.length = 0;
+      let cbOut;
+      try { cbOut = { returned: __ser(entry.fn.apply(__child('cbThis'), vecs[vi])) }; }
+      catch (e) { cbOut = { threw: (e && e.name) || typeof e }; }
+      probes.push({ out: cbOut, calls: __log.slice(0, 20) });
+    }
+    cbProbes.push({ id: entry.id, arity: entry.fn.length, probes });
+  }
+  __curCbDepth = 0;
+  return cbProbes;
+}
 globalThis.__probe = (name, args) => {
   __seed = 12345;
   __log.length = 0;
+  __capturedFns = [];
+  __capturedMap = new Map();
+  __curCbDepth = 0;
+  __unprobedCb = false;
   const a = args.map((x, i) => (x === '\\u0000stub' ? __child('arg' + i) : x));
   const fn = globalThis.__fns && globalThis.__fns[name];
   if (typeof fn !== 'function') return JSON.stringify({ missing: true });
   let out;
   try { out = { returned: __ser(fn(...a)) }; } catch (e) { out = { threw: (e && e.name) || typeof e }; }
-  return JSON.stringify({ out, calls: __log.slice(0, 40), args_after: a.map((x) => __ser(x)) });
+  const calls = __log.slice(0, 40);
+  const argsAfter = a.map((x) => __ser(x));
+  const cbProbes = __capturedFns.length ? __probeCapturedCallbacks() : [];
+  const res = { out, calls, args_after: argsAfter };
+  if (cbProbes.length) res.cb_probes = cbProbes;
+  if (__unprobedCb) res.unprobed_callbacks = true;
+  return JSON.stringify(res);
 };
-globalThis.__loadLog = () => JSON.stringify(__log.slice(0, 40));
+globalThis.__loadLog = () => {
+  const calls = __log.slice(0, 40);
+  const cbProbes = __capturedFns.length ? __probeCapturedCallbacks() : [];
+  if (!cbProbes.length) return JSON.stringify(calls);
+  return JSON.stringify({ calls, cb_probes: cbProbes, ...(__unprobedCb ? { unprobed_callbacks: true } : {}) });
+};
 `;
 
 const BUILTINS = new Set(vm.runInNewContext('Object.getOwnPropertyNames(globalThis)'));
@@ -124,16 +183,21 @@ export async function runUnitDifferential(origCode, candCode, { functions = [], 
     const arity = (() => { try { return vm.runInContext(`__fns[${JSON.stringify(name)}]?.length ?? -1`, o.ctx); } catch { return -1; } })();
     if (arity < 0) { results.push({ name, ok: false, reason: 'not_a_function' }); continue; }
     const TIMEOUT = '{"timeout":true}';
-    // A difference must reproduce; a timeout on either side (machine load) proves nothing.
+    // A difference must reproduce. A candidate that reproducibly times out where the original
+    // finished is a real divergence (e.g. infinite loop or runaway recursion).
     const differs = (args) => {
       let [a, b] = run(args);
       if (a !== b) [a, b] = run(args);
-      return { a, b, differs: a !== b && a !== TIMEOUT && b !== TIMEOUT };
+      const candHung = a !== TIMEOUT && b === TIMEOUT;
+      return { a, b, differs: candHung || (a !== b && a !== TIMEOUT && b !== TIMEOUT) };
     };
     const checked = fc.check(fc.property(fc.array(value, { minLength: Math.min(arity, 4), maxLength: Math.max(1, Math.min(arity, 4)) }), (args) => {
       const r = differs(args);
       ran++;
-      if (r.a !== TIMEOUT && JSON.parse(r.a).out?.returned !== undefined) normal++;
+      if (r.a !== TIMEOUT) {
+        const parsedA = JSON.parse(r.a);
+        if (parsedA.out?.returned !== undefined && !parsedA.unprobed_callbacks) normal++;
+      }
       return !r.differs;
     }), { numRuns, seed, endOnFailure: true });
     if (checked.failed) {

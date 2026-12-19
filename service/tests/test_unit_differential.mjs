@@ -28,4 +28,60 @@ assert.ok(Array.isArray(off.functions[0].counterexample.args));
 // A function that only ever throws in the sandbox is not counted as tested.
 const thrower = verifyUnitDifferential('function a(){return document.body.x.y.z()}', 'function a(){return 1}', { functions: ['a'], stubs: [] });
 assert.equal(thrower.ok, false);
-console.log('PASS unit differential compares calls, mutations and results');
+
+// Callbacks passed to stubs (e.g. `(n[e_1] || n.Dorian).map(cb)` in b2-synth-sequencer shared-chunk.js)
+// MUST be probed: a broken or infinitely-recursive callback must never be certified as equivalent.
+{
+  const sOrig = [
+    'function s(t_2, e_1) {',
+    '  return (n[e_1] || n.Dorian).map(e_2 => function (t_3, e_3 = 440) {',
+    '    return Number((e_3 * Math.pow(2, (t_3 - 69) / 12)).toFixed(2));',
+    '  }(t_2 + e_2));',
+    '}',
+  ].join('\n');
+  const sRecursive = 'function s(rootMidi, scaleName) { return (n[scaleName] || n.Dorian).map(interval => s(rootMidi + interval)); }';
+  const sBadMath = 'function s(rootMidi, scaleName) { return (n[scaleName] || n.Dorian).map(interval => rootMidi + interval); }';
+  const sGoodRefactor = [
+    'function s(rootMidi, scaleName) {',
+    '  const intervals = n[scaleName] || n.Dorian;',
+    '  return intervals.map(interval => {',
+    '    const midiNote = rootMidi + interval;',
+    '    return Number((440 * Math.pow(2, (midiNote - 69) / 12)).toFixed(2));',
+    '  });',
+    '}',
+  ].join('\n');
+  const rRec = verifyUnitDifferential(sOrig, sRecursive, { functions: ['s'], stubs: ['n'] });
+  assert.equal(rRec.ok, false, `recursive callback inside stub.map must fail: ${JSON.stringify(rRec)}`);
+  assert.equal(rRec.reason, 'behaviour_differs');
+  const rMath = verifyUnitDifferential(sOrig, sBadMath, { functions: ['s'], stubs: ['n'] });
+  assert.equal(rMath.ok, false, `changed callback body inside stub.map must fail: ${JSON.stringify(rMath)}`);
+  assert.equal(rMath.reason, 'behaviour_differs');
+  const rGood = verifyUnitDifferential(sOrig, sGoodRefactor, { functions: ['s'], stubs: ['n'] });
+  assert.equal(rGood.ok, true, `equivalent refactored callback inside stub.map must still pass: ${JSON.stringify(rGood)}`);
+}
+
+// A dropped side effect inside an event-listener callback passed to a stub is caught.
+{
+  const evOrig = 'function wire(el) { el.addEventListener("click", () => { state.count = state.count + 1; render(); }); return true; }';
+  const evDropped = 'function wire(el) { el.addEventListener("click", () => { render(); }); return true; }';
+  const evRes = verifyUnitDifferential(evOrig, evDropped, { functions: ['wire'], stubs: ['state', 'render'] });
+  assert.equal(evRes.ok, false, `dropped side effect inside callback must fail: ${JSON.stringify(evRes)}`);
+}
+
+// A returned closure whose behaviour differs is caught.
+{
+  const clOrig = 'function make(base) { return (delta) => base + delta; }';
+  const clBad = 'function make(base) { return (delta) => base - delta; }';
+  const clGood = 'function make(base) { return function (delta) { const out = base + delta; return out; }; }';
+  assert.equal(verifyUnitDifferential(clOrig, clBad, { functions: ['make'], stubs: [] }).ok, false);
+  assert.equal(verifyUnitDifferential(clOrig, clGood, { functions: ['make'], stubs: [] }).ok, true);
+}
+
+// A candidate that reproducibly hangs (infinite loop) where the original completes is rejected.
+{
+  const hangRes = verifyUnitDifferential('function f(x) { return x + 1; }', 'function f(x) { while (true) {} }', { functions: ['f'], stubs: [], timeoutMs: 80 });
+  assert.equal(hangRes.ok, false, `reproducible candidate timeout must fail: ${JSON.stringify(hangRes)}`);
+  assert.equal(hangRes.reason, 'behaviour_differs');
+}
+
+console.log('PASS unit differential compares calls, mutations, callbacks, timeouts and results');

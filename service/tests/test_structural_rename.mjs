@@ -673,3 +673,79 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(Object.keys(downgraded.local_renames).length, 0);
   console.log('PASS unused-parameter no-evidence guardrail verified for assessUnit, manifest, and extractUnitIdentifiers');
 }
+
+// Soundness regression (b2-synth-sequencer--multi_chunk_webpack5):
+// 1. Differential `tested` tier must NEVER certify a rewrite that collapses an inner callback IIFE
+//    into a newly self-recursive call (`s` -> `midiToFreq` calling `midiToFreq(rootMidi + interval)`)
+//    or alters a callback passed to a stub (`(n[e_1] || n.Dorian).map(...)`).
+// 2. Shadowed Webpack 5 chunk loader `const t = (t, o) => { ... t && t(o) ... }` preserves exact
+//    alpha-equivalence under manifest/scoped renames and rejects un-shadowed self-recursion.
+{
+  const { assessUnit, applyScopedRenames, applyUnitRenameManifest, checkWholeFile } = await import('../src/structural_rename.mjs');
+
+  const sOrig = [
+    'function s(t_2, e_1) {',
+    '  return (n[e_1] || n.Dorian).map(e_2 => function (t_3, e_3 = 440) {',
+    '    return Number((e_3 * Math.pow(2, (t_3 - 69) / 12)).toFixed(2));',
+    '  }(t_2 + e_2));',
+    '}',
+  ].join('\n');
+  const sRecursiveCand = [
+    'function midiToFreq(rootMidi, scaleName) {',
+    '  return (SCALE_INTERVALS[scaleName] || SCALE_INTERVALS.Dorian).map(interval => midiToFreq(rootMidi + interval));',
+    '}',
+  ].join('\n');
+  const resRec = assessUnit(sOrig, sRecursiveCand, { allowTested: true });
+  assert.notEqual(resRec.tier, 'tested', `must never certify newly self-recursive rewrite via tested tier: ${JSON.stringify(resRec)}`);
+  assert.equal(resRec.tier, 'names_only');
+  assert.ok(!/=>\s*s\s*\(/.test(resRec.code), `fallback code must keep original non-recursive body: ${resRec.code}`);
+  assert.ok(resRec.issues.some((i) => /self-recursive/i.test(i.message)), `expected self-recursion diagnostic: ${JSON.stringify(resRec.issues)}`);
+
+  // Even behind an unexercised rare branch, newly introduced self-recursion is blocked statically.
+  const rareOrig = 'function f(x) { if (x === 999999) return helper(x); return x + 1; }';
+  const rareRec = 'function step(n) { if (n === 999999) return step(n); return n + 1; }';
+  const resRare = assessUnit(rareOrig, rareRec, { allowTested: true });
+  assert.notEqual(resRare.tier, 'tested', `static self-recursion guard must block rare-branch recursion: ${JSON.stringify(resRare)}`);
+
+  // Non-recursive broken callback math inside stub `.map(...)` is caught by callback probing.
+  const sBadMathCand = 'function buildScaleFrequencies(rootMidi, scaleName) { return (SCALE_INTERVALS[scaleName] || SCALE_INTERVALS.Dorian).map(interval => rootMidi + interval); }';
+  const resBadMath = assessUnit(sOrig, sBadMathCand, { allowTested: true });
+  assert.notEqual(resBadMath.tier, 'tested', `broken callback inside stub.map must fail tested tier: ${JSON.stringify(resBadMath)}`);
+  assert.match(String(resBadMath.counterexample?.message || ''), /Callback behaviour differed/i);
+
+  // Shadowed Webpack 5 chunk loader `const t = (t, o) => { ... t && t(o) ... }`:
+  const chunkLoader = [
+    '(() => {',
+    '  const e = { 792: 0 };',
+    '  const t = (t, o) => {',
+    '    let [a, c, i] = o;',
+    '    for (t && t(o); a.length > 0; ) break;',
+    '    return i;',
+    '  };',
+    '  const o = self.webpackChunk = self.webpackChunk || [];',
+    '  o.forEach(t.bind(null, 0));',
+    '  o.push = t.bind(null, o.push.bind(o));',
+    '})();',
+  ].join('\n');
+  const posOuter = chunkLoader.indexOf('const t') + 6;
+  const posInner = chunkLoader.indexOf('(t, o)') + 1;
+  const rScoped = applyScopedRenames(chunkLoader, [
+    { key: 'outer_t', from: 't', to: 'webpackJsonpCallback', pos: posOuter },
+    { key: 'inner_t', from: 't', to: 'parentChunkLoadingFunction', pos: posInner },
+  ]);
+  assert.equal(rScoped.ok, true);
+  assert.equal(checkWholeFile(chunkLoader, rScoped.code).ok, true);
+  assert.match(rScoped.code, /const webpackJsonpCallback = \(parentChunkLoadingFunction, o\) =>/);
+  assert.match(rScoped.code, /parentChunkLoadingFunction && parentChunkLoadingFunction\(o\)/);
+
+  const unitLoader = 't = (t, o) => { let [a, c, i] = o; for (t && t(o); a.length > 0; ) break; return i; }';
+  const mLoader = applyUnitRenameManifest(unitLoader, {
+    restored_name: 'webpackJsonpCallback',
+    renames: { t: 'parentChunkLoadingFunction', o: 'data' },
+  });
+  assert.equal(mLoader.tier, 'proven');
+  assert.equal(mLoader.own_renames.t, 'webpackJsonpCallback');
+  assert.match(mLoader.code, /parentChunkLoadingFunction && parentChunkLoadingFunction\(data\)/);
+
+  console.log('PASS b2-synth-sequencer soundness regressions (callback probing, self-recursion guard, shadowed webpack5 chunk loader)');
+}
