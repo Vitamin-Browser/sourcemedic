@@ -1877,7 +1877,7 @@ class StructuralRestorer:
                     if t_cur == "proven":
                         missed, leaked, total_min = _missed_minified(uid, a)
                         n_done = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
-                        if leaked or (n_done == 0 and missed) or (len(missed) >= 3 and total_min > 0 and len(missed) >= 0.5 * total_min):
+                        if leaked or (n_done == 0 and missed) or len(missed) >= 4 or (len(missed) >= 2 and total_min > 0 and len(missed) >= 0.25 * total_min):
                             weak.append(uid)
                             naming_gaps[uid] = missed
                 # Check for unnamed or taken-colliding safe property families in this cluster
@@ -1968,14 +1968,37 @@ class StructuralRestorer:
                 local_tokens += retry["tokens"]
                 retry_cands = candidates(retry["parsed"])
                 for uid in weak:
-                    if retry_cands.get(uid) is None:
+                    rcand = retry_cands.get(uid)
+                    if rcand is None:
                         continue
-                    again = self._assess(by_id[uid], originals[uid], retry_cands[uid], renamable_keys=renamable_keys)
-                    if TIER_RANK[tier_of(again)] > TIER_RANK[tier_of(assessed[uid])] or (
-                            TIER_RANK[tier_of(again)] == TIER_RANK[tier_of(assessed[uid])]
-                            and len(again.get("local_renames") or {}) + len(again.get("own_renames") or {})
-                            > len(assessed[uid].get("local_renames") or {}) + len(assessed[uid].get("own_renames") or {})):
-                        assessed[uid] = again
+                    prev_a = assessed[uid]
+                    cands_to_try = [rcand]
+                    if tier_of(prev_a) == "proven" and isinstance(rcand, dict) and not rcand.get("code"):
+                        prev_locals = prev_a.get("local_renames") or {}
+                        prev_own_map = prev_a.get("own_renames") or {}
+                        prev_props = prev_a.get("prop_proposals") or {}
+                        new_renames = rcand.get("renames") if isinstance(rcand.get("renames"), dict) else {}
+                        new_props = rcand.get("prop_renames") if isinstance(rcand.get("prop_renames"), dict) else {}
+                        merged_renames = {**prev_locals, **new_renames}
+                        merged_props = {**prev_props, **new_props}
+                        emitted = by_id[uid].get("emitted_name") or ""
+                        prev_own = prev_own_map.get(emitted)
+                        merged_cand = {**rcand, "renames": merged_renames}
+                        if merged_props:
+                            merged_cand["prop_renames"] = merged_props
+                        if not merged_cand.get("restored_name") and prev_own:
+                            merged_cand["restored_name"] = prev_own
+                        if merged_renames != new_renames or merged_props != new_props or merged_cand.get("restored_name") != rcand.get("restored_name"):
+                            cands_to_try.insert(0, merged_cand)
+                    best_a = prev_a
+                    for cand_item in cands_to_try:
+                        again = self._assess(by_id[uid], originals[uid], cand_item, renamable_keys=renamable_keys)
+                        if TIER_RANK[tier_of(again)] > TIER_RANK[tier_of(best_a)] or (
+                                TIER_RANK[tier_of(again)] == TIER_RANK[tier_of(best_a)]
+                                and len(again.get("local_renames") or {}) + len(again.get("own_renames") or {})
+                                > len(best_a.get("local_renames") or {}) + len(best_a.get("own_renames") or {})):
+                            best_a = again
+                    assessed[uid] = best_a
                 for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
                     parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
                 for fam_id, raw_prop_name in (retry["parsed"].get("property_names") or {}).items():

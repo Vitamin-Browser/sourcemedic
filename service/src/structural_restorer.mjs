@@ -1787,7 +1787,7 @@ export class StructuralRestorer {
           if (tCur === 'proven') {
             const [missed, leaked, totalMin] = missedMinified(uid, a);
             const nDone = renameCount(a);
-            if (leaked.length || (nDone === 0 && missed.length) || (missed.length >= 3 && totalMin > 0 && missed.length >= 0.5 * totalMin)) {
+            if (leaked.length || (nDone === 0 && missed.length) || missed.length >= 4 || (missed.length >= 2 && totalMin > 0 && missed.length >= 0.25 * totalMin)) {
               weak.push(uid);
               put(namingGaps, uid, missed);
             }
@@ -1874,11 +1874,39 @@ export class StructuralRestorer {
         localTokens += retry.tokens;
         const retryCands = candidates(retry.parsed);
         for (const uid of weak) {
-          if (own(retryCands, uid) === null || own(retryCands, uid) === undefined) continue;
-          const again = await this._assess(byId[uid], originals[uid], retryCands[uid], { renamableKeys });
-          const ra = rankOf(tierOf(again));
-          const rb = rankOf(tierOf(assessed[uid]));
-          if (ra > rb || (ra === rb && renameCount(again) > renameCount(assessed[uid]))) put(assessed, uid, again);
+          const rcand = own(retryCands, uid);
+          if (rcand === null || rcand === undefined) continue;
+          const prevA = assessed[uid];
+          const candsToTry = [rcand];
+          if (tierOf(prevA) === 'proven' && isDict(rcand) && !truthy(own(rcand, 'code'))) {
+            const prevLocals = dictOr(own(prevA, 'local_renames'));
+            const prevOwnMap = dictOr(own(prevA, 'own_renames'));
+            const prevProps = dictOr(own(prevA, 'prop_proposals'));
+            const newRenames = isDict(own(rcand, 'renames')) ? rcand.renames : {};
+            const newProps = isDict(own(rcand, 'prop_renames')) ? rcand.prop_renames : {};
+            const mergedRenames = D(prevLocals, newRenames);
+            const mergedProps = D(prevProps, newProps);
+            const emitted = or(own(byId[uid], 'emitted_name'), '');
+            const prevOwn = own(prevOwnMap, emitted);
+            const mergedCand = { ...rcand, renames: mergedRenames };
+            if (truthy(mergedProps)) mergedCand.prop_renames = mergedProps;
+            if (!truthy(own(mergedCand, 'restored_name')) && truthy(prevOwn)) mergedCand.restored_name = prevOwn;
+            const changedRenames = Object.keys(mergedRenames).length !== Object.keys(newRenames).length
+              || Object.keys(mergedRenames).some((k) => mergedRenames[k] !== newRenames[k]);
+            const changedProps = Object.keys(mergedProps).length !== Object.keys(newProps).length
+              || Object.keys(mergedProps).some((k) => mergedProps[k] !== newProps[k]);
+            if (changedRenames || changedProps || own(mergedCand, 'restored_name') !== own(rcand, 'restored_name')) {
+              candsToTry.unshift(mergedCand);
+            }
+          }
+          let bestA = prevA;
+          for (const candItem of candsToTry) {
+            const again = await this._assess(byId[uid], originals[uid], candItem, { renamableKeys });
+            const ra = rankOf(tierOf(again));
+            const rb = rankOf(tierOf(bestA));
+            if (ra > rb || (ra === rb && renameCount(again) > renameCount(bestA))) bestA = again;
+          }
+          put(assessed, uid, bestA);
         }
         for (const [calleeSym, hinfo] of Object.entries(dictOr(own(retry.parsed, 'callee_hints')))) {
           setdefault(setdefault(parsed, 'callee_hints', {}), calleeSym, hinfo);
