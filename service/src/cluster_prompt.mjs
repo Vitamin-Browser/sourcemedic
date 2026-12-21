@@ -213,13 +213,13 @@ export function buildClusterMessages(clusterPack, { mode = 'rewrite' } = {}) {
       const idsInfo = pyOr(get(u, 'identifiers'), {});
       const ordered = pyOr(get(idsInfo, 'ordered_bindings'), []);
       if (pyTruthy(ordered)) {
-        const lines = pyList(pySlice(ordered, 0, 40)).map((b) => (pyTruthy(get(b, 'hint'))
+        const lines = pyList(pySlice(ordered, 0, 160)).map((b) => (pyTruthy(get(b, 'hint'))
           ? `- \`${pyStr(pyItem(b, 'id'))}\` (${pyStr(pyOr(get(b, 'kind'), 'local'))}): \`${pyStr(pyItem(b, 'hint'))}\``
           : `- \`${pyStr(pyItem(b, 'id'))}\` (${pyStr(pyOr(get(b, 'kind'), 'local'))})`));
         block += '\nBindings to rename (in execution order):\n' + lines.join('\n');
       }
       const outerRefs = pyOr(get(idsInfo, 'outer_refs'), []);
-      if (pyTruthy(outerRefs)) block += `\nOuter referenced bindings: ${dumps(pySlice(outerRefs, 0, 20))}`;
+      if (pyTruthy(outerRefs)) block += `\nOuter referenced bindings: ${dumps(pySlice(outerRefs, 0, 32))}`;
     }
     // Known code that resembles the unit (a library function, an earlier recovery): the
     // shipped code may differ, so it guides names and shape and is never copied blindly.
@@ -256,6 +256,56 @@ function loadsDict(text) {
   }
 }
 
+const SALVAGE_NONEMPTY_DICT_KEYS = ['units', 'property_names', 'callee_hints', 'type_names'];
+
+function salvageTruncatedJson(text) {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  let inStr = false;
+  let escape = false;
+  const stack = [];
+  const candidates = [];
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+    } else if (ch === '{' || ch === '[') {
+      stack.push(ch);
+    } else if (ch === '}' || ch === ']') {
+      if (!stack.length) break;
+      const expected = ch === '}' ? '{' : '[';
+      if (stack[stack.length - 1] !== expected) break;
+      stack.pop();
+      if (stack.length) candidates.push([i + 1, [...stack]]);
+    } else if (ch === ',' && stack.length >= 2) {
+      candidates.push([i, [...stack]]);
+    }
+  }
+  if (!candidates.length) return null;
+  const recent = candidates.slice(-32).reverse();
+  for (const [pos, st] of recent) {
+    let prefix = text.slice(start, pos).trimEnd();
+    if (prefix.endsWith(',')) prefix = prefix.slice(0, -1).trimEnd();
+    let suffix = '';
+    for (let j = st.length - 1; j >= 0; j--) suffix += st[j] === '{' ? '}' : ']';
+    const obj = loadsDict(prefix + suffix);
+    if (obj && SALVAGE_NONEMPTY_DICT_KEYS.some((k) => isDict(obj[k]) && Object.keys(obj[k]).length > 0)) {
+      return obj;
+    }
+  }
+  return null;
+}
+
 /**
  * Parse a model's JSON cluster-restoration response, stripping optional markdown fences.
  * Returns `[obj, ok]` like Python's `(obj, ok)` tuple.
@@ -273,5 +323,7 @@ export function parseClusterJson(raw) {
     const inner = loadsDict(text.slice(start, end + 1));
     if (inner) return [inner, true];
   }
+  const salvaged = salvageTruncatedJson(text);
+  if (salvaged) return [salvaged, true];
   return [{}, false];
 }

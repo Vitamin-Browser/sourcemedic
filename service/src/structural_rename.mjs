@@ -1818,7 +1818,7 @@ export function extractUnitIdentifiers(origCode) {
         for (const [bname, b] of progEntries) {
           if (!orderedSeen.has(b)) {
             orderedSeen.add(b);
-            if (orderedBindings.length < 48) {
+            if (orderedBindings.length < 192) {
               orderedBindings.push({ id: bname, kind: 'top_binding', hint: bindingHint(b, bname) });
             }
           }
@@ -1848,7 +1848,7 @@ export function extractUnitIdentifiers(origCode) {
         const kind = paramSet.has(name) || b.kind === 'param' ? 'param' : 'local';
         const unused = isUnreferencedSimpleParam(b);
         const existing = orderedBindings.find((x) => x.id === name);
-        if (!existing && orderedBindings.length < 48) {
+        if (!existing && orderedBindings.length < 192) {
           orderedBindings.push({
             id: name,
             kind,
@@ -1870,8 +1870,8 @@ export function extractUnitIdentifiers(origCode) {
   return {
     own,
     params,
-    locals: locals.slice(0, 48),
-    outer_refs: outerRefs.slice(0, 24),
+    locals: locals.slice(0, 192),
+    outer_refs: outerRefs.slice(0, 48),
     ordered_bindings: orderedBindings,
   };
 }

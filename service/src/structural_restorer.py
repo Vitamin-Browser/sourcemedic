@@ -368,8 +368,9 @@ class StructuralRestorer:
         )
         requested = set(unit_ids)
         unit_chars = sum(len(u.get("elided_code") or u.get("code") or "") for u in (pack.get("units") or []) if u.get("unit_id") in requested)
+        total_bindings = sum(len(unit_bindings.get(str(uid), [])) for uid in unit_ids)
         if mode == "rename_manifest":
-            call_max_tokens = min(self.max_tokens, max(3584, 512 * len(unit_ids) + 1800))
+            call_max_tokens = min(self.max_tokens, max(3584, 512 * len(unit_ids) + 28 * total_bindings + 1800))
         else:
             call_max_tokens = min(self.max_tokens, max(2560, int(unit_chars * 1.5) + 1800))
         eff_temp = self.temperature if temperature is None else float(temperature)
@@ -382,7 +383,7 @@ class StructuralRestorer:
                 max_tokens=call_max_tokens,
                 num_samples=max(1, int(num_samples)),
             )
-        except TimeoutError:
+        except (TimeoutError, ConnectionError):
             return [{"parsed": {}, "raw": "", "prompt_tokens": 0, "tokens": 0}]
         out: list[dict[str, Any]] = []
         for s in (samples or []):
@@ -1865,12 +1866,21 @@ class StructuralRestorer:
             history = messages + [{"role": "assistant", "content": sample["raw"]}]
             taken_props = set(pack.get("taken_prop_names") or [])
             pack_props = [p for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")]
-            for _ in range(self.max_repairs):
+            max_repair_rounds = self.max_repairs + (1 if self.max_repairs >= 1 and self.cluster_mode == "auto" else 0)
+            for repair_round in range(max_repair_rounds):
+                is_giant_gap_pass = repair_round >= self.max_repairs
                 weak = []
                 naming_gaps: dict[str, list[str]] = {}
                 for uid in unit_ids:
                     a = assessed[uid]
                     t_cur = tier_of(a)
+                    if is_giant_gap_pass:
+                        if t_cur in ("proven", "partial", "names_only"):
+                            missed, _leaked, total_min = _missed_minified(uid, a)
+                            if total_min >= 40 and len(missed) >= 4:
+                                weak.append(uid)
+                                naming_gaps[uid] = missed
+                        continue
                     if t_cur in ("names_only", "original", "partial") and a.get("feedback"):
                         weak.append(uid)
                         continue
@@ -1887,33 +1897,60 @@ class StructuralRestorer:
                     inline_prop_keys.update((assessed[uid].get("prop_proposals") or {}).keys())
                 missing_props: list[dict[str, Any]] = []
                 colliding_props: list[tuple[dict[str, Any], str]] = []
-                for prec in pack_props:
-                    fid = str(prec["family"])
-                    pkey = str(prec.get("key") or "")
-                    raw_pn = cur_pnames.get(fid)
-                    pn = (raw_pn.get("name") if isinstance(raw_pn, dict) else raw_pn)
-                    pn = pn.strip() if isinstance(pn, str) else ""
-                    if not pn or pn == pkey:
-                        if fid not in known_prop_names and pkey not in inline_prop_keys:
-                            missing_props.append(prec)
-                    elif pn in taken_props:
-                        colliding_props.append((prec, pn))
+                if not is_giant_gap_pass:
+                    for prec in pack_props:
+                        fid = str(prec["family"])
+                        pkey = str(prec.get("key") or "")
+                        raw_pn = cur_pnames.get(fid)
+                        pn = (raw_pn.get("name") if isinstance(raw_pn, dict) else raw_pn)
+                        pn = pn.strip() if isinstance(pn, str) else ""
+                        if not pn or pn == pkey:
+                            if fid not in known_prop_names and pkey not in inline_prop_keys:
+                                missing_props.append(prec)
+                        elif pn in taken_props:
+                            colliding_props.append((prec, pn))
                 prop_gap = bool(missing_props or colliding_props)
                 if not weak and not prop_gap:
                     break
+                # When a repair call is already triggered for this cluster, piggyback any sibling
+                # proven unit that still has >=1 missed minified binding (additive merge keeps Pass-1 names).
+                if not is_giant_gap_pass and (weak or prop_gap):
+                    for uid in unit_ids:
+                        if uid in weak:
+                            continue
+                        a = assessed[uid]
+                        if tier_of(a) == "proven":
+                            missed, _leaked, _total_min = _missed_minified(uid, a)
+                            if missed:
+                                weak.append(uid)
+                                naming_gaps[uid] = missed
                 if self.cluster_mode == "auto" and (c_mode == "rewrite" or bool(naming_gaps) or prop_gap):
                     target_uids = weak if weak else unit_ids[:2]
-                    weak_pack = {**pack, "units": [by_id[uid] for uid in target_uids if uid in by_id]}
+                    weak_units = []
+                    for uid in target_uids:
+                        if uid not in by_id:
+                            continue
+                        u_obj = by_id[uid]
+                        if is_giant_gap_pass and uid in naming_gaps:
+                            missed_set = set(naming_gaps[uid])
+                            u_ids = dict(u_obj.get("identifiers") or {})
+                            u_ids["ordered_bindings"] = [
+                                b for b in (u_ids.get("ordered_bindings") or [])
+                                if isinstance(b, dict) and str(b.get("id") or "") in missed_set
+                            ]
+                            u_obj = {**u_obj, "identifiers": u_ids}
+                        weak_units.append(u_obj)
+                    weak_pack = {**pack, "units": weak_units}
                     repair_msgs = build_cluster_messages(weak_pack, mode="rename_manifest")
                     feedback_parts = []
                     for uid in weak:
                         a = assessed[uid]
-                        if a.get("feedback"):
+                        if a.get("feedback") and not is_giant_gap_pass:
                             feedback_parts.append(a["feedback"])
                         if uid in naming_gaps:
                             feedback_parts.append(
                                 f"### {uid} (incomplete renaming)\n"
-                                f"- These minified/disambiguated bindings were left unrenamed: {', '.join(f'`{x}`' for x in naming_gaps[uid][:16])}. "
+                                f"- These minified/disambiguated bindings were left unrenamed: {', '.join(f'`{x}`' for x in naming_gaps[uid][:48])}. "
                                 f"You MUST provide concise, idiomatic camelCase domain names for EVERY ONE of them (never keep `_1`/`_2` suffixes)."
                             )
                         prior_names = {}
@@ -1956,7 +1993,7 @@ class StructuralRestorer:
                 else:
                     fb_list = [
                         assessed[uid].get("feedback")
-                        or (f"### {uid}\n- Rename all remaining minified bindings: {', '.join(naming_gaps.get(uid, [])[:16])}")
+                        or (f"### {uid}\n- Rename all remaining minified bindings: {', '.join(naming_gaps.get(uid, [])[:48])}")
                         for uid in weak
                     ]
                     history = history + [{"role": "user", "content": build_repair_message(fb_list, weak)}]
@@ -1973,20 +2010,28 @@ class StructuralRestorer:
                         continue
                     prev_a = assessed[uid]
                     cands_to_try = [rcand]
-                    if tier_of(prev_a) == "proven" and isinstance(rcand, dict) and not rcand.get("code"):
+                    if tier_of(prev_a) in ("proven", "partial", "names_only") and isinstance(rcand, dict) and not rcand.get("code"):
                         prev_locals = prev_a.get("local_renames") or {}
                         prev_own_map = prev_a.get("own_renames") or {}
                         prev_props = prev_a.get("prop_proposals") or {}
                         new_renames = rcand.get("renames") if isinstance(rcand.get("renames"), dict) else {}
                         new_props = rcand.get("prop_renames") if isinstance(rcand.get("prop_renames"), dict) else {}
-                        merged_renames = {**prev_locals, **new_renames}
+                        # Strictly additive merge: preserve Pass-1's accurate in-context non-minified
+                        # names (`keep_prev`) and let Pass-2's manifest fill in missed/short bindings.
+                        keep_prev = {
+                            k: v for k, v in prev_locals.items()
+                            if isinstance(v, str) and not _is_minified_or_obf(v) and not _DISAMBIG_RE.match(v)
+                        }
+                        merged_renames = {**prev_locals, **new_renames, **keep_prev}
                         merged_props = {**prev_props, **new_props}
                         emitted = by_id[uid].get("emitted_name") or ""
                         prev_own = prev_own_map.get(emitted)
                         merged_cand = {**rcand, "renames": merged_renames}
                         if merged_props:
                             merged_cand["prop_renames"] = merged_props
-                        if not merged_cand.get("restored_name") and prev_own:
+                        if prev_own and not _is_minified_or_obf(str(prev_own)) and not _DISAMBIG_RE.match(str(prev_own)):
+                            merged_cand["restored_name"] = prev_own
+                        elif not merged_cand.get("restored_name") and prev_own:
                             merged_cand["restored_name"] = prev_own
                         if merged_renames != new_renames or merged_props != new_props or merged_cand.get("restored_name") != rcand.get("restored_name"):
                             cands_to_try.insert(0, merged_cand)
@@ -2026,7 +2071,7 @@ class StructuralRestorer:
 
         wave_width = 6 if len(clusters) > 6 else 3
         wave_started = time.monotonic()
-        budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 210.0)
+        budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 270.0)
         waves_done = 0
         unit_wave_index: dict[str, int] = {}
         while dirty:

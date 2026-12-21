@@ -285,6 +285,159 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         }
         self.assertEqual(py_out, node_out)
 
+    def test_truncated_json_salvage_and_parity(self):
+        from cluster_prompt import parse_cluster_json
+
+        trunc_mid_unit = (
+            '{"module_path":"src/app.js","units":{'
+            '"u1":{"restored_name":"computeTotal","renames":{"a":"items","b":"tax"}},'
+            '"u2":{"restored_name":"formatRow","renames":{"x":"row","y":"trunc'
+        )
+        obj, ok = parse_cluster_json(trunc_mid_unit)
+        self.assertTrue(ok)
+        self.assertEqual(obj["units"]["u1"]["restored_name"], "computeTotal")
+        self.assertEqual(obj["units"]["u2"]["renames"]["x"], "row")
+        self.assertNotIn("y", obj["units"]["u2"]["renames"])
+
+        # Garbage incomplete JSON must still fail cleanly
+        bad_obj, bad_ok = parse_cluster_json('{"a": 1')
+        self.assertFalse(bad_ok)
+        self.assertEqual(bad_obj, {})
+
+        # Verify Python/Node parse parity on truncated payloads
+        node_script = """
+        import { parseClusterJson } from './src/cluster_prompt.mjs';
+        const raw = process.argv[1];
+        process.stdout.write(JSON.stringify(parseClusterJson(raw)));
+        """
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_script, trunc_mid_unit],
+            cwd=str(SERVICE_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual([obj, ok], json.loads(proc.stdout))
+
+    def test_giant_unit_uncapped_repair_and_gap_fill(self):
+        # Build a valid JS function with 56 distinct minified locals (>48 cap)
+        letters = "abcdef"
+        names = [f"{letters[i // 10]}{i % 10}" for i in range(56)]
+        body = "\n  ".join([f"const {nm} = x + {i};" for i, nm in enumerate(names)])
+        ret = " + ".join(names)
+        code = f"function g(x) {{\n  {body}\n  return {ret};\n}}\nconsole.log(g(1));\n"
+
+        # Pass 1 (rewrite) names x + first 30 bindings in-context; Pass 2 (rename_manifest repair)
+        # tries to overwrite item0 with a worse name AND fills next 20 bindings; Pass 3 (giant gap-fill)
+        # receives ONLY the remaining 6 unrenamed bindings and fills them!
+        seen_prompts: list[str] = []
+        seen_max_tokens: list[int] = []
+
+        def handler(kw):
+            seen_max_tokens.append(kw["max_tokens"])
+            seen_prompts.append(kw["messages"][-1]["content"])
+            call_idx = len(seen_prompts)
+            if call_idx == 1:
+                p1_body = "\n  ".join(
+                    [f"const item{i} = baseVal + {i};" if i < 30 else f"const {nm} = baseVal + {i};" for i, nm in enumerate(names)]
+                )
+                p1_ret = " + ".join([f"item{i}" if i < 30 else nm for i, nm in enumerate(names)])
+                p1_code = f"function sumSeries(baseVal) {{\n  {p1_body}\n  return {p1_ret};\n}}"
+                return [{"parsed": {"units": {"g": {"restored_name": "sumSeries", "code": p1_code}}}, "tokens": 200, "prompt_tokens": 200}]
+            if call_idx == 2:
+                # Attempt to overwrite a0 (already accurately named `item0` in Pass 1!) + fill 30..49
+                ren = {names[0]: "worseOverwrite", **{nm: f"item{i}" for i, nm in enumerate(names[30:50], start=30)}}
+                return [{"parsed": {"units": {"g": {"restored_name": "genericFn", "renames": ren}}}, "tokens": 200, "prompt_tokens": 200}]
+            ren = {nm: f"item{i}" for i, nm in enumerate(names[50:], start=50)}
+            return [{"parsed": {"units": {"g": {"restored_name": "sumSeries", "renames": ren}}}, "tokens": 200, "prompt_tokens": 200}]
+
+        client = StubClient(handler)
+        restorer = StructuralRestorer(client, max_repairs=1, max_revisits=1)
+        ctx = restorer.recover_asset(code, filename="giant.js")
+        # Pass 1 stays in rewrite mode (in-distribution); Pass 2 repair uses rename_manifest with ALL 57 bindings (>40!)
+        self.assertNotIn("Bindings to rename (in execution order):", seen_prompts[0])
+        self.assertIn("Bindings to rename (in execution order):", seen_prompts[1])
+        self.assertIn(f"- `{names[-1]}`", seen_prompts[1])
+        self.assertGreater(seen_max_tokens[1], 3584)
+        # All 3 passes (Pass 1 + Pass 2 + giant gap-fill) should run
+        self.assertEqual(len(seen_prompts), 3)
+        # Giant gap-fill prompt should list ONLY the remaining 6 unrenamed bindings in ordered_bindings
+        self.assertNotIn(f"- `{names[0]}`", seen_prompts[2])
+        self.assertIn(f"- `{names[55]}`", seen_prompts[2])
+        uid0, res0 = next(iter(ctx["unit_results"].items()))
+        out_code = res0["code"]
+        # Strictly additive keep_prev preserves Pass-1's accurate `item0` and `sumSeries`
+        self.assertIn("item0", out_code)
+        self.assertNotIn("worseOverwrite", out_code)
+        self.assertEqual(ctx["unit_known"][uid0]["restored_name"], "sumSeries")
+        self.assertIn("item55", out_code)
+
+    def test_tinker_transient_retry(self):
+        from guided_inference import TinkerClient, _is_transient_tinker_error
+
+        self.assertTrue(_is_transient_tinker_error(TimeoutError("rpc timeout")))
+        self.assertTrue(_is_transient_tinker_error(ConnectionError("reset by peer")))
+        self.assertTrue(_is_transient_tinker_error(RuntimeError("HTTP 503 Service Unavailable")))
+        self.assertFalse(_is_transient_tinker_error(ValueError("invalid argument")))
+
+        # Stub a TinkerClient instance without network init to verify 3-attempt retry on transient errors
+        tc = object.__new__(TinkerClient)
+        tc.tinker_timeout_s = 1.0
+        tc.max_retries = 3
+        tc.effort = 0.0
+        tc._stop_seqs = []
+
+        class _FakeTypes:
+            class SamplingParams:
+                def __init__(self, **kw):
+                    self.kw = kw
+
+        class _FakeSeq:
+            tokens = [1]
+            logprobs = [-0.1]
+
+        class _FakeRes:
+            sequences = [_FakeSeq()]
+
+        calls = {"n": 0}
+
+        class _FakeFuture:
+            def __init__(self, idx):
+                self.idx = idx
+
+            def result(self, timeout=None):
+                if self.idx == 1:
+                    raise TimeoutError("slow queue")
+                if self.idx == 2:
+                    raise ConnectionError("connection reset by peer")
+                return _FakeRes()
+
+        class _FakeSampler:
+            def sample(self, **kw):
+                calls["n"] += 1
+                return _FakeFuture(calls["n"])
+
+        class _FakeRenderer:
+            def build_generation_prompt(self, messages, effort=0.0):
+                return [1, 2, 3]
+
+            def parse_response(self, toks):
+                return {"content": '{"units":{}}'}, None
+
+        class _FakeTokenizer:
+            def decode(self, toks):
+                return '{"units":{}}'
+
+        tc._types = _FakeTypes
+        tc._sampler = _FakeSampler()
+        tc._renderer = _FakeRenderer()
+        tc._tokenizer = _FakeTokenizer()
+        tc._model_input_length = lambda pmi: 3
+
+        out = tc.sample_manifest(messages=[{"role": "user", "content": "hi"}], max_tokens=128)
+        self.assertEqual(calls["n"], 3)
+        self.assertTrue(out[0]["json_ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

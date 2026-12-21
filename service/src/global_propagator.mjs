@@ -305,6 +305,17 @@ export class GlobalBeliefPropagator {
                anchorPriority(ua, this.engine, this.typeRegistry);
       });
 
+      // Group methods/getters sharing the same owner object/class (e.g. Vue SFC `D.computed_*`, `D.methods_*`)
+      // so sibling methods stay in cohesive clusters instead of fragmenting into singletons.
+      const byOwner = new Map();
+      for (const uid of ranked) {
+        const owner = this.engine.units.get(uid)?.ownerName;
+        if (!owner) continue;
+        let arr = byOwner.get(owner);
+        if (!arr) { arr = []; byOwner.set(owner, arr); }
+        arr.push(uid);
+      }
+
       // Greedily grow cohesive sub-clusters starting from highest-priority unassigned root + its local callees/callers
       const unassigned = new Set(ranked);
       for (const seedId of ranked) {
@@ -314,7 +325,7 @@ export class GlobalBeliefPropagator {
         unassigned.delete(seedId);
         let chars = seedU.code.length;
 
-        // BFS over intra-module call + lateral-type neighbors so tightly coupled helpers stay in the same cluster!
+        // BFS over intra-module call + lateral-type + same-owner neighbors so tightly coupled helpers stay in the same cluster!
         const queue = [seedId];
         while (queue.length && picked.length < effMaxUnits) {
           const curId = queue.shift();
@@ -328,6 +339,9 @@ export class GlobalBeliefPropagator {
           }
           for (const cid of curU.callers) neighbors.add(cid);
           for (const lid of this.typeRegistry.lateralNeighbors(curId)) neighbors.add(lid);
+          if (curU.ownerName && byOwner.has(curU.ownerName)) {
+            for (const oid of byOwner.get(curU.ownerName)) neighbors.add(oid);
+          }
 
           for (const nid of neighbors) {
             if (!unassigned.has(nid)) continue;

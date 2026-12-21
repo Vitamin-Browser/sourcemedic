@@ -226,12 +226,12 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
             if ordered:
                 lines = [
                     f"- `{b['id']}` ({b.get('kind') or 'local'}): `{b['hint']}`" if b.get("hint") else f"- `{b['id']}` ({b.get('kind') or 'local'})"
-                    for b in ordered[:40]
+                    for b in ordered[:160]
                 ]
                 block += "\nBindings to rename (in execution order):\n" + "\n".join(lines)
             outer_refs = ids_info.get("outer_refs") or []
             if outer_refs:
-                block += f"\nOuter referenced bindings: {json.dumps(outer_refs[:20])}"
+                block += f"\nOuter referenced bindings: {json.dumps(outer_refs[:32])}"
         # Known code that resembles the unit (a library function, an earlier recovery): the
         # shipped code may differ, so it guides names and shape and is never copied blindly.
         similar = u.get("similar_known") or {}
@@ -249,6 +249,59 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
         {"role": "system", "content": sys_prompt},
         {"role": "user", "content": "\n\n".join(sections)},
     ]
+
+
+_SALVAGE_NONEMPTY_DICT_KEYS = ("units", "property_names", "callee_hints", "type_names")
+
+
+def _salvage_truncated_json(text: str) -> dict[str, Any] | None:
+    """Recover completed entries from a cluster JSON object truncated near max_tokens."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    in_str = False
+    escape = False
+    stack: list[str] = []
+    candidates: list[tuple[int, list[str]]] = []
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{" or ch == "[":
+            stack.append(ch)
+        elif ch == "}" or ch == "]":
+            if not stack:
+                break
+            expected = "{" if ch == "}" else "["
+            if stack[-1] != expected:
+                break
+            stack.pop()
+            if stack:
+                candidates.append((i + 1, list(stack)))
+        elif ch == "," and len(stack) >= 2:
+            candidates.append((i, list(stack)))
+    if not candidates:
+        return None
+    for pos, st in reversed(candidates[-32:]):
+        prefix = text[start:pos].rstrip()
+        if prefix.endswith(","):
+            prefix = prefix[:-1].rstrip()
+        suffix = "".join("}" if c == "{" else "]" for c in reversed(st))
+        try:
+            obj = json.loads(prefix + suffix)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and any(isinstance(obj.get(k), dict) and len(obj[k]) > 0 for k in _SALVAGE_NONEMPTY_DICT_KEYS):
+            return obj
+    return None
 
 
 def parse_cluster_json(raw: str) -> tuple[dict[str, Any], bool]:
@@ -274,4 +327,7 @@ def parse_cluster_json(raw: str) -> tuple[dict[str, Any], bool]:
                 return obj, True
         except ValueError:
             pass
+    salvaged = _salvage_truncated_json(text)
+    if salvaged is not None:
+        return salvaged, True
     return {}, False

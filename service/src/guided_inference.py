@@ -1033,6 +1033,24 @@ class RenderedChatClient(_ModelClient):
         return out
 
 
+_TRANSIENT_TINKER_SUBSTRINGS = (
+    "timeout", "timed out", "connection", "reset by peer", "broken pipe",
+    "temporarily unavailable", "rate limit", "too many requests", "overloaded",
+    "service unavailable", "bad gateway", "gateway timeout", "internal server error",
+    "429", "502", "503", "504", "500",
+)
+
+
+def _is_transient_tinker_error(exc: BaseException) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    name = type(exc).__name__.lower()
+    if any(tok in name for tok in ("timeout", "connection", "ratelimit", "internalserver", "serviceunavailable", "apistatus")):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in _TRANSIENT_TINKER_SUBSTRINGS)
+
+
 class TinkerClient(RenderedChatClient):
     """Sampling from a Tinker `SamplingClient`, prompts rendered with the model's cookbook renderer."""
 
@@ -1045,6 +1063,7 @@ class TinkerClient(RenderedChatClient):
         checkpoint: str = "",
         effort: float = 0.0,
         tinker_timeout_s: float | None = None,
+        max_retries: int = 3,
         **_ignored: Any,
     ) -> None:
         from pathlib import Path
@@ -1060,6 +1079,7 @@ class TinkerClient(RenderedChatClient):
         raw_t = os.environ.get("TINKER_RPC_TIMEOUT_S", "90")
         default_timeout = float(raw_t) if str(raw_t).strip() else 90.0
         self.tinker_timeout_s = max(1.0, float(tinker_timeout_s if tinker_timeout_s is not None else default_timeout))
+        self.max_retries = max(1, int(max_retries))
         if not os.environ.get("TINKER_API_KEY"):
             for fn in ("tinker2", "tinker"):
                 p = Path.home() / fn
@@ -1114,21 +1134,31 @@ class TinkerClient(RenderedChatClient):
             messages = _attach_to_first_user(messages, [{"type": "image", "image": rgb}])
         pmi = self._renderer.build_generation_prompt(messages, effort=self.effort)
         prompt_tokens = self._model_input_length(pmi)
+        call_timeout = (
+            min(240.0, max(self.tinker_timeout_s, 60.0 + int(max_tokens) * 0.03))
+            if self.tinker_timeout_s >= 30.0
+            else self.tinker_timeout_s
+        )
+        attempts = max(2, int(getattr(self, "max_retries", 3)))
         sres = None
-        for attempt in range(2):
+        for attempt in range(attempts):
             try:
                 sres = self._sampler.sample(
                     prompt=pmi,
                     num_samples=num_samples,
                     sampling_params=self._types.SamplingParams(
                         max_tokens=max_tokens, temperature=temperature, stop=self._stop_seqs),
-                ).result(timeout=self.tinker_timeout_s)
+                ).result(timeout=call_timeout)
                 break
-            except TimeoutError:
-                if attempt == 0:
-                    time.sleep(3.0)
-                    continue
-                raise
+            except Exception as exc:
+                if not _is_transient_tinker_error(exc) or attempt + 1 >= attempts:
+                    if isinstance(exc, TimeoutError):
+                        raise
+                    if _is_transient_tinker_error(exc):
+                        raise TimeoutError(f"Tinker transient failure after {attempt + 1} attempts: {exc}") from exc
+                    raise
+                delay = 0.05 if self.tinker_timeout_s < 5.0 else min(12.0, 2.0 * (2 ** attempt) + random.uniform(0.2, 0.8))
+                time.sleep(delay)
         out = []
         for idx, seq in enumerate(sres.sequences):
             toks = list(seq.tokens)

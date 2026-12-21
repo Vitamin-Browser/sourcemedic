@@ -307,7 +307,7 @@ const LOWER_RUNTIME = new Set([
 ]);
 
 const renameCount = (a) => len(own(a, 'local_renames') || {}) + len(own(a, 'own_renames') || {});
-const isTimeout = (error) => error?.name === 'TimeoutError';
+const isTimeout = (error) => error?.name === 'TimeoutError' || error?.name === 'ConnectionError' || error?.code === 'ECONNRESET' || error?.code === 'ETIMEDOUT';
 const emptySample = () => ({ parsed: {}, raw: '', prompt_tokens: 0, tokens: 0 });
 
 /** Whole-bundle top-down cluster-joint structural restoration -> validated Source Map v3. */
@@ -375,8 +375,10 @@ export class StructuralRestorer {
     for (const u of listOr(pack.units)) {
       if (requested.has(u.unit_id)) unitChars += pyLen(strOrEmpty(or(u.elided_code, u.code)));
     }
+    let totalBindings = 0;
+    for (const uid of unitIds) totalBindings += len(listOr(own(unitBindings, pyStr(uid))));
     const callMaxTokens = mode === 'rename_manifest'
-      ? Math.min(this.maxTokens, Math.max(3584, 512 * unitIds.length + 1800))
+      ? Math.min(this.maxTokens, Math.max(3584, 512 * unitIds.length + 28 * totalBindings + 1800))
       : Math.min(this.maxTokens, Math.max(2560, Math.trunc(unitChars * 1.5) + 1800));
     const effTemp = temperature === null ? this.temperature : pyFloatOf(temperature);
     let samples;
@@ -395,7 +397,28 @@ export class StructuralRestorer {
     }
     const out = [];
     for (const s of listOr(samples)) {
-      const parsed = isDict(own(s, 'parsed')) ? s.parsed : {};
+      const rawParsed = isDict(own(s, 'parsed')) ? s.parsed : {};
+      const parsed = { ...rawParsed };
+      for (const dictKey of ['units', 'property_names', 'callee_hints', 'type_names']) {
+        const val = own(parsed, dictKey);
+        if (val !== undefined && val !== null && !isDict(val)) put(parsed, dictKey, {});
+      }
+      if (isDict(own(parsed, 'units'))) {
+        const cleanUnits = D();
+        for (const [uk, uv] of Object.entries(parsed.units)) {
+          if (isDict(uv)) {
+            const uCopy = { ...uv };
+            for (const subKey of ['renames', 'prop_renames']) {
+              const subVal = own(uCopy, subKey);
+              if (subVal !== undefined && subVal !== null && !isDict(subVal)) put(uCopy, subKey, {});
+            }
+            put(cleanUnits, uk, uCopy);
+          } else {
+            put(cleanUnits, uk, uv);
+          }
+        }
+        put(parsed, 'units', cleanUnits);
+      }
       out.push({
         parsed,
         raw: pyStr(or(own(s, 'raw'), pyJsonDumps(parsed))),
@@ -1774,12 +1797,24 @@ export class StructuralRestorer {
       let history = [...messages, { role: 'assistant', content: sample.raw }];
       const takenProps = new Set(listOr(own(pack, 'taken_prop_names')));
       const packProps = listOr(own(pack, 'renamable_properties')).filter((p) => isDict(p) && truthy(own(p, 'family')));
-      for (let round = 0; round < this.maxRepairs; round++) {
+      const maxRepairRounds = this.maxRepairs + (this.maxRepairs >= 1 && this.clusterMode === 'auto' ? 1 : 0);
+      for (let round = 0; round < maxRepairRounds; round++) {
+        const isGiantGapPass = round >= this.maxRepairs;
         const weak = [];
         const namingGaps = D();
         for (const uid of unitIds) {
           const a = assessed[uid];
           const tCur = tierOf(a);
+          if (isGiantGapPass) {
+            if (['proven', 'partial', 'names_only'].includes(tCur)) {
+              const [missed, _leaked, totalMin] = missedMinified(uid, a);
+              if (totalMin >= 40 && missed.length >= 4) {
+                weak.push(uid);
+                put(namingGaps, uid, missed);
+              }
+            }
+            continue;
+          }
           if (['names_only', 'original', 'partial'].includes(tCur) && truthy(own(a, 'feedback'))) {
             weak.push(uid);
             continue;
@@ -1799,33 +1834,63 @@ export class StructuralRestorer {
         for (const uid of unitIds) for (const k of Object.keys(dictOr(own(assessed[uid], 'prop_proposals')))) inlinePropKeys.add(k);
         const missingProps = [];
         const collidingProps = [];
-        for (const prec of packProps) {
-          const fid = pyStr(prec.family);
-          const pkey = strOrEmpty(own(prec, 'key'));
-          const rawPn = own(curPnames, fid);
-          let pn = isDict(rawPn) ? own(rawPn, 'name') : rawPn;
-          pn = isStr(pn) ? pyStrip(pn) : '';
-          if (!pn || pn === pkey) {
-            if (!has(knownPropNames, fid) && !inlinePropKeys.has(pkey)) missingProps.push(prec);
-          } else if (takenProps.has(pn)) {
-            collidingProps.push([prec, pn]);
+        if (!isGiantGapPass) {
+          for (const prec of packProps) {
+            const fid = pyStr(prec.family);
+            const pkey = strOrEmpty(own(prec, 'key'));
+            const rawPn = own(curPnames, fid);
+            let pn = isDict(rawPn) ? own(rawPn, 'name') : rawPn;
+            pn = isStr(pn) ? pyStrip(pn) : '';
+            if (!pn || pn === pkey) {
+              if (!has(knownPropNames, fid) && !inlinePropKeys.has(pkey)) missingProps.push(prec);
+            } else if (takenProps.has(pn)) {
+              collidingProps.push([prec, pn]);
+            }
           }
         }
         const propGap = Boolean(missingProps.length || collidingProps.length);
         if (!weak.length && !propGap) break;
+        // When a repair call is already triggered for this cluster, piggyback any sibling proven
+        // unit that still has >=1 missed minified binding (additive merge keeps Pass-1 names).
+        if (!isGiantGapPass && (weak.length || propGap)) {
+          for (const uid of unitIds) {
+            if (weak.includes(uid)) continue;
+            const a = assessed[uid];
+            if (tierOf(a) === 'proven') {
+              const [missed] = missedMinified(uid, a);
+              if (missed.length) {
+                weak.push(uid);
+                put(namingGaps, uid, missed);
+              }
+            }
+          }
+        }
         let retry;
         if (this.clusterMode === 'auto' && (cMode === 'rewrite' || truthy(namingGaps) || propGap)) {
           const targetUids = weak.length ? weak : unitIds.slice(0, 2);
-          const weakPack = { ...pack, units: targetUids.filter((uid) => has(byId, uid)).map((uid) => byId[uid]) };
+          const weakUnits = [];
+          for (const uid of targetUids) {
+            if (!has(byId, uid)) continue;
+            let uObj = byId[uid];
+            if (isGiantGapPass && has(namingGaps, uid)) {
+              const missedSet = new Set(namingGaps[uid]);
+              const uIds = { ...dictOr(own(uObj, 'identifiers')) };
+              uIds.ordered_bindings = listOr(own(uIds, 'ordered_bindings'))
+                .filter((b) => isDict(b) && missedSet.has(strOrEmpty(own(b, 'id'))));
+              uObj = { ...uObj, identifiers: uIds };
+            }
+            weakUnits.push(uObj);
+          }
+          const weakPack = { ...pack, units: weakUnits };
           const repairMsgs = buildClusterMessages(weakPack, { mode: 'rename_manifest' });
           const feedbackParts = [];
           for (const uid of weak) {
             const a = assessed[uid];
-            if (truthy(own(a, 'feedback'))) feedbackParts.push(a.feedback);
+            if (truthy(own(a, 'feedback')) && !isGiantGapPass) feedbackParts.push(a.feedback);
             if (has(namingGaps, uid)) {
               feedbackParts.push(
                 `### ${pyStr(uid)} (incomplete renaming)\n`
-                + `- These minified/disambiguated bindings were left unrenamed: ${namingGaps[uid].slice(0, 16).map((x) => `\`${x}\``).join(', ')}. `
+                + `- These minified/disambiguated bindings were left unrenamed: ${namingGaps[uid].slice(0, 48).map((x) => `\`${x}\``).join(', ')}. `
                 + 'You MUST provide concise, idiomatic camelCase domain names for EVERY ONE of them (never keep `_1`/`_2` suffixes).',
               );
             }
@@ -1863,7 +1928,7 @@ export class StructuralRestorer {
           retry = await this._sample(repairMsgs, targetUids, weakPack, screenshotPath, { mode: 'rename_manifest' });
         } else {
           const fbList = weak.map((uid) => or(own(assessed[uid], 'feedback'),
-            `### ${pyStr(uid)}\n- Rename all remaining minified bindings: ${(has(namingGaps, uid) ? namingGaps[uid] : []).slice(0, 16).join(', ')}`));
+            `### ${pyStr(uid)}\n- Rename all remaining minified bindings: ${(has(namingGaps, uid) ? namingGaps[uid] : []).slice(0, 48).join(', ')}`));
           history = [...history, { role: 'user', content: buildRepairMessage(fbList, weak) }];
           retry = await this._sample(history, weak, pack, screenshotPath, { mode: cMode });
           history = [...history, { role: 'assistant', content: retry.raw }];
@@ -1878,19 +1943,29 @@ export class StructuralRestorer {
           if (rcand === null || rcand === undefined) continue;
           const prevA = assessed[uid];
           const candsToTry = [rcand];
-          if (tierOf(prevA) === 'proven' && isDict(rcand) && !truthy(own(rcand, 'code'))) {
+          if (['proven', 'partial', 'names_only'].includes(tierOf(prevA)) && isDict(rcand) && !truthy(own(rcand, 'code'))) {
             const prevLocals = dictOr(own(prevA, 'local_renames'));
             const prevOwnMap = dictOr(own(prevA, 'own_renames'));
             const prevProps = dictOr(own(prevA, 'prop_proposals'));
             const newRenames = isDict(own(rcand, 'renames')) ? rcand.renames : {};
             const newProps = isDict(own(rcand, 'prop_renames')) ? rcand.prop_renames : {};
-            const mergedRenames = D(prevLocals, newRenames);
+            // Strictly additive merge: preserve Pass-1's accurate in-context non-minified
+            // names (`keepPrev`) and let Pass-2's manifest fill in missed/short bindings.
+            const keepPrev = D();
+            for (const [k, v] of Object.entries(prevLocals)) {
+              if (isStr(v) && !isMinifiedOrObf(v) && !DISAMBIG_RE.test(v)) put(keepPrev, k, v);
+            }
+            const mergedRenames = D(D(prevLocals, newRenames), keepPrev);
             const mergedProps = D(prevProps, newProps);
             const emitted = or(own(byId[uid], 'emitted_name'), '');
             const prevOwn = own(prevOwnMap, emitted);
             const mergedCand = { ...rcand, renames: mergedRenames };
             if (truthy(mergedProps)) mergedCand.prop_renames = mergedProps;
-            if (!truthy(own(mergedCand, 'restored_name')) && truthy(prevOwn)) mergedCand.restored_name = prevOwn;
+            if (truthy(prevOwn) && !isMinifiedOrObf(pyStr(prevOwn)) && !DISAMBIG_RE.test(pyStr(prevOwn))) {
+              mergedCand.restored_name = prevOwn;
+            } else if (!truthy(own(mergedCand, 'restored_name')) && truthy(prevOwn)) {
+              mergedCand.restored_name = prevOwn;
+            }
             const changedRenames = Object.keys(mergedRenames).length !== Object.keys(newRenames).length
               || Object.keys(mergedRenames).some((k) => mergedRenames[k] !== newRenames[k]);
             const changedProps = Object.keys(mergedProps).length !== Object.keys(newProps).length
@@ -1939,7 +2014,7 @@ export class StructuralRestorer {
 
     const waveWidth = clusters.length > 6 ? 6 : 3;
     const waveStarted = now();
-    const budgetS = pyFloatOf(or(process.env.SOURCEMEDIC_ASSET_BUDGET_S, 210.0));
+    const budgetS = pyFloatOf(or(process.env.SOURCEMEDIC_ASSET_BUDGET_S, 270.0));
     let wavesDone = 0;
     const unitWaveIndex = D();
     while (dirty.size) {

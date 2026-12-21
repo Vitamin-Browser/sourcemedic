@@ -223,4 +223,80 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   }
 }
 
+// Truncated JSON salvage, giant-unit manifest routing + gap-fill, import idiom hints, and same-owner clustering
+{
+  const { parseClusterJson } = await import('../src/cluster_prompt.mjs');
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+
+  const trunc = '{"module_path":"src/app.js","units":{"u1":{"restored_name":"computeTotal","renames":{"a":"items","b":"tax"}},"u2":{"restored_name":"formatRow","renames":{"x":"row","y":"trunc';
+  const [obj, ok] = parseClusterJson(trunc);
+  assert.equal(ok, true);
+  assert.equal(obj.units.u1.restored_name, 'computeTotal');
+  assert.equal(obj.units.u2.renames.x, 'row');
+  assert.equal('y' in obj.units.u2.renames, false);
+  const [badObj, badOk] = parseClusterJson('{"a": 1');
+  assert.equal(badOk, false);
+  assert.deepEqual(badObj, {});
+
+  // Giant unit (>48 bindings) stays in rewrite Pass-1, exposes all >48 bindings in Pass-2 repair
+  // with scaled maxTokens + strictly additive keep_prev, and runs targeted giant gap-fill pass!
+  const letters = 'abcdef';
+  const names = Array.from({ length: 56 }, (_, i) => `${letters[Math.floor(i / 10)]}${i % 10}`);
+  const body = names.map((nm, i) => `const ${nm} = x + ${i};`).join('\n  ');
+  const giantCode = `function g(x) {\n  ${body}\n  return ${names.join(' + ')};\n}\nconsole.log(g(1));\n`;
+  const prompts = [];
+  const maxTokensSeen = [];
+  const giantClient = {
+    guidedDecoding: false,
+    async sampleJson(opts) {
+      prompts.push(opts.messages[opts.messages.length - 1].content);
+      maxTokensSeen.push(opts.maxTokens);
+      const idx = prompts.length;
+      if (idx === 1) {
+        const p1Body = names.map((nm, i) => (i < 30 ? `const item${i} = baseVal + ${i};` : `const ${nm} = baseVal + ${i};`)).join('\n  ');
+        const p1Ret = names.map((nm, i) => (i < 30 ? `item${i}` : nm)).join(' + ');
+        const p1Code = `function sumSeries(baseVal) {\n  ${p1Body}\n  return ${p1Ret};\n}`;
+        return [{ parsed: { units: { g: { restored_name: 'sumSeries', code: p1Code } } }, tokens: 200, prompt_tokens: 200 }];
+      }
+      const ren = {};
+      if (idx === 2) {
+        ren[names[0]] = 'worseOverwrite';
+        for (let i = 30; i < 50; i++) ren[names[i]] = `item${i}`;
+        return [{ parsed: { units: { g: { restored_name: 'genericFn', renames: ren } } }, tokens: 200, prompt_tokens: 200 }];
+      }
+      for (let i = 50; i < 56; i++) ren[names[i]] = `item${i}`;
+      return [{ parsed: { units: { g: { restored_name: 'sumSeries', renames: ren } } }, tokens: 200, prompt_tokens: 200 }];
+    },
+  };
+  const rGiant = new StructuralRestorer(giantClient, { maxRepairs: 1, maxRevisits: 1 });
+  const ctxGiant = await rGiant.recoverAsset(giantCode, { filename: 'giant.js' });
+  assert.equal(prompts.length, 3);
+  assert.ok(!prompts[0].includes('Bindings to rename (in execution order):'));
+  assert.ok(prompts[1].includes('Bindings to rename (in execution order):'));
+  assert.ok(prompts[1].includes(`- \`${names[55]}\``));
+  assert.ok(maxTokensSeen[1] > 3584);
+  assert.ok(!prompts[2].includes(`- \`${names[0]}\``));
+  assert.ok(prompts[2].includes(`- \`${names[55]}\``));
+  const [[uid0, res0]] = Object.entries(ctxGiant.unit_results);
+  const giantOut = res0.code;
+  assert.ok(giantOut.includes('item55') && giantOut.includes('item0'));
+  assert.equal(ctxGiant.unit_known[uid0].restored_name, 'sumSeries');
+  assert.ok(!giantOut.includes('worseOverwrite'));
+
+  // Same-owner object/Vue methods cluster together instead of fragmenting into singletons
+  const vueObjCode = `
+    const D = {
+      data() { return { a: 1 }; },
+      computed_a() { return this.a + 1; },
+      computed_b() { return this.a + 2; },
+      computed_c() { return this.a + 3; },
+      methods_run(x) { return x + this.a; },
+      methods_stop(y) { return y - this.a; },
+    };
+    export default D;
+  `;
+  const prepVue = await dispatch('structural-prepare', { code: vueObjCode, filename: 'comp.js', max_cluster_units: 4, max_cluster_chars: 3500 });
+  assert.ok(Object.keys(prepVue.cluster_packs).length <= 2, `expected <=2 clusters for same-owner methods, got ${Object.keys(prepVue.cluster_packs).length}`);
+}
+
 console.log('PASS test_structural_restorer_guards.mjs');
