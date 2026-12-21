@@ -81,6 +81,10 @@ def main() -> None:
     ap.add_argument("--save-every", type=int, default=8)
     ap.add_argument("--seed", type=int, default=20261218)
     ap.add_argument("--max-arch-chars", type=int, default=80000)
+    ap.add_argument("--max-arch-target-chars", type=int, default=6000, help="Skip Architect RL rows whose GT JSON exceeds this char count (prevents max_tokens truncation noise)")
+    ap.add_argument("--arch-adv-scale", type=float, default=0.35, help="Relative advantage multiplier for Architect rollouts vs Cluster naming rollouts")
+    ap.add_argument("--no-length-norm", action="store_true", help="Disable Dr.GRPO-style per-sequence token-length normalization of advantages")
+    ap.add_argument("--length-norm-ref", type=float, default=256.0, help="Reference completion token count for length normalization (scale = min(1.5, ref / len(toks)))")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
     args = ap.parse_args()
@@ -93,6 +97,7 @@ def main() -> None:
     arch_rows = [
         r for r in arch_rows
         if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= args.max_arch_chars
+        and len(str(r.get("assistant_target") or json.dumps(r.get("gt_plan") or {}))) <= args.max_arch_target_chars
     ]
     with args.cluster_rl.open("r", encoding="utf-8") as fh:
         cluster_rows = [json.loads(line) for line in fh if line.strip()]
@@ -359,6 +364,8 @@ def main() -> None:
         kl_vals: list[float] = []
         n_arch_d = 0
         n_cluster_d = 0
+        arch_toks_sum = 0
+        cluster_toks_sum = 0
         for (kind, pmi, toks, lps, adv), rfut in zip(pending_items, ref_futs):
             ref_lps = None
             if rfut is not None:
@@ -368,14 +375,21 @@ def main() -> None:
                         ref_lps = list(full_ref[pmi.length : pmi.length + len(toks)])
                 except Exception:
                     ref_lps = None
-            d, kl_v = _make_grpo_datum(pmi, toks, lps, adv, types, ref_logprobs=ref_lps, kl_coef=args.kl_coef)
+            eff_adv = float(adv)
+            if not args.no_length_norm:
+                eff_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(toks))))
+            if kind == "arch":
+                eff_adv *= float(args.arch_adv_scale)
+            d, kl_v = _make_grpo_datum(pmi, toks, lps, eff_adv, types, ref_logprobs=ref_lps, kl_coef=args.kl_coef)
             if d is not None:
                 datums.append(d)
                 kl_vals.append(kl_v)
                 if kind == "arch":
                     n_arch_d += 1
+                    arch_toks_sum += len(toks)
                 else:
                     n_cluster_d += 1
+                    cluster_toks_sum += len(toks)
 
         if datums:
             fb = tc.forward_backward(datums, loss_fn="importance_sampling")
@@ -383,10 +397,14 @@ def main() -> None:
             fb.result(timeout=480.0)
             opt.result(timeout=480.0)
 
+        tot_toks = arch_toks_sum + cluster_toks_sum
         rec = {
             "step": step,
             "arch_datums": n_arch_d,
             "cluster_datums": n_cluster_d,
+            "arch_tok_share": round(arch_toks_sum / max(1, tot_toks), 4),
+            "arch_mean_toks": round(arch_toks_sum / max(1, n_arch_d), 1) if n_arch_d else 0.0,
+            "cluster_mean_toks": round(cluster_toks_sum / max(1, n_cluster_d), 1) if n_cluster_d else 0.0,
             "arch_reward": round(sum(float(g.get("reward", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
             "arch_valid": round(sum(1 for g in arch_grades if g.get("valid")) / max(1, len(arch_grades)), 4),
             "arch_ari": round(sum(float(g.get("ari", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
