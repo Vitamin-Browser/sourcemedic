@@ -135,7 +135,9 @@ async function exchange(url, { method, headers, body, timeoutS, fetchImpl = glob
       if (location && redirectable && hops < 10) {
         await res.body?.cancel();
         target = new URL(location, target).href;
-        const h = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !['content-type', 'content-length'].includes(k.toLowerCase())));
+        // The key belongs to the configured server, not to wherever it redirects.
+        const drop = ['content-type', 'content-length', ...(new URL(target).origin === new URL(url).origin ? [] : ['authorization'])];
+        const h = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !drop.includes(k.toLowerCase())));
         req = { method: 'GET', headers: h };
         continue;
       }

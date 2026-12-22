@@ -945,14 +945,24 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
   });
   // The scope enclosing an offset: the innermost scope whose block strictly contains it.
   scopes.sort((a, b) => a.block.start - b.block.start || b.block.end - a.block.end);
+  // Scope blocks nest, so each one's enclosing scope is the nearest earlier one still open at its start.
+  const enclosing = [];
+  for (let i = 0; i < scopes.length; i++) {
+    let j = i - 1;
+    while (j >= 0 && scopes[j].block.end <= scopes[i].block.start) j = enclosing[j];
+    enclosing.push(j);
+  }
   const scopeAt = (offset) => {
     if (offset == null) return program.scope;
-    let best = program.scope;
-    for (const sc of scopes) {
-      if (sc.block.start >= offset) break;
-      if (offset < sc.block.end && (best === program.scope || sc.block.start >= best.block.start)) best = sc;
+    let lo = 0;
+    let hi = scopes.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (scopes[mid].block.start < offset) lo = mid + 1; else hi = mid;
     }
-    return best;
+    let i = lo - 1;
+    while (i >= 0 && scopes[i].block.end <= offset) i = enclosing[i];
+    return i >= 0 ? scopes[i] : program.scope;
   };
   const observed = protectedRenameBindings(ast);
   const aliased = sloppyAliasedBindings(ast);
@@ -1046,9 +1056,18 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     setName(binding, taken(binding, wanted) ? fresh(wanted) : wanted);
   }
   // A leaving binding gave up its name but may keep it after all: names stay unique per scope.
+  const nameCounts = new Map(); // scope -> Map(finalName -> how many of its bindings have it)
   for (const binding of [...plan.keys()]) {
-    const clash = Object.values(binding.scope.bindings).some((o) => o !== binding && nameOf(o) === nameOf(binding));
-    if (clash) setName(binding, fresh(wantedOf.get(binding)));
+    let counts = nameCounts.get(binding.scope);
+    if (!counts) {
+      nameCounts.set(binding.scope, (counts = new Map()));
+      for (const o of Object.values(binding.scope.bindings)) counts.set(nameOf(o), (counts.get(nameOf(o)) || 0) + 1);
+    }
+    const name = nameOf(binding);
+    if (counts.get(name) < 2) continue;
+    setName(binding, fresh(wantedOf.get(binding)));
+    counts.set(name, counts.get(name) - 1);
+    counts.set(nameOf(binding), (counts.get(nameOf(binding)) || 0) + 1);
   }
   // Capture: a reference that would now resolve to a different binding of the same final name.
   let localsMoved = 0;

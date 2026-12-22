@@ -77,6 +77,31 @@ function serve(handler) {
   }
 }
 
+// A redirect to another server does not take the API key along.
+{
+  const auth = [];
+  const answer = (req, res) => {
+    auth.push(req.headers.authorization);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"data":[{"id":"m"}]}');
+  };
+  const other = await serve(answer);
+  const first = await serve((req, res) => {
+    if (req.url === '/v1/moved') return answer(req, res);
+    res.writeHead(302, { Location: req.url === '/v1/models' ? '/v1/moved' : `${other.base}/x` });
+    return res.end();
+  });
+  try {
+    const client = await makeModelClient('openai_compat', { baseUrl: first.base, model: 'auto', apiKey: 'secret' });
+    assert.equal(client.model, 'm');
+    await client._httpPostJson(`${first.base}/v1/chat/completions`, {});
+    assert.deepEqual(auth, ['Bearer secret', undefined]);
+  } finally {
+    first.server.close();
+    other.server.close();
+  }
+}
+
 // A server that cannot be reached is retried, then reported as a network error.
 {
   const { server, base } = await serve(() => {});

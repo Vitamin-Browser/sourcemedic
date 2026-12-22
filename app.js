@@ -210,44 +210,52 @@ export async function collectFromUrlBrowser(pageUrl, {
   // A throwaway profile: Chrome 136+ refuses remote debugging on the default profile, and a fresh
   // one avoids first-run work and lock contention with the user's own browser.
   const profileDir = mkdtempSync(path.join(tmpdir(), 'sourcemedic-browser-'));
-  const child = spawn(browserPath, [
-    '--headless=new',
-    `--user-data-dir=${profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-gpu',
-    '--no-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-extensions',
-    '--remote-debugging-port=0',
-    '--window-size=1280,800',
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let child;
+  const launch = (extraArgs) => new Promise((resolve, reject) => {
+    child = spawn(browserPath, [
+      '--headless=new',
+      `--user-data-dir=${profileDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--disable-extensions',
+      '--remote-debugging-port=0',
+      '--window-size=1280,800',
+      ...extraArgs,
+      'about:blank',
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let buf = '';
+    // Cold starts on CI runners can take well over 10s; allow the whole capture budget.
+    const timer = setTimeout(() => reject(new Error(`Headless browser startup timed out after ${timeoutMs}ms`)), timeoutMs);
+    const onData = (chunk) => {
+      buf += chunk.toString('utf8');
+      const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) {
+        clearTimeout(timer);
+        child.stderr.off('data', onData);
+        child.stderr.resume();
+        resolve(m[1]);
+      }
+    };
+    child.stderr.on('data', onData);
+    // 'close' and not 'exit': by then all of stderr has been read.
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error(`Headless browser exited early (code ${code})`), { noSandbox: /sandbox/i.test(buf) }));
+    });
+    child.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
 
   let ws;
   try {
-    const wsBase = await new Promise((resolve, reject) => {
-      let buf = '';
-      // Cold starts on CI runners can take well over 10s; allow the whole capture budget.
-      const timer = setTimeout(() => reject(new Error(`Headless browser startup timed out after ${timeoutMs}ms`)), timeoutMs);
-      const onData = (chunk) => {
-        buf += chunk.toString('utf8');
-        const m = buf.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-        if (m) {
-          clearTimeout(timer);
-          child.stderr.off('data', onData);
-          resolve(m[1]);
-        }
-      };
-      child.stderr.on('data', onData);
-      child.once('exit', (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Headless browser exited early (code ${code})`));
-      });
-      child.once('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
+    // Chrome cannot sandbox itself as root or in most containers, and says so as it exits.
+    const wsBase = await launch([]).catch((error) => {
+      if (!error.noSandbox) throw error;
+      return launch(['--no-sandbox']);
     });
 
     const dbgOrigin = wsBase.replace(/^ws:/, 'http:').replace(/\/devtools\/.*$/, '');

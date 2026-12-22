@@ -1,5 +1,14 @@
 # Changelog
 
+## service 0.1.0-alpha.9
+
+- Assembling a bundle with thousands of functions no longer slows down with the square of their number.
+- The OpenAI-compatible client does not send its API key along when a server redirects to another origin.
+
+## sourcemedic 0.1.0-alpha.6
+
+- Page capture runs Chrome in its sandbox, and without it only where Chrome cannot use one (root, most containers).
+
 ## service 0.1.0-alpha.8
 
 - **Behaviour change:** without an API key, a POST from a website origin that is neither local nor allowed now gets 403 `cors_origin_forbidden`. Any site the user visited could make a local service do work.

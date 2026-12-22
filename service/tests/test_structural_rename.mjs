@@ -783,3 +783,18 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(taken.applied.q, 'x2');
   console.log('PASS declaration kinds, exports and sloppy-mode aliases');
 }
+
+{
+  // Many functions in one scope: an anchored proposal finds its own function's local, and names stay unique.
+  let code = '';
+  const proposals = [];
+  for (let i = 0; i < 1500; i++) {
+    const anchor = code.length;
+    code += `function f${i}(a){return a+${i}}`;
+    proposals.push({ key: `f${i}`, from: `f${i}`, to: 'shared' }, { key: `a${i}`, from: 'a', to: `value${i}`, anchor: anchor + 10 + String(i).length });
+  }
+  const r = applyScopedRenames(code, proposals);
+  assert.match(r.code, /^function shared2\(value0\)\{return value0\+0\}function shared3\(value1\)\{return value1\+1\}/);
+  assert.match(r.code, /function shared\(value1499\)\{return value1499\+1499\}$/);
+  console.log('PASS renames across many sibling scopes');
+}
