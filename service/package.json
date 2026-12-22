@@ -1,6 +1,6 @@
 {
   "name": "@vitamin-browser/sourcemedic-service",
-  "version": "0.1.0-alpha.7",
+  "version": "0.1.0-alpha.8",
   "description": "SourceMedic's service: the /v1/map HTTP server, structural restoration and model clients in Node (no Python needed), plus the source-map, deobfuscation and equivalence/runtime-parity engine. The Python server remains for the Tinker backend and training.",
   "license": "MIT",
   "repository": {
@@ -59,7 +59,7 @@
     "@jridgewell/gen-mapping": "^0.3.13",
     "@jridgewell/remapping": "^2.3.5",
     "@jridgewell/trace-mapping": "^0.3.31",
-    "@vitamin-browser/js-ast": "^0.1.0-alpha.0",
+    "@vitamin-browser/js-ast": "^0.1.0-alpha.1",
     "css-tree": "^3.2.1",
     "esbuild": "^0.28.2",
     "fast-check": "^4.11.0",
