@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { TraceMap, originalPositionFor } from '@jridgewell/trace-mapping';
 import { normalizeJs } from '@vitamin-browser/js-ast';
+import { dispatch } from '../src/ast_rpc_daemon.mjs';
 import { protectedRenameBindings } from '../src/rename_hazards.mjs';
 
 const normalize = (code, options = {}) => normalizeJs(code, { hazards: protectedRenameBindings, holdSourceRegions: true, ...options });
@@ -30,4 +31,10 @@ const method = 'var z=1e3;var o={m( x ){return x}};console.log(o.m.toString())';
 assert.equal(normalize(method).code, method);
 assert.equal(normalize('var z=1e3;var o={m:function( x ){return x}};console.log(String(o.m))').code,
   'var z = 1000;\nvar o = {\n  m: function( x ){return x}\n};\nconsole.log(String(o.m));');
+// Editing path: cheap hold unminify, without the precise analyzer.
+const edited = await dispatch('unminify', { code: 'var z=1e3;function a( b ){return b+1}console.log(a.toString())' });
+assert.equal(edited.ok, true);
+assert.equal(edited.code, 'var z = 1000;\nfunction a( b ){return b+1}\nconsole.log(a.toString());');
+const fast = await dispatch('unminify', { code: 'var z=1e3;console.log(z.toString(16))', mode: 'safe' });
+assert.match(fast.code, /var z = 1000/);
 console.log('js_normalizer: ok');

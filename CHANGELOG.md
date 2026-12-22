@@ -2,6 +2,9 @@
 
 ## service 0.1.0-alpha.3 (unreleased)
 
+- The Node daemon accepts `unminify` (`mode`: `fast`, `hold`, `safe`) for interactive editing. It uses
+  `@vitamin-browser/js-ast`'s cheap source-text hazards. Verified `normalized-map` still runs
+  `protectedRenameBindings`.
 - **One model interface besides Tinker.** The service's model clients are `openai_compat` and `tinker`
   (`guided_inference.make_model_client(backend, ...)`, classes `OpenAICompatClient` and `TinkerClient`).
   vLLM, SGLang, llama.cpp, Ollama, Gemini and OpenAI are all reached through their OpenAI-compatible

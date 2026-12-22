@@ -4,6 +4,7 @@ The JavaScript AST engine shared by [SourceMedic](https://github.com/Vitamin-Bro
 [Sliverback](https://github.com/Vitamin-Browser/sliverback) and Vitamin. It is one small package so that no repo keeps its own copy of the normalizer or the renamer:
 
 - **`normalizeJs`**: deterministic, behaviour-preserving readability rewrites of shipped JavaScript, with an exact Source Map v3 back to the input.
+- **`unminifyJs`**: the same printer with editing/sharing modes: `fast` (no hazard analysis), `hold` (keep identifiable stringified functions, default), `safe` (leave the file as shipped when a `toString` receiver is unknown). `sourceTextHazards` is the cheap analyzer those modes use; SourceMedic's `protectedRenameBindings` remains the precise one for verified maps.
 - **`applyJsManifest`**: scope-safe lexical and property renaming as exact span edits. The result is checked to still parse, and its map is chained through normalization to the shipped bytes.
 - **`buildShippedMap`**: a Source Map v3 from a shipped asset's tokens back to readable workspace modules.
 - **Scope primitives** that rename manifests are keyed by: `indexScopes`, `findEvalScopes`, `collectFreeGlobalsByScope` and `collectSnippet`.
@@ -48,7 +49,20 @@ Options:
 | `hazards` | `null` | `(ast) => RenameHazards`. A `sourceSensitive` program (one that reads function source text) comes back as shipped. |
 | `holdSourceRegions` | `false` | With a `sourceSensitive` program, print only the hazard analyzer's `sourceRegions` exactly as shipped (each region maps onto itself token by token) and normalize the code around them. If a region cannot be held (a method, an exported declaration, or unknown), the whole input comes back as shipped. |
 
-SourceMedic's analyzer is `protectedRenameBindings` from `@vitamin-browser/sourcemedic-service/rename_hazards.mjs`:
+`unminifyJs` is the entry point for editors and live sharing. `fast` skips hazard analysis (Sliverback capture already does this). `hold` runs `sourceTextHazards`, a linear walk, and keeps only the functions it can name; a 2 MB bundle stays in the same few seconds as `normalizeJs`. `safe` refuses to reprint when any `toString` receiver is unknown. Number formatting (`n.toString(16)`) and `Object.prototype.toString.call(x)` are not treated as function-source reads. Precise whole-file value flow (`protectedRenameBindings`) is for verified maps: on that same 2 MB bundle it took minutes.
+
+```js
+import { unminifyJs } from '@vitamin-browser/js-ast';
+
+unminifyJs('var z=1e3;function a( b ){return b+1}console.log(a.toString())').code;
+// var z = 1000;
+// function a( b ){return b+1}
+// console.log(a.toString());
+
+unminifyJs(minifiedBundle, { mode: 'fast' }).code; // pretty-print, no holding
+```
+
+SourceMedic's precise analyzer is `protectedRenameBindings` from `@vitamin-browser/sourcemedic-service/rename_hazards.mjs`:
 
 ```js
 import { protectedRenameBindings } from '@vitamin-browser/sourcemedic-service/rename_hazards.mjs';

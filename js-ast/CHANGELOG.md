@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `unminifyJs(code, { mode })` for editing and sharing: `fast` pretty-prints with no hazard analysis, `hold` (default) keeps identifiable stringified functions as shipped, `safe` leaves the file as shipped when a `toString` receiver is unknown.
+- `sourceTextHazards` is a linear source-text analyzer. Precise `protectedRenameBindings` stays in the service for verified maps; on a 2 MB production bundle it took minutes, which is too slow for interactive editing. Number formatting (`n.toString(16)`), `Object.prototype.toString.call(x)` and other builtin `toString` methods are not treated as function-source reads.
+
 ## 0.1.0-alpha.0
 
 First release. This is the AST engine that Sliverback shipped as `src/ast_transform.mjs` (`@vitamin-browser/sliverback/ast`), moved into its own package so that SourceMedic, Sliverback and Vitamin share one copy. Its output is byte-identical to Sliverback 0.1.0-alpha.2.

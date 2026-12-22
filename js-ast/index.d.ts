@@ -81,6 +81,32 @@ export interface NormalizeResult {
  */
 export function normalizeJs(code: string, options?: NormalizeOptions): NormalizeResult;
 
+/** Cheap source-text hazards: identifiable `toString` reads, without whole-file value flow. */
+export function sourceTextHazards(ast: File): RenameHazards;
+/** True when the source mentions `toString`, so a reprint might change `Function.prototype.toString`. */
+export function mayReadFunctionSource(code: string): boolean;
+
+export type UnminifyMode = 'fast' | 'hold' | 'safe';
+
+export interface UnminifyOptions {
+  /**
+   * `fast`: pretty-print, no hazard analysis.
+   * `hold` (default): pretty-print, keep identifiable stringified functions as shipped.
+   * `safe`: like `hold`, and leave the file as shipped when a `toString` receiver is unknown.
+   */
+  mode?: UnminifyMode;
+  sourceMap?: boolean;
+  sourceFileName?: string;
+  /** Precise analyzer; default is `sourceTextHazards`. */
+  hazards?: HazardAnalyzer | null;
+}
+
+/**
+ * Readable form of shipped JavaScript. See `UnminifyOptions.mode`.
+ * Unparseable input comes back unchanged with `ok: false`.
+ */
+export function unminifyJs(code: string, options?: UnminifyOptions): NormalizeResult;
+
 /** Deterministic DFS scope numbering (`s0` = program) that rename manifests are keyed by. */
 export function indexScopes(ast: File): { scopeToId: Map<Scope, string>; idToScope: Map<string, Scope> };
 /** Scopes whose subtree holds a direct `eval(...)` or a `with` statement. */

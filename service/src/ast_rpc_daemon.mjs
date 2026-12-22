@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
-import { normalizeJs } from '@vitamin-browser/js-ast';
+import { normalizeJs, unminifyJs } from '@vitamin-browser/js-ast';
 import { protectedRenameBindings } from './rename_hazards.mjs';
 import { deobfuscateJs, detectObfuscation } from './deobfuscator.mjs';
 import { checkRuntimeParity } from '#runtime-parity';
@@ -302,6 +302,17 @@ export async function dispatch(method, params = {}) {
       return { ok: true, pong: true };
     case 'check-native-map':
       return checkNativeMap(params.shipped || '', params.map || {}, { minCoverage: params.min_coverage ?? 0.5 });
+    case 'unminify': {
+      // Cheap readable form for editing. Verified `normalized-map` still uses precise hazards.
+      const mode = params.mode === 'fast' || params.mode === 'safe' || params.mode === 'hold' ? params.mode : 'hold';
+      const hazards = params.precise ? protectedRenameBindings : null;
+      return unminifyJs(params.code || '', {
+        mode,
+        sourceMap: Boolean(params.source_map || params.sourceMap),
+        sourceFileName: params.file || 'original.min.js',
+        hazards,
+      });
+    }
     case 'normalized-map': {
       // Deterministic Layer-1 lifted map without a model: deobfuscate + simplify/CF/JSX lift + format.
       const shipped = params.code || '';
