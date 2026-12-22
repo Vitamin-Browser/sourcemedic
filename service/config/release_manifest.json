@@ -1,18 +1,18 @@
 {
   "checkpoints": {
-    "athelas-26b": "tinker://c15a10d5-7531-5fcc-84bc-1395bfc9e252:train:0/sampler_weights/athelas-v42b-r64-balanced-rl-step16"
+    "athelas-26b": "tinker://ca4ce5c2-a143-5e95-8a0c-7cf57059238f:train:0/sampler_weights/athelas-v54-r64-direct-rl-7dde159-step16"
   },
   "tinker": {
-    "checkpoint": "tinker://c15a10d5-7531-5fcc-84bc-1395bfc9e252:train:0/sampler_weights/athelas-v42b-r64-balanced-rl-step16",
+    "checkpoint": "tinker://ca4ce5c2-a143-5e95-8a0c-7cf57059238f:train:0/sampler_weights/athelas-v54-r64-direct-rl-7dde159-step16",
     "base_model": "thinkingmachines/Inkling-2-Mini:peft:65536:free",
     "public": true
   },
   "huggingface": {
     "repo": "Vitamin-Browser/athelas-26b",
     "canonical_repo": "vitamin-browser/athelas-26b",
-    "revision": "86534e7d567fc67d4ea25536f824cc4806e60e42",
+    "revision": "50824338be12fff4e79fc249e8ddccaa17b62488",
     "adapter_repo": "Vitamin-Browser/athelas-26b",
-    "adapter_sha256": "88e175ee26c5e80d49abd660aa99139f35e38c93f83c809dcc21bb4dbbd7a2fa",
+    "adapter_sha256": "4f5df8a68f5ee82c7215c0da7e9ad2683223891e34d80e7b7af0ced5da907ca2",
     "base_model": "thinkingmachines/Inkling-2-Mini",
     "format": "peft-lora",
     "lora_rank": 64,
