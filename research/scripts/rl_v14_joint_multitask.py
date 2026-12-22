@@ -116,7 +116,8 @@ def main() -> None:
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
     ap.add_argument("--local-cov-weight", type=float, default=0.30, help="Reward weight on local/param rename_coverage (bump to ~0.60 to cure empty_renames)")
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
-    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry to eliminate 1-group splits")
+    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry or wrong_extension to eliminate 1-group splits and .ts slips")
+    ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="Optional tiny gold-target cross_entropy LR on step arch_batch ONLY (0: off; e.g. 2.5e-7 prevents Arch validity decay without touching cluster RL)")
     ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--save-every", type=int, default=8)
@@ -334,7 +335,12 @@ def main() -> None:
         arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
         if args.split_invalid_penalty > 0.0:
             for g in arch_grades:
-                if not g.get("valid") and g.get("reason") == "invalid_split_entry":
+                reason = str(g.get("reason") or "")
+                if not g.get("valid") and (
+                    reason == "invalid_split_entry"
+                    or reason.startswith("wrong_extension:")
+                    or reason.startswith("split_wrong_extension:")
+                ):
                     g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
 
         # Collect & grade Phase-2 Cluster rollouts
@@ -457,6 +463,42 @@ def main() -> None:
             fb.result(timeout=480.0)
             opt.result(timeout=480.0)
 
+        arch_sft_n = 0
+        arch_sft_loss = None
+        if args.arch_sft_anchor_lr > 0.0 and arch_batch:
+            from tinker_cookbook.renderers import TrainOnWhat
+            from tinker_cookbook.supervised.common import datum_from_model_input_weights
+
+            sft_datums = []
+            for r in arch_batch:
+                msgs = r.get("messages")
+                if not msgs:
+                    pmsgs = list(r.get("prompt_messages") or [])
+                    tgt = str(r.get("assistant_target") or "").strip()
+                    if pmsgs and tgt:
+                        msgs = pmsgs + [{"role": "assistant", "content": tgt}]
+                if not msgs:
+                    continue
+                mi, wts = renderer.build_supervised_example(
+                    msgs,
+                    train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
+                    effort=0.0,
+                )
+                if mi.length >= 4:
+                    d_sft = datum_from_model_input_weights(mi, wts)
+                    if d_sft is not None:
+                        sft_datums.append(d_sft)
+            if sft_datums:
+                fb_sft = tc.forward_backward(sft_datums, loss_fn="cross_entropy")
+                opt_sft = tc.optim_step(types.AdamParams(learning_rate=args.arch_sft_anchor_lr, beta1=0.9, beta2=0.95, eps=1e-8))
+                fb_sft_res = fb_sft.result(timeout=360.0)
+                opt_sft.result(timeout=360.0)
+                arch_sft_n = len(sft_datums)
+                m_sft = getattr(fb_sft_res, "metrics", None) or {}
+                w_sum = float(m_sft.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in sft_datums)
+                if w_sum > 0:
+                    arch_sft_loss = round(float(m_sft.get("loss:sum", 0.0)) / w_sum, 4)
+
         tot_toks = arch_toks_sum + cluster_toks_sum
         rec = {
             "step": step,
@@ -477,6 +519,8 @@ def main() -> None:
             "arch_skipped_invalid_groups": arch_skipped_invalid_groups,
             "cluster_clamped_invalid": cluster_clamped_invalid,
             "cluster_skipped_invalid_groups": cluster_skipped_invalid_groups,
+            "arch_sft_datums": arch_sft_n,
+            "arch_sft_loss": arch_sft_loss,
             "mean_kl": round(sum(kl_vals) / max(1, len(kl_vals)), 4),
             "elapsed_s": round(time.monotonic() - t0, 1),
         }
