@@ -75,4 +75,16 @@ const recovered = 'function total(item, quantity) {\n  return item.price * quant
     console.log('skip: isolation unavailable for webcrack', d.error || '');
   }
 }
+// Two units of a module far apart in the bundle: the alignment between them needs little memory
+// (18,000 tokens once took 2.7 GB).
+{
+  const between = Array.from({ length: 2000 }, (_, i) => `q(${i % 7},a+${i % 5});`).join('');
+  const recovered = lexJs('alpha(1,"first");k(beta,cat);omega(2,"last");');
+  const shipped = lexJs(`alpha(1,"first");k(b,c);${between}omega(2,"last");`);
+  const before = process.memoryUsage().arrayBuffers;
+  const pairs = alignTokens(recovered, shipped);
+  assert.ok(process.memoryUsage().arrayBuffers - before < 200e6);
+  assert.equal(pairs.length, recovered.length);
+  for (const [i, j] of pairs) assert.equal(recovered[i].kind, shipped[j].kind);
+}
 console.log('source map tests passed');

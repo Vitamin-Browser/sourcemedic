@@ -2,7 +2,7 @@
 // printed exactly as shipped while the code around them is normalized, and mapped onto themselves.
 import * as t from '@babel/types';
 import { decode, encode } from '@jridgewell/sourcemap-codec';
-import { traverse } from './parse.js';
+import { traverse, splitJsLines, toJsLines } from './parse.js';
 
 /**
  * The functions and classes covering `regions` (`[start, end]` offsets), as
@@ -65,14 +65,14 @@ export function placeHeld(ast, held) {
 export function spliceHeld(gen, map, held) {
   const byName = new Map(held.map((h) => [h.placeholder, h]));
   const pattern = new RegExp(held.map((h) => h.placeholder).join('|'), 'g');
-  const lines = gen.split('\n');
-  const mappings = map ? decode(map.mappings) : null;
-  const outLines = [];
+  const lines = splitJsLines(gen);
+  const mappings = map ? toJsLines(decode(map.mappings), gen) : null;
+  const outLines = []; // each with its terminator
   const outMappings = [];
   const tokens = (s) => [...s.matchAll(/[A-Za-z_$][\w$]*|\d+|\S/g)].map((m) => m.index);
   let seen = 0;
   for (let li = 0; li < lines.length; li++) {
-    const line = lines[li];
+    const [line, lineEnd] = lines[li];
     const segs = mappings ? mappings[li] || [] : [];
     let cur = '';
     let curSegs = [];
@@ -88,10 +88,10 @@ export function spliceHeld(gen, map, held) {
       copy(m.index);
       let end = m.index + m[0].length;
       if (h.declaration && line[end] === ';') end++;
-      const textLines = h.text.split('\n');
-      textLines.forEach((tl, i) => {
+      const textLines = splitJsLines(h.text);
+      textLines.forEach(([tl], i) => {
         if (i > 0) {
-          outLines.push(cur);
+          outLines.push(cur + textLines[i - 1][1]);
           outMappings.push(curSegs);
           cur = '';
           curSegs = [];
@@ -106,11 +106,11 @@ export function spliceHeld(gen, map, held) {
       seen++;
     }
     copy(line.length);
-    outLines.push(cur);
+    outLines.push(cur + lineEnd);
     outMappings.push(curSegs);
   }
   if (seen !== held.length) return null;
-  const code = outLines.join('\n');
+  const code = outLines.join('');
   if (!map) return { code, sourcemap: null };
   return { code, sourcemap: { ...map, mappings: encode(outMappings.map((sgs) => sgs.sort((a, b) => a[0] - b[0]))) } };
 }

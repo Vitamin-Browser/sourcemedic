@@ -41,3 +41,17 @@ const different = [
 ];
 for (const [a, b] of different) assert.notEqual(canon(a), canon(b), `${a}  vs  ${b}`);
 console.log('PASS canonical forms converge only for equivalent code');
+
+{
+  const out = (code) => canonicalizeJs(code).code.replace(/\s+/g, ' ').trim();
+  // A string statement in parentheses is not a directive, and must not become one.
+  assert.doesNotMatch(out('function f(){("use strict");return this}'), /use strict/);
+  assert.match(out('function f(){"use strict";return this}'), /"use strict"/);
+  // `(a == null ? void 0 : a.f)()` calls `f` without `this`, and throws when `a` is null.
+  assert.notEqual(out('function f(a){return (null==a?void 0:a.g)()}'), out('function f(a){return a?.g()}'));
+  // With the TypeScript plugin this reads as one generic call.
+  assert.match(out('g((a<b,c>(1)))'), /\(\(a < b, c > 1\)\)/);
+  assert.equal(out('function f(){for(var i=0;i<3;++i)g(i)}'), out('function f(){for(var i=0;i<3;i++)g(i)}'));
+  assert.notEqual(out('function f(i){return ++i}'), out('function f(i){return i++}'));
+}
+console.log('PASS canonical form keeps directives, receivers and sequences');

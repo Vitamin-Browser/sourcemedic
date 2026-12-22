@@ -2,7 +2,9 @@
 import json
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -12,7 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import server  # noqa: E402
-from map_service import BadRequestError, MapService, PayloadTooLargeError, decode_http_screenshot  # noqa: E402
+from map_service import BadRequestError, MapService, PayloadTooLargeError, decode_http_screenshot, inline_scripts  # noqa: E402
 
 
 class HttpHarness:
@@ -68,6 +70,33 @@ class ServerHttpTests(HttpHarness, unittest.TestCase):
             {"code": "x", "use_csp": False},
         ):
             self.assertEqual(self.call(url + "/v1/map", body)[0], 400, body)
+
+    def test_an_open_loopback_service_refuses_posts_from_other_sites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, url = self.start("--serve-index", directory)
+            body = {"code": "function a(b){return b}"}
+            for origin in ("https://evil.example", "null"):
+                headers = {"Origin": origin, "Content-Type": "text/plain"}
+                self.assertEqual(self.call(url + "/v1/map", body, headers)[0], 403, origin)
+                self.assertEqual(self.call(url + "/v1/index/publish", {"namespace": "team", "entries": []}, headers)[0], 403, origin)
+            self.assertEqual(self.call(url + "/v1/map", body, {"Origin": "http://localhost:5173"})[0], 200)
+            # `Public` is the file of `public` where file names ignore case.
+            self.assertEqual(self.call(url + "/v1/index/publish", {"namespace": "Public", "entries": []})[0], 403)
+
+    def test_a_source_map_that_is_not_an_object_is_rejected(self):
+        _, url = self.start()
+        for sourcemap in ("null", "[]", "3", "{"):
+            status, _, text = self.call(url + "/v1/map", {"code": "var a=1", "sourcemap": sourcemap})
+            self.assertEqual(status, 200, text)
+            self.assertRegex(json.loads(text)["attempts"][0]["error"], r"^invalid_source_map: ")
+
+    def test_inline_scripts_are_found_in_one_pass(self):
+        started = time.monotonic()
+        for tag in ("<script>", "<script "):
+            self.assertEqual(inline_scripts(tag * 25_000), [])
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(inline_scripts('<script>a()</script><script src=x></script><SCRIPT type="module">b()</script >'),
+                         [{"code": "a()", "filename": "inline-script-0.js"}, {"code": "b()", "filename": "inline-script-2.js"}])
 
     def test_authentication_from_sourcemedic_and_legacy_env(self):
         for env in ({"SOURCEMEDIC_API_KEY": "k1"}, {"SLIVERBACK_MODEL_API_KEY": "k1"}):

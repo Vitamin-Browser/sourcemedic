@@ -46,3 +46,24 @@ const observedCases = [
 ];
 for (const [why, a, b, expected] of observedCases) assert.equal(eq(a, b), expected, why);
 console.log('PASS function name observation follows flows');
+
+// Each pair behaves differently and was once accepted as the same program.
+const behaviour = [
+  ['async dropped', 'async function f(a){return a}', 'function f(a){return a}'],
+  ['generator dropped', 'function*f(a){return a}', 'function f(a){return a}'],
+  ['prefix update', 'function f(a){return a++}', 'function f(a){return ++a}'],
+  ['statement moved into a branch', 'function f(a){if(a)g();h()}', 'function f(a){if(a){g();h()}}'],
+  ['argument moved between calls', 'function f(a,b){return g(h(a),b)}', 'function f(a,b){return g(h(a,b))}'],
+  ['other label', 'a:for(;;){b:for(;;){break a}}', 'a:for(;;){b:for(;;){break b}}'],
+  ['other private name', 'class A{#a=1;#b=2;g(){return this.#a}}', 'class A{#a=1;#b=2;g(){return this.#b}}'],
+  ['array hole', 'var x=[,1]', 'var x=[1]'],
+  ['for slots', 'for(a();;)b()', 'for(;a();)b()'],
+  ['swapped exports', 'var a=1,b=2;export{a as x,b as y}', 'var a=1,b=2;export{a as y,b as x}'],
+  ['shared `let` made `const`', 'let a=1;function f(){a}', 'const a=1;function f(){a}'],
+  ['block function and its variable', '(function(){var a=1;{function a(){}}return typeof a})()', '(function(){var b=1;{function a(){}}return typeof b})()'],
+  ['variable given a block function\'s name', '(function(){var q=1;{function x(){}}return typeof q})()', '(function(){var x=1;{function x(){}}return typeof x})()'],
+];
+for (const [why, a, b] of behaviour) assert.equal(eq(a, b), false, why);
+// Names declared by a pattern in `catch` are ordinary names.
+assert.equal(eq('function f(){try{g()}catch({a:b}){h(b)}}', 'function f(){try{g()}catch({a:code}){h(code)}}'), true);
+console.log('PASS arrangement, flags, labels and aliases are part of the comparison');

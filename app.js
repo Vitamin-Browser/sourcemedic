@@ -18,10 +18,15 @@ export function sourceMappingURL(code) {
   return matches.length ? matches[matches.length - 1][1] : null;
 }
 
+// A `%` that starts no escape is kept as it is.
+function decodeUri(text) {
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
 function decodeDataUrl(url) {
   const match = /^data:[^,]*?(;base64)?,(.*)$/s.exec(url);
   if (!match) return null;
-  return match[1] ? Buffer.from(match[2], 'base64').toString('utf8') : decodeURIComponent(match[2]);
+  return match[1] ? Buffer.from(match[2], 'base64').toString('utf8') : decodeUri(match[2]);
 }
 
 /** A relative path that stays inside its root: no empty, `.` or `..` segments, no drive letters. */
@@ -32,11 +37,27 @@ export function safeRelative(value) {
   return parts.join('/') || 'index';
 }
 
+/** `[element, attributes, body]` of each `<script>`, in one pass: a single pattern would rescan the
+ * rest of a hostile page from every tag that is not closed. */
+function* scriptElements(html) {
+  const open = /<script\b/gi;
+  const close = /<\/script\s*>/gi;
+  for (let m; (m = open.exec(html));) {
+    const gt = html.indexOf('>', open.lastIndex);
+    if (gt < 0) return;
+    close.lastIndex = gt + 1;
+    const end = close.exec(html);
+    if (!end) return;
+    yield [html.slice(m.index, close.lastIndex), html.slice(open.lastIndex, gt), html.slice(gt + 1, end.index)];
+    open.lastIndex = close.lastIndex;
+  }
+}
+
 /** Extract executable inline `<script>` blocks from HTML as virtual assets (`__inline_0.js`, ...). */
 export function extractInlineScripts(html, { minChars = MIN_INLINE_SCRIPT_CHARS } = {}) {
   const out = [];
   let idx = 0;
-  for (const match of String(html || '').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+  for (const match of scriptElements(String(html || ''))) {
     const attrs = match[1] || '';
     const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
     if (src) continue;
@@ -66,7 +87,7 @@ export async function collectFromDirectory(root, { maxAssets = Infinity, include
         let mapText = null;
         if (url?.startsWith('data:')) mapText = decodeDataUrl(url);
         else {
-          const candidates = [url && !/^[a-z][a-z0-9+.-]*:/i.test(url) ? path.resolve(dir, decodeURIComponent(url)) : null, full + '.map'];
+          const candidates = [url && !/^[a-z][a-z0-9+.-]*:/i.test(url) ? path.resolve(dir, decodeUri(url)) : null, full + '.map'];
           for (const candidate of candidates.filter(Boolean)) {
             if (!candidate.startsWith(path.resolve(root) + path.sep)) continue;
             try { mapText = await readFile(candidate, 'utf8'); break; } catch { /* not shipped */ }
@@ -116,16 +137,22 @@ export async function collectFromDirectory(root, { maxAssets = Infinity, include
 function scriptUrlsInHtml(html, base) {
   const urls = [];
   let inline = 0;
-  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+  const resolve = (raw, against) => {
+    try { return new URL(raw.replace(/&amp;/gi, '&'), against).href; } catch { return null; }
+  };
+  const baseHref = /<base\b[^>]*?\bhref\s*=\s*["']?([^"'\s>]+)/i.exec(html)?.[1];
+  if (baseHref) base = resolve(baseHref, base) || base;
+  const add = (raw) => { const url = resolve(raw, base); if (url) urls.push(url); };
+  for (const match of scriptElements(html)) {
     const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(match[1])?.[1];
-    if (src) urls.push(new URL(src, base).href);
+    if (src) add(src);
     else if (match[2].trim().length >= MIN_INLINE_SCRIPT_CHARS && !NON_JS_SCRIPT_TYPE.test(match[1])) inline++;
   }
   for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
     const rel = /\brel\s*=\s*["']?([^"'>]+)/i.exec(match[1])?.[1] || '';
     const as = /\bas\s*=\s*["']?([^"'\s>]+)/i.exec(match[1])?.[1] || '';
     const href = /\bhref\s*=\s*["']?([^"'\s>]+)/i.exec(match[1])?.[1];
-    if (href && (/\bmodulepreload\b/i.test(rel) || (/\bpreload\b/i.test(rel) && as === 'script'))) urls.push(new URL(href, base).href);
+    if (href && (/\bmodulepreload\b/i.test(rel) || (/\bpreload\b/i.test(rel) && as === 'script'))) add(href);
   }
   return { urls, inline };
 }
@@ -339,7 +366,7 @@ export async function collectFromUrlBrowser(pageUrl, {
         continue;
       }
       if (!code.trim()) continue;
-      let assetPath = safeRelative(decodeURIComponent(parsedUrl.pathname));
+      let assetPath = safeRelative(decodeUri(parsedUrl.pathname));
       if (!SCRIPT_FILE.test(assetPath)) assetPath += '.js';
       for (let n = 2; usedPaths.has(assetPath); n++) assetPath = assetPath.replace(/(\.[a-z]+)$/i, `-${n}$1`);
       usedPaths.add(assetPath);
@@ -491,7 +518,7 @@ export async function collectFromUrl(pageUrl, {
       code = await response.text();
       headers = response.headers;
     }
-    let assetPath = safeRelative(decodeURIComponent(new URL(item.url).pathname));
+    let assetPath = safeRelative(decodeUri(new URL(item.url).pathname));
     if (!SCRIPT_FILE.test(assetPath)) assetPath += '.js';
     for (let n = 2; usedPaths.has(assetPath); n++) assetPath = assetPath.replace(/(\.[a-z]+)$/i, `-${n}$1`);
     usedPaths.add(assetPath);
@@ -660,10 +687,37 @@ export async function mapAssets(client, assets, {
 
 function withMapComment(code, mapName) {
   const comment = `//# sourceMappingURL=${encodeURI(mapName)}`;
-  const existing = /\/\/[#@]\s*sourceMappingURL=[^\s'"]+\s*$/m;
   // The comment sits after the last mapped line, so the map stays exact for the annotated copy.
-  if (existing.test(code)) return code.replace(/\/\/[#@]\s*sourceMappingURL=[^\s'"]+(\s*)$/, comment + '$1');
+  const last = /\/\/[#@]\s*sourceMappingURL=[^\s'"]+(\s*)$/.exec(code);
+  if (last) return code.slice(0, last.index) + comment + last[1];
   return code + (code.endsWith('\n') ? '' : '\n') + comment + '\n';
+}
+
+/**
+ * `safeRelative`, a different path each time: `../a.js` and `a.js` are two sources, and a source
+ * cannot be a file where another needs a directory. Names differing only in case count as equal.
+ */
+function distinctPaths() {
+  const files = new Set();
+  const dirs = new Set();
+  return (value) => {
+    const wanted = safeRelative(value);
+    for (let n = 1; ; n++) {
+      const parts = wanted.split('/');
+      if (n > 1) {
+        // Beside the file or directory in the way.
+        const at = parts.findIndex((_, i) => files.has(parts.slice(0, i + 1).join('/').toLowerCase()));
+        const i = at < 0 ? parts.length - 1 : at;
+        parts[i] = parts[i].replace(/(\.[^.]*)?$/, (ext) => `-${n}${ext}`);
+      }
+      const key = parts.join('/').toLowerCase();
+      const parents = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/').toLowerCase());
+      if (files.has(key) || dirs.has(key) || parents.some((p) => files.has(p))) continue;
+      files.add(key);
+      for (const p of parents) dirs.add(p);
+      return parts.join('/');
+    }
+  };
 }
 
 async function writeInside(root, relative, content) {
@@ -706,9 +760,10 @@ export async function writeMapOutput(outDir, assets, results, extra = {}) {
       await writeInside(outDir, asset.path, withMapComment(asset.code, mapName));
       await writeInside(outDir, asset.path + '.map', mapJson);
       const sources = result.source_map.sources || [];
+      const pathOf = distinctPaths();
       for (const [i, source] of sources.entries()) {
         const content = result.source_map.sourcesContent?.[i];
-        if (typeof content === 'string') await writeInside(outDir, `sources/${asset.path}/${safeRelative(source.replace(/^[a-z][a-z0-9+.-]*:\/\/\/?/i, ''))}`, content);
+        if (typeof content === 'string') await writeInside(outDir, `sources/${asset.path}/${pathOf(String(source ?? `source_${i}.js`).replace(/^[a-z][a-z0-9+.-]*:\/\/\/?/i, ''))}`, content);
       }
       if (emitOverrides && !asset.inline) {
         let host = overridesOrigin;
@@ -717,7 +772,7 @@ export async function writeMapOutput(outDir, assets, results, extra = {}) {
           try {
             const parsed = new URL(asset.url);
             host = parsed.host;
-            urlPath = safeRelative(decodeURIComponent(parsed.pathname));
+            urlPath = safeRelative(decodeUri(parsed.pathname));
           } catch { /* fall back to overridesOrigin/asset.path */ }
         }
         if (host && urlPath) {

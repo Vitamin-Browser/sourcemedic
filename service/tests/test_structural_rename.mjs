@@ -711,7 +711,12 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   const sBadMathCand = 'function buildScaleFrequencies(rootMidi, scaleName) { return (SCALE_INTERVALS[scaleName] || SCALE_INTERVALS.Dorian).map(interval => rootMidi + interval); }';
   const resBadMath = assessUnit(sOrig, sBadMathCand, { allowTested: true });
   assert.notEqual(resBadMath.tier, 'tested', `broken callback inside stub.map must fail tested tier: ${JSON.stringify(resBadMath)}`);
-  assert.match(String(resBadMath.counterexample?.message || ''), /Callback behaviour differed/i);
+  // Only the sandbox can produce that counterexample; without it the unit just stays untested.
+  if (/sandbox_unavailable/.test(String(resBadMath.counterexample?.message || ''))) {
+    console.log('SKIP callback counterexample: no Bubblewrap');
+  } else {
+    assert.match(String(resBadMath.counterexample?.message || ''), /Callback behaviour differed/i);
+  }
 
   // Shadowed Webpack 5 chunk loader `const t = (t, o) => { ... t && t(o) ... }`:
   const chunkLoader = [
@@ -748,4 +753,33 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.match(mLoader.code, /parentChunkLoadingFunction && parentChunkLoadingFunction\(data\)/);
 
   console.log('PASS b2-synth-sequencer soundness regressions (callback probing, self-recursion guard, shadowed webpack5 chunk loader)');
+}
+
+{
+  // `let`/`const` where the change can be seen (a variable other units share) keep the original kind.
+  const shared = assessUnit('var a=0;function b(){return a++}', 'let count=0;function next(){return count++}');
+  assert.equal(shared.tier, 'proven', JSON.stringify(shared.issues));
+  assert.match(shared.code, /^var a\b/m);
+
+  // Every name of a renamed `export` declaration stays exported.
+  const multi = applyScopedRenames('export const a=1,b=2;', [{ key: 'a', from: 'a', to: 'first' }]);
+  assert.match(multi.code, /export \{ first as a, b \}/);
+  assert.equal(checkWholeFile('export const a=1,b=2;', multi.code).ok, true);
+
+  // Sloppy-mode aliases are left alone, so the file's other renames still pass the check.
+  for (const code of [
+    '(function(){var z=1;var a=1;{function a(){}}console.log(typeof a,z)})()',
+    '(function(){var z=1;try{throw 1}catch(a){var a=5}console.log(a,z)})()',
+    '(function(o){var z=1;var a=2;with(o){console.log(a)}console.log(z)})({a:3})',
+  ]) {
+    const at = (name) => ({ key: name, from: name, to: name === 'z' ? 'total' : 'other', pos: code.indexOf(`var ${name}`) + 4 });
+    const r = applyScopedRenames(code, [at('a'), at('z')]);
+    assert.equal(r.skipped.a, 'sloppy_mode_alias', code);
+    assert.equal(r.applied.z, 'total', code);
+    assert.equal(checkWholeFile(code, r.code).ok, true, r.code);
+  }
+  // Nor does another variable take the name of a block function.
+  const taken = applyScopedRenames('(function(){var q=1;{function x(){}}return q})()', [{ key: 'q', from: 'q', to: 'x', pos: 16 }]);
+  assert.equal(taken.applied.q, 'x2');
+  console.log('PASS declaration kinds, exports and sloppy-mode aliases');
 }

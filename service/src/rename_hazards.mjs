@@ -12,6 +12,58 @@ export function protectedRenameBindings(ast) {
   return memo.get(ast);
 }
 
+const aliasMemo = new WeakMap();
+
+/**
+ * Bindings that share their name with another variable of sloppy code, although Babel resolves the
+ * two apart: a function declared in a block and the function-level variable it also assigns (Annex
+ * B.3.3), a caught error and a `var` of its name in the handler, and names a `with` body uses.
+ * Renaming one alone, or giving another variable such a name, changes what the code does.
+ */
+export function sloppyAliasedBindings(ast) {
+  if (aliasMemo.has(ast)) return aliasMemo.get(ast);
+  const aliased = new Set();
+  const withBodies = new Set();
+  aliasMemo.set(ast, aliased);
+  const add = (binding) => { if (binding) aliased.add(binding); };
+  traverse(ast, {
+    FunctionDeclaration(p) {
+      if (!p.node.id || p.isInStrictMode()) return;
+      const inBlock = t.isSwitchCase(p.parent) || t.isIfStatement(p.parent) || t.isLabeledStatement(p.parent)
+        || (t.isBlockStatement(p.parent) && !t.isFunction(p.parentPath.parent));
+      if (!inBlock) return;
+      const { name } = p.node.id;
+      const inner = p.parentPath.scope.getOwnBinding(name);
+      const home = p.parentPath.scope.getFunctionParent() || p.parentPath.scope.getProgramParent();
+      if (!inner || inner.scope === home) return;
+      add(inner);
+      const outer = inner.scope.parent.getBinding(name);
+      if (outer?.scope === home) add(outer);
+    },
+    VariableDeclaration(p) {
+      if (p.node.kind !== 'var') return;
+      for (let s = p.scope; s && !s.path.isFunction() && !s.path.isProgram(); s = s.parent) {
+        if (!s.path.isCatchClause()) continue;
+        for (const name of Object.keys(t.getBindingIdentifiers(p.node))) {
+          const caught = s.getOwnBinding(name);
+          if (!caught) continue;
+          add(caught);
+          add(s.parent.getBinding(name));
+        }
+      }
+    },
+    WithStatement(p) { withBodies.add(p.node.body); },
+  });
+  if (withBodies.size) {
+    traverse(ast, {
+      Identifier(p) {
+        if (p.find((q) => withBodies.has(q.node))) add(p.scope.getBinding(p.node.name));
+      },
+    });
+  }
+  return aliased;
+}
+
 const BUILTIN_PROTOTYPE_CONSTRUCTORS = new Set([
   'String', 'Number', 'Boolean', 'Array', 'Object', 'RegExp', 'Function', 'Symbol', 'BigInt',
   'Map', 'Set', 'WeakMap', 'WeakSet', 'Date', 'Error', 'Promise', 'Int8Array', 'Uint8Array',

@@ -14,6 +14,12 @@ const member=p=>p?.isMemberExpression()||p?.isOptionalMemberExpression();
 const key=p=>member(p)?(p.node.computed&&t.isStringLiteral(p.node.property)?p.node.property.value:
   !p.node.computed?p.node.property.name:null):null;
 
+/** At the start of a statement, `(` would continue one before it that ends without a semicolon. */
+function startsStatement(path){
+ const statement=path.getStatementParent();
+ return Boolean(statement?.isExpressionStatement()&&statement.node.start===path.node.start&&statement.key>0&&statement.inList);
+}
+
 export function rewriteReflectionForRecovery(code){
  const ast=parse(code,options),sites=[],getters=[],allBindings=new Set(),seenScopes=new Set();
  let dynamicExecution=false,unknownFunctionAccess=false;
@@ -122,7 +128,7 @@ export function rewriteReflectionForRecovery(code){
  const output=new MagicString(code),edits=[];let end=-1;
  for(const site of sites){const n=site.path.node;if(n.start<end)continue;
   const replacement=site.replacement||'('+site.receiver+', '+JSON.stringify(site.value)+')';
-  output.overwrite(n.start,n.end,replacement);end=n.end;
+  output.overwrite(n.start,n.end,startsStatement(site.path)?';'+replacement:replacement);end=n.end;
   edits.push({start:n.start,end:n.end,kind:site.kind,original:code.slice(n.start,n.end),replacement});
  }
  const rewritten=output.toString();parse(rewritten,options);

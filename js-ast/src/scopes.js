@@ -94,19 +94,68 @@ function freeGlobalsVisitor(freeByScope) {
   };
 }
 
-/** `indexScopes`, `findEvalScopes` and `collectFreeGlobalsByScope` in one traversal. */
+/**
+ * Bindings that sloppy mode ties to another variable of the same name, although Babel resolves the
+ * two apart: renaming either alone changes what the code does.
+ * - A function declared in a block is also assigned to a `var` of the enclosing function (Annex B.3.3).
+ * - `catch (e) { var e = 1 }` declares a function-level `e` but assigns the caught one.
+ */
+function aliasVisitor(blockFunctions, aliased) {
+  return {
+    FunctionDeclaration(p) {
+      const { node, parent } = p;
+      if (!node.id || node.async || node.generator || p.isInStrictMode()) return;
+      if (t.isSwitchCase(parent) || t.isIfStatement(parent) || t.isLabeledStatement(parent)
+          || (t.isBlockStatement(parent) && !p.parentPath.parentPath.isFunction())) blockFunctions.push(p);
+    },
+    VariableDeclaration(p) {
+      if (p.node.kind !== 'var') return;
+      const names = Object.keys(t.getBindingIdentifiers(p.node));
+      for (let s = p.scope; s && !s.path.isFunction() && !s.path.isProgram(); s = s.parent) {
+        if (!s.path.isCatchClause()) continue;
+        for (const name of names) {
+          const caught = s.getOwnBinding(name);
+          if (!caught) continue;
+          aliased.add(caught);
+          const outer = s.parent.getBinding(name);
+          if (outer) aliased.add(outer);
+        }
+      }
+    },
+  };
+}
+
+// The block functions whose name is also used, or declared as a variable, outside their block.
+function resolveBlockFunctions(blockFunctions, freeGlobalsByScope, aliased) {
+  for (const p of blockFunctions) {
+    const { name } = p.node.id;
+    const inner = p.parentPath.scope.getOwnBinding(name);
+    const home = p.parentPath.scope.getFunctionParent() || p.parentPath.scope.getProgramParent();
+    if (!inner || inner.scope === home) continue;
+    const outer = inner.scope.parent.getBinding(name);
+    const shared = outer && outer.scope === home && outer.kind !== 'param';
+    if (shared) aliased.add(outer);
+    if (shared || (!outer && freeGlobalsByScope.get(home)?.has(name))) aliased.add(inner);
+  }
+}
+
+/** `indexScopes`, `findEvalScopes` and `collectFreeGlobalsByScope` in one traversal, plus `aliased`. */
 export function analyzeScopes(ast) {
   const scopeToId = new Map();
   const idToScope = new Map();
   const evalScopes = new Set();
   const freeGlobalsByScope = new Map();
+  const blockFunctions = [];
+  const aliased = new Set();
   // The visitors handle disjoint node types, so merging them keeps each one's visiting order.
   traverse(ast, {
     enter: scopeIndexer(scopeToId, idToScope),
     ...evalScopeVisitor(evalScopes),
     ...freeGlobalsVisitor(freeGlobalsByScope),
+    ...aliasVisitor(blockFunctions, aliased),
   });
-  return { scopeToId, idToScope, evalScopes, freeGlobalsByScope };
+  resolveBlockFunctions(blockFunctions, freeGlobalsByScope, aliased);
+  return { aliased, scopeToId, idToScope, evalScopes, freeGlobalsByScope };
 }
 
 /** The declaration and first two uses of a binding, collapsed to one line (collision diagnostics). */

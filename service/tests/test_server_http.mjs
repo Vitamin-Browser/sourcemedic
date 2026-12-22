@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer, resolveBackend, serverLimits, ModelServerRuntime, parseArgs } from '../scripts/server.mjs';
-import { BadRequestError, MapService, PayloadTooLargeError, checkRuntimeIsolation, decodeHttpScreenshot, imageLimits } from '../src/map_service.mjs';
+import { BadRequestError, MapService, PayloadTooLargeError, checkRuntimeIsolation, decodeHttpScreenshot, imageLimits, inlineScripts } from '../src/map_service.mjs';
+import { buildDisplayContextPack } from '../src/ui_context_pack.mjs';
+import { parseHtmlElements } from '../src/dom_event_graph.mjs';
 import { resolveAthelasCheckpoint, resolveDefaultEffort, resolveHfModel } from '../src/model_release.mjs';
 import { makeModelClient } from '../src/model_clients.mjs';
 import { buildClusterMessages } from '../src/cluster_prompt.mjs';
@@ -61,6 +63,51 @@ try {
       assert.equal((await call(url + p, { code: 'x' })).status, 404, p);
     }
     console.log('PASS legacy and manifest heal routes are gone');
+  }
+
+  // Without a key, a page of another site cannot make the browser post work to the service.
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sourcemedic-origin-'));
+    cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const { url } = await start(['--serve-index', dir]);
+    const body = { code: 'function a(b){return b}' };
+    for (const origin of ['https://evil.example', 'null']) {
+      const headers = { Origin: origin, 'Content-Type': 'text/plain' };
+      assert.equal((await call(`${url}/v1/map`, body, headers)).status, 403, origin);
+      assert.equal((await call(`${url}/v1/index/publish`, { namespace: 'team', entries: [] }, headers)).status, 403, origin);
+    }
+    assert.equal((await call(`${url}/v1/map`, body, { Origin: 'http://localhost:5173' })).status, 200);
+    // `Public` is the file of `public` where file names ignore case.
+    assert.equal((await call(`${url}/v1/index/publish`, { namespace: 'Public', entries: [] })).status, 403);
+    const keyed = await start([], { SOURCEMEDIC_API_KEY: 'k' });
+    assert.equal((await call(`${keyed.url}/v1/map`, body, { Origin: 'https://app.example', Authorization: 'Bearer k' })).status, 200);
+    console.log('PASS an open loopback service refuses posts from other sites');
+  }
+
+  // A source map that is not an object is a rejected map, not a server error.
+  {
+    const { url } = await start();
+    for (const sourcemap of ['null', '[]', '3', '{']) {
+      const r = await call(`${url}/v1/map`, { code: 'var a=1', sourcemap });
+      assert.equal(r.status, 200, r.text);
+      assert.match(JSON.parse(r.text).attempts[0].error, /^invalid_source_map: /);
+    }
+    console.log('PASS a source map that is not an object is rejected');
+  }
+
+  // Page HTML is scanned once, however many tags it leaves open.
+  {
+    const t0 = performance.now();
+    for (const tag of ['<script>', '<script ', '<h1 ', '<', '<a role="tab"', '<li>']) {
+      const html = tag.repeat(200_000 / tag.length);
+      assert.deepEqual(inlineScripts(html), []);
+      buildDisplayContextPack(html);
+      parseHtmlElements(html);
+    }
+    assert.ok(performance.now() - t0 < 10_000, `took ${Math.round(performance.now() - t0)} ms`);
+    assert.deepEqual(inlineScripts('<script>a()</script><script src=x></script><SCRIPT type="module">b()</script >'),
+      [{ code: 'a()', filename: 'inline-script-0.js' }, { code: 'b()', filename: 'inline-script-2.js' }]);
+    console.log('PASS hostile page HTML is scanned in linear time');
   }
 
   // Map input validation.

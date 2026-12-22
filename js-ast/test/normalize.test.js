@@ -123,3 +123,35 @@ test('holdSourceRegions falls back to the input when a region cannot be held', (
   const stray = (ast) => Object.assign(new Set(), { sourceSensitive: true, sourceRegions: [[1, 2]] });
   assert.equal(normalizeJs('var a=1,b=2', { hazards: stray, holdSourceRegions: true }).code, 'var a=1,b=2');
 });
+
+test('a parenthesized string statement never becomes a directive', () => {
+  for (const src of ['function f(){("use strict"),g();return this}', 'function f(){("use strict");return this}', '("use strict"),g();']) {
+    const { code } = normalizeJs(src);
+    assert.equal(parseJsSafe(code).program.directives.length, 0, code);
+    assert.match(code, /\("use strict"\);/);
+    assert.equal(normalizeJs(code).code, code);
+  }
+  assert.match(normalizeJs('function f(){("use strict"),0;return this===void 0}').code, /\("use strict"\);\n {2}0;/);
+  assert.match(normalizeJs('"use strict";f()').code, /^"use strict";\n+f\(\);$/);
+});
+
+test('comparisons that look like a TypeScript generic call are read as JavaScript', () => {
+  const { code } = normalizeJs('var a=1,b=2,c=3,n=(...z)=>z.length;var r=n((a<b,c>(1)))');
+  assert.equal(new Function(`${code}\nreturn r;`)(), 1);
+  assert.ok(parseJsSafe('let a = f<b, c>(d); let e: number = 1;').program.body.length, 'TypeScript still parses');
+});
+
+test('map lines are JavaScript lines: U+2028, U+2029 and a lone CR end one', () => {
+  const lines = (s) => s.split(/\r\n|[\n\r\u2028\u2029]/);
+  const at = (s, text) => { const line = lines(s).findIndex((l) => l.includes(text)); return { line: line + 1, column: lines(s)[line].indexOf(text) }; };
+  for (const sep of ['\u2028', '\u2029']) {
+    const src = `var a="x${sep}y",b=2;\nfunction last(d){return d+b}`;
+    const { code, sourcemap } = normalizeJs(src, { sourceMap: true });
+    const got = originalPositionFor(new TraceMap(sourcemap), at(code, 'last'));
+    assert.deepEqual({ line: got.line, column: got.column }, at(src, 'last'));
+  }
+  const held = 'var z=1e3;function a( b ){\r return b+1}console.log(a.toString());function last(){}';
+  const out = normalizeJs(held, { sourceMap: true, holdSourceRegions: true, hazards: toStringHazards });
+  const got = originalPositionFor(new TraceMap(out.sourcemap), at(out.code, 'last'));
+  assert.deepEqual({ line: got.line, column: got.column }, at(held, 'last'));
+});

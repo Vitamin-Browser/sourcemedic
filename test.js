@@ -182,6 +182,9 @@ test('extractSources sanitizes paths and preserves multi-file sourcesContent', a
   assert.equal(extracted.files['etc/passwd'], 'export const b = 2;');
   assert.equal(extracted.provenance, 'sourcemedic-athelas-26b');
   assert.equal(extractSources({ ok: false, error: 'nope' }), null);
+  const twins = extractSources({ ok: true, source_map: { version: 3, sources: ['../lib/a.js', 'lib/a.js'], sourcesContent: ['one', 'two'] } });
+  assert.deepEqual({ ...twins.files }, { 'lib/a.js': 'one', 'lib/a-2.js': 'two' });
+  assert.deepEqual(twins.sources, ['lib/a.js', 'lib/a-2.js']);
 });
 
 test('supports custom headers, function prior, screenshotDataUrl, and 413 fallback in mapAssets', async () => {

@@ -17,7 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getRpcPool } from '../src/local_rpc.mjs';
 import {
-  BadRequestError, MapService, MODEL_ALIAS, PayloadTooLargeError, checkRuntimeIsolation,
+  BadRequestError, MapService, MODEL_ALIAS, PayloadTooLargeError, checkRuntimeIsolation, isReadOnlyNamespace,
 } from '../src/map_service.mjs';
 import { BACKENDS, makeModelClient } from '../src/model_clients.mjs';
 import { DEFAULT_TINKER_BASE_MODEL, resolveAthelasCheckpoint, resolveDefaultEffort } from '../src/model_release.mjs';
@@ -606,7 +606,7 @@ export class ModelServerRuntime {
       return { ok: true, results: truthy(out.results) ? out.results : fps.map(() => []) };
     }
     const ns = Object.hasOwn(body, 'namespace') ? body.namespace : null;
-    if (this.indexReadOnly.has(ns)) throw new PermissionDenied(`namespace_read_only:${ns}`);
+    if (isReadOnlyNamespace(this.indexReadOnly, ns)) throw new PermissionDenied(`namespace_read_only:${ns}`);
     const entries = body.entries;
     if (!Array.isArray(entries)) throw new BadRequestError('entries must be an array');
     const target = fileOf(ns);
@@ -815,6 +815,12 @@ function makeHandler(runtime, { accessLog, extraCors, limits }) {
     const [authed, authErr] = runtime.isRequestAuthorized(headers);
     if (!authed) {
       sendJson(401, { ok: false, error: authErr }, 'other', { closeConn: true });
+      return;
+    }
+    if (!runtime.inboundApiKey && headers.origin && !allowedCorsOrigin(headers)) {
+      // Open on loopback: without this, any site the user visits could spend their model quota or
+      // publish to a hosted index (a `text/plain` POST needs no preflight).
+      sendJson(403, { ok: false, error: 'cors_origin_forbidden' }, 'other', { closeConn: true });
       return;
     }
     if (['/v1/index/lookup', '/v1/index/publish', '/v1/index/files'].includes(pathOnly) && runtime.indexDir) {

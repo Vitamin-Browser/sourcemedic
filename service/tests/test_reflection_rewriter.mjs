@@ -19,6 +19,7 @@ const cases = [
   'const a=(new Function("return this"))();console.log(a===globalThis);',
 ];
 
+let unchecked = 0;
 for (const code of cases) {
   const rr = rewriteReflectionForRecovery(code);
   assert.equal(rr.changed, true, `expected reflection rewrite for: ${code}`);
@@ -27,8 +28,14 @@ for (const code of cases) {
   assert.equal(renamed.applied.a, 'meaningfulValue', `expected a -> meaningfulValue for: ${code}`);
   assert.equal(checkWholeFile(rr.code, renamed.code).ok, true, `checkWholeFile failed for: ${code}`);
   const parity = checkRuntimeParity(code, renamed.code, { allowDynamicCode: true });
+  // The comparison runs in Bubblewrap only; without it the answer must not be a pass.
+  if (/isolation_unavailable/.test(JSON.stringify(parity))) { assert.notEqual(parity.status, 'passed'); unchecked++; continue; }
   assert.equal(parity.status, 'passed', `runtime parity failed for ${code}: ${JSON.stringify(parity).slice(0, 400)}`);
 }
+
+if (unchecked) console.log(`SKIP runtime parity of ${unchecked} cases: no Bubblewrap`);
+// A replacement that starts a statement does not continue one before it that has no semicolon.
+assert.match(rewriteReflectionForRecovery('function a(){}\nvar b=1\na.name==="a"&&b').code, /\n;\(a, "a"\)/);
 
 const rejected = [
   'function a(){}a.toString=()=>"custom";console.log(a.toString());',

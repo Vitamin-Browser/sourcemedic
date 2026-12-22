@@ -34,6 +34,7 @@ from map_service import (  # noqa: E402
     MapService,
     PayloadTooLargeError,
     check_runtime_isolation,
+    is_read_only_namespace,
 )
 from guided_inference import BACKENDS, make_model_client  # noqa: E402
 from model_release import (  # noqa: E402
@@ -426,7 +427,7 @@ class ModelServerRuntime:
             out = get_rpc_pool().call("index-lookup", {"files": files, "fingerprints": fps})
             return {"ok": True, "results": out.get("results") or [[] for _ in fps]}
         ns = body.get("namespace")
-        if ns in self.index_read_only:
+        if is_read_only_namespace(self.index_read_only, ns):
             raise PermissionError(f"namespace_read_only:{ns}")
         entries = body.get("entries")
         if not isinstance(entries, list):
@@ -619,6 +620,11 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
             authed, auth_err = runtime.is_request_authorized(self.headers)
             if not authed:
                 self._send_json(401, {"ok": False, "error": auth_err}, "other", close_conn=True)
+                return
+            if not runtime.inbound_api_key and self.headers.get("Origin") and not self._allowed_cors_origin():
+                # Open on loopback: without this, any site the user visits could spend their model quota or
+                # publish to a hosted index (a `text/plain` POST needs no preflight).
+                self._send_json(403, {"ok": False, "error": "cors_origin_forbidden"}, "other", close_conn=True)
                 return
             if path in ("/v1/index/lookup", "/v1/index/publish", "/v1/index/files") and runtime.index_dir:
                 self._handle_index(path)

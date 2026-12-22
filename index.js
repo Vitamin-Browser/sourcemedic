@@ -168,7 +168,9 @@ export function extractSources(result, fallbackPath = 'index.js') {
     const content = rawContents[i];
     if (typeof content !== 'string' || !content.trim()) continue;
     const rawName = rawSources[i] || (i === 0 ? fallbackPath : `source_${i}.js`);
-    const clean = sanitize(rawName) || sanitize(fallbackPath) || `source_${i}.js`;
+    let clean = sanitize(rawName) || sanitize(fallbackPath) || `source_${i}.js`;
+    // `../lib/a.js` and `lib/a.js` are two sources with one sanitized name.
+    for (let n = 2, base = clean; clean in files && files[clean] !== content; n++) clean = base.replace(/(\.[^./]*)?$/, (ext) => `-${n}${ext}`);
     sources.push(clean);
     files[clean] = content;
   }

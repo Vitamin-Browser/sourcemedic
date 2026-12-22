@@ -8,6 +8,7 @@ import * as t from '@babel/types';
 import generateModule from '@babel/generator';
 import { runIsolated } from '#isolated-execution';
 import { protectedRenameBindings } from './rename_hazards.mjs';
+import { foldConstantIf } from './deterministic_lifter.mjs';
 
 const traverse = traverseModule.default || traverseModule;
 const generate = generateModule.default || generateModule;
@@ -914,14 +915,7 @@ export function deobfuscateJsConfuser(code, { withMap = false, sourceFileName = 
     },
     IfStatement(path) {
       if (path.node.test?.type === 'BooleanLiteral') {
-        const chosen = path.node.test.value ? path.node.consequent : path.node.alternate;
-        if (!chosen) {
-          path.remove();
-        } else if (chosen.type === 'BlockStatement' && (path.parentPath?.isBlockStatement() || path.parentPath?.isProgram())) {
-          path.replaceWithMultiple(chosen.body);
-        } else {
-          path.replaceWith(chosen);
-        }
+        foldConstantIf(path, path.node.test.value);
       }
     },
   });

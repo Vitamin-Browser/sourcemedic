@@ -1,6 +1,6 @@
 {
   "name": "@vitamin-browser/js-ast",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Shared JavaScript AST engine of SourceMedic, Sliverback and Vitamin: structural normalization, scope-safe renaming with exact Source Map v3, and shipped-asset maps",
   "type": "module",
   "exports": {

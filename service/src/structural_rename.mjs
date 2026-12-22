@@ -20,11 +20,11 @@
 import { parse as babelParse } from '@babel/parser';
 import traverseModule from '@babel/traverse';
 import generateModule from '@babel/generator';
-import { checkJsFormalEquivalence } from './formal_equivalence_checker.mjs';
-import { canonicalizeJs } from './js_canonicalizer.mjs';
+import { checkJsFormalEquivalence, mayChangeKind } from './formal_equivalence_checker.mjs';
+import { canonicalizeJs, parseJsFirst } from './js_canonicalizer.mjs';
 import { lexJs, alignTokens } from './source_map_tools.mjs';
 import { verifyUnitDifferential } from '#unit-differential';
-import { protectedRenameBindings } from './rename_hazards.mjs';
+import { sloppyAliasedBindings, protectedRenameBindings } from './rename_hazards.mjs';
 import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 import { analyzeValueFlow } from './value_flow.mjs';
 import * as t from '@babel/types';
@@ -47,7 +47,7 @@ const RESERVED = new Set(('break case catch class const continue debugger defaul
   'Infinity').split(' '));
 
 function parse(code) {
-  try { return babelParse(code, PARSE_OPTIONS); } catch { return null; }
+  try { return parseJsFirst(code, PARSE_OPTIONS); } catch { return null; }
 }
 function parseError(code) {
   try { babelParse(code, PARSE_OPTIONS); return null; } catch (error) { return String(error.message || error).slice(0, 160); }
@@ -513,6 +513,9 @@ export function describeIssues(clauses = [], { lines = true } = {}) {
       case 'observed_source_text_changed':
         out.push({ kind: 'hazard', message: 'This code reads its own source text (`Function.prototype.toString`): return it unchanged.' });
         break;
+      case 'declaration_kind_changed':
+        out.push({ kind: 'structure', orig_line: u.line, yours_line: u.ren_line, message: `\`${u.orig_kind} ${u.orig_name}\` became \`${u.ren_kind}\` (original line ${u.line}): it is assigned later, may be read before it is set, or is shared with code outside this unit. Keep \`${u.orig_kind}\`.` });
+        break;
       case 'export_surface_changed':
         out.push({ kind: 'interface', message: `Exported names changed from ${show(u.orig_exports)} to ${show(u.ren_exports)}: keep exported names.` });
         break;
@@ -649,6 +652,31 @@ function revertSpeculativeUnusedParamsInCode(origCode, candCode) {
 }
 
 /**
+ * The candidate with the original's `var`/`let`/`const` wherever the model's choice could be
+ * observed (`let count` shared with other units made `const`): the rest of its rewrite stands.
+ */
+function restoreDeclarationKinds(origCode, candCode) {
+  const declarators = (ast) => {
+    const out = [];
+    if (ast) traverse(ast, { VariableDeclarator(path) { out.push(path); } });
+    return out;
+  };
+  const o = declarators(parse(origCode));
+  const c = declarators(parse(candCode));
+  if (o.length !== c.length) return candCode;
+  const wanted = new Map(); // candidate declaration -> the kinds its declarators need
+  for (let i = 0; i < o.length; i++) {
+    const from = o[i].parent.kind;
+    const decl = c[i].parent;
+    if (!wanted.has(decl)) wanted.set(decl, new Set());
+    wanted.get(decl).add(from === decl.kind || mayChangeKind(o[i], from, decl.kind) ? decl.kind : from);
+  }
+  const edits = [...wanted].filter(([decl, kinds]) => kinds.size === 1 && !kinds.has(decl.kind) && candCode.startsWith(decl.kind, decl.start))
+    .map(([decl, kinds]) => ({ start: decl.start, end: decl.start + decl.kind.length, text: [...kinds][0] }));
+  return edits.length ? applyEdits(candCode, edits).code : candCode;
+}
+
+/**
  * Decide what to keep from `candCode` for the unit `origCode` and explain it.
  * `{tier, proof, code, own_renames, callee_proposals, local_renames, rejected_names, issues, counterexample}`.
  * `code` has the original program-level and free names.
@@ -695,7 +723,7 @@ export function assessUnit(origCode, candCode, { allowTested = true, allowUnused
   // with the original keys put back.
   const props = propertyPairs(origCode, candCode);
   result.prop_proposals = props.pairs;
-  candCode = props.code;
+  candCode = restoreDeclarationKinds(origCode, props.code);
 
   // Proven: exactly, then modulo canonical form.
   const exact = renameEquivalence(origCode, candCode);
@@ -927,6 +955,8 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     return best;
   };
   const observed = protectedRenameBindings(ast);
+  const aliased = sloppyAliasedBindings(ast);
+  const aliasedNames = new Set([...aliased].map((b) => b.identifier.name));
   const script = ast.program.sourceType !== 'module';
   const sharedGlobal = (b) => Boolean(foreignGlobals && script && b.scope === program.scope);
   const fresh = (base) => {
@@ -966,6 +996,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     if (!binding) { skipped[p.key] = p.anchor == null ? 'not_a_program_binding' : 'not_a_binding'; continue; }
     if (!isUsableName(p.to)) { skipped[p.key] = 'unusable_name'; continue; }
     if (observed.has(binding)) { skipped[p.key] = observed.sourceSensitive ? 'source_text_observed' : 'name_observed'; continue; }
+    if (aliased.has(binding)) { skipped[p.key] = 'sloppy_mode_alias'; continue; }
     if (sharedGlobal(binding) && foreignGlobals.has(binding.identifier.name)) { skipped[p.key] = 'used_by_another_script'; continue; }
     let pool = pools.get(binding);
     if (!pool) pools.set(binding, (pool = { keys: [], votes: new Map() }));
@@ -994,7 +1025,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
   const leaving = new Set(pools.keys());
   const taken = (b, name) => {
     // A name code compiled from strings uses would resolve to the renamed binding.
-    if (free.has(name) || RESERVED.has(name) || observed.compiledNames?.has(name)) return true;
+    if (free.has(name) || RESERVED.has(name) || observed.compiledNames?.has(name) || aliasedNames.has(name)) return true;
     if (sharedGlobal(b) && foreignGlobals.has(name)) return true;
     const own = namesIn(b.scope).get(name);
     if (own && own !== b && !leaving.has(own)) return true;
@@ -1029,7 +1060,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
         for (let sc = ref.scope; sc && sc !== binding.scope; sc = sc.parent) {
           const other = namesIn(sc).get(nameOf(binding));
           if (!other || other === binding) continue;
-          if (observed.has(other)) setName(binding, fresh(wantedOf.get(binding) || nameOf(binding)));
+          if (observed.has(other) || aliased.has(other)) setName(binding, fresh(wantedOf.get(binding) || nameOf(binding)));
           else { setName(other, fresh(nameOf(other))); localsMoved++; }
           moved = true;
           break;
@@ -1048,6 +1079,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     seen.add(node.start);
     edits.push({ start: node.start, end: node.end, text: to });
   };
+  const exportsRewritten = new Map(); // `export` declaration -> Map(declared name -> its name now)
   for (const [binding, to] of plan) {
     const from = binding.identifier.name;
     if (to === from) continue;
@@ -1056,11 +1088,14 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
       : decl.isVariableDeclarator() && decl.parentPath?.parentPath?.isExportNamedDeclaration() ? decl.parentPath.parentPath : null;
     if (exportDecl) {
       // `export function a` keeps its exported name: the declaration loses `export`, a specifier follows.
-      if (!seen.has(`x${exportDecl.node.start}`)) {
-        seen.add(`x${exportDecl.node.start}`);
+      let names = exportsRewritten.get(exportDecl.node);
+      if (!names) {
+        // Every name of the declaration needs the specifier, also those keeping theirs (`export const a = 1, b = 2`).
+        names = new Map(Object.keys(t.getBindingIdentifiers(exportDecl.node.declaration, false, true)).map((n) => [n, n]));
+        exportsRewritten.set(exportDecl.node, names);
         edits.push({ start: exportDecl.node.start, end: exportDecl.node.declaration.start, text: '' });
       }
-      exportsToAdd.push(`${to} as ${from}`);
+      names.set(from, to);
     }
     const ids = [binding.identifier];
     for (const ref of refsOf(binding)) {
@@ -1079,6 +1114,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
       else editId(node, from, to);
     }
   }
+  for (const names of exportsRewritten.values()) for (const [from, to] of names) exportsToAdd.push(to === from ? from : `${to} as ${from}`);
   edits.sort((a, b) => a.start - b.start);
   let out = '';
   let at = 0;

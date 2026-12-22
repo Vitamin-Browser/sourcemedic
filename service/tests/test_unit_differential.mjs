@@ -85,3 +85,16 @@ assert.equal(thrower.ok, false);
 }
 
 console.log('PASS unit differential compares calls, mutations, callbacks, timeouts and results');
+
+// What a promise or generator produces is not compared, so it never counts as tested. Without
+// Bubblewrap the comparison does not run, and nothing is tested either.
+for (const [a, b] of [
+  ['async function f(x){return x+1}', 'async function f(x){return x+2}'],
+  ['function* f(x){yield x+1}', 'function* f(x){yield x+2}'],
+  ['reg(async()=>1);function f(x){return x+1}', 'reg(async()=>2);function f(x){return x+1}'],
+]) {
+  const r = verifyUnitDifferential(a, b, { functions: ['f'], stubs: ['reg'] });
+  assert.equal(r.ok, false, a);
+  if (r.reason !== 'sandbox_unavailable') assert.equal(r.reason, 'not_exercised', JSON.stringify(r));
+}
+console.log('PASS unread promises and generators are not tested');

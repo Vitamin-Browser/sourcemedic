@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - `unminifyJs(code, { mode })` for editing and sharing: `fast` pretty-prints with no hazard analysis, `hold` (default) keeps identifiable stringified functions as shipped, `safe` leaves the file as shipped when a `toString` receiver is unknown.
 - `sourceTextHazards` is a linear source-text analyzer. Precise `protectedRenameBindings` stays in the service for verified maps; on a 2 MB production bundle it took minutes, which is too slow for interactive editing. Number formatting (`n.toString(16)`), `Object.prototype.toString.call(x)` and other builtin `toString` methods are not treated as function-source reads.
+- Valid JavaScript is parsed as JavaScript first: `a < b, c > (d)` is no longer read as a TypeScript generic call.
+- `normalizeJs` keeps a parenthesized string statement (`("use strict"), f()`) from becoming a directive, and leaves `declare var a, b` whole.
+- Maps count lines as JavaScript does (lone CR, U+2028 and U+2029 end a line).
+- `applyJsManifest` skips variables that sloppy mode ties together (`sloppy_mode_alias`), keeps JSX component names capitalized, and no longer fails on an exported function with parameters.
 
 ## 0.1.0-alpha.0
 

@@ -5,6 +5,12 @@ import { buildShippedMap } from '../src/source_map_tools.mjs';
 import { simplifyAst, liftDeterministic } from '../src/deterministic_lifter.mjs';
 import { assessUnit } from '../src/structural_rename.mjs';
 
+// Rewrites like these are tested in Bubblewrap; without it they must stay untested.
+function assertChecked(check) {
+  if (/sandbox_unavailable/.test(JSON.stringify(check))) { assert.notEqual(check.tier, 'tested'); return; }
+  assert.ok(['proven', 'tested'].includes(check.tier), `expected proven/tested, got ${check.tier}: ${JSON.stringify(check.issues)}`);
+}
+
 // 1. detectObfuscation catches unicode escapes + Dean Edwards packer + js-confuser base91 + mangled rotators
 assert.equal(detectObfuscation('var a = "\\u0068\\u0065\\u006c\\u006c\\u006f\\u0020\\u0077\\u006f\\u0072\\u006c\\u0064";' + ' '.repeat(200)), true);
 assert.equal(detectObfuscation('eval(function(p,a,c,k,e,d){return p}("hello",10,10,"a|b".split("|"),0,{}));' + ' '.repeat(200)), true);
@@ -30,7 +36,7 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
   assert.ok(res.code.includes('b + 16'), 'hex literal normalized to decimal');
   // Verify runtime differential equivalence via assessUnit!
   const check = assessUnit(obf, res.code, { allowTested: true });
-  assert.ok(['proven', 'tested'].includes(check.tier), `expected proven/tested, got ${check.tier}: ${JSON.stringify(check.issues)}`);
+  assertChecked(check);
 }
 
 // 3. simplifyAst unrolls `"2|0|1".split("|")` control-flow flattening dispatchers
@@ -59,7 +65,7 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
   assert.ok(!res.code.includes('_0xord'), 'CFF order array removed');
   assert.ok(res.code.includes('y = x + 3'), 'case 2 placed first');
   const check = assessUnit(cff, res.code, { allowTested: true });
-  assert.ok(['proven', 'tested'].includes(check.tier), `expected proven/tested, got ${check.tier}: ${JSON.stringify(check.issues)}`);
+  assertChecked(check);
 }
 
 // 4. Regression: rebindGlobals must never allow a free outer name (e.g. `p`) to be captured by a local param `p` in `tested` tier
@@ -72,8 +78,12 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
   assert.equal(check.rejected_names?.t?.reason, 'shadows_global');
 }
 
+// Webcrack runs in Bubblewrap only.
+const noSandbox = /isolation_unavailable/.test((await deobfuscateJs('var a = 1;', { force: true })).error || '');
+if (noSandbox) console.log('SKIP webcrack and runtime comparison: no Bubblewrap');
+
 // 5. Deobfuscation handles >64KB withMap replies and obfuscator toString scaffolding without truncating or skipping
-{
+if (!noSandbox) {
   const bigPad = Array.from({ length: 1400 }, (_, i) => `console.log("item_${i}_${'x'.repeat(24)}");`).join('');
   const obfSelfDefend = `var _0x1a01=['toString','search','hello_world','log'];(function(_0x2b02,_0x3c03){var _0x4d04=function(_0x5e05){while(--_0x5e05){_0x2b02['push'](_0x2b02['shift']());}};_0x4d04(++_0x3c03);}(_0x1a01,0x1));var _0x6f06=function(_0x2b02,_0x3c03){_0x2b02=_0x2b02-0x0;var _0x4d04=_0x1a01[_0x2b02];return _0x4d04;};var _0x7a07=(function(){return function(_0x8b08,_0x9c09){return _0x9c09;};}());var _0xaa10=_0x7a07(this,function(){return _0xaa10[_0x6f06('0x0')]()[_0x6f06('0x1')]('(((.+)+)+)+$')[_0x6f06('0x0')]().constructor(_0xaa10)[_0x6f06('0x1')]('(((.+)+)+)+$');});_0xaa10();function _0xbb11(_0xcc12){console[_0x6f06('0x3')](_0x6f06('0x2'),_0xcc12);}${bigPad}`;
   const res = await deobfuscateJs(obfSelfDefend, { withMap: true, sourceFileName: 'big.js' });
@@ -82,7 +92,7 @@ assert.equal(detectObfuscation('function add(a, b) { return a + b; }'), false);
 }
 
 // 6. Chaining recovered -> lifted -> deobfMap -> shipped preserves identifier mappings across renamed CFF/obfuscated code
-{
+if (!noSandbox) {
   const obf = `var _0x1a=['hello','world','log'];(function(_0x2b,_0x3c){while(--_0x3c){_0x2b.push(_0x2b.shift());}}(_0x1a,0x1));function _0x4d(_0x5e){return _0x1a[_0x5e];}function _0x99(_0xaa,_0xbb){var _0xcc='1|0'.split('|'),_0xdd=0;while(!![]){switch(_0xcc[_0xdd++]){case'0':return _0xee+_0xbb;case'1':var _0xee=_0xaa+1;continue;}break;}}console[_0x4d(0x1)](_0x99(2,3),_0x4d(0x2));`;
   const d = await deobfuscateJs(obf, { withMap: true, sourceFileName: 'obf.js' });
   assert.equal(d.deobfuscated, true);

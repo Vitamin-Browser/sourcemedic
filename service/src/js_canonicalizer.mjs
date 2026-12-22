@@ -19,6 +19,15 @@ const PARSE = {
   plugins: ['jsx', 'typescript', 'classProperties', 'classPrivateProperties', 'classPrivateMethods', 'topLevelAwait',
     'decorators-legacy'],
 };
+/** Plain JavaScript first: with the TypeScript plugin `(a < b, c > (d))` reads as a generic call. */
+export function parseJsFirst(code, options) {
+  try {
+    return babelParse(code, { ...options, plugins: options.plugins.filter((plugin) => plugin !== 'typescript') });
+  } catch {
+    return babelParse(code, options);
+  }
+}
+
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const TERMINATORS = new Set(['ReturnStatement', 'ThrowStatement', 'BreakStatement', 'ContinueStatement']);
 
@@ -202,6 +211,13 @@ function pass(ast) {
         mark(true);
       }
     },
+    // `++i` and `i++` differ only in their value, which nothing reads here.
+    UpdateExpression(path) {
+      const parent = path.parentPath;
+      const unused = parent.isExpressionStatement() || (parent.isForStatement() && path.key === 'update')
+        || (parent.isSequenceExpression() && path.key < parent.node.expressions.length - 1);
+      if (path.node.prefix && unused) { path.node.prefix = false; mark(true); }
+    },
     AssignmentExpression(path) {
       const n = path.node;
       if (n.operator === '=' || !t.isIdentifier(n.left)) return;
@@ -226,7 +242,9 @@ function pass(ast) {
       for (const [negated, whenNull, otherwise] of [[false, n.consequent, n.alternate], [true, n.alternate, n.consequent]]) {
         const name = nullTestOf(n.test, path, negated);
         if (!name) continue;
-        if (isVoidZero(whenNull)) {
+        // `(X == null ? void 0 : X.f)()` calls `f` without a receiver, `(X?.f)()` on X.
+        const usedAsReference = path.key === 'callee' || path.key === 'tag' || path.parentPath.isUnaryExpression({ operator: 'delete' });
+        if (isVoidZero(whenNull) && !usedAsReference) {
           const chain = optionalChainFrom(otherwise, name);
           if (chain) { path.replaceWith(chain); mark(true); return; }
         }
@@ -294,14 +312,29 @@ function pass(ast) {
   return changed;
 }
 
+/**
+ * A string on its own as a statement does nothing, but printed first in a body it would read back
+ * as a directive: `("use strict"), f()` must not become strict code.
+ */
+function dropStringStatements(ast) {
+  traverse(ast, {
+    noScope: true,
+    'Program|BlockStatement'(path) {
+      const kept = path.node.body.filter((s) => !(t.isExpressionStatement(s) && t.isStringLiteral(s.expression)));
+      if (kept.length !== path.node.body.length) path.node.body = kept;
+    },
+  });
+}
+
 /** `{ok, code}` with `code` in canonical form; `ok: false` when the code does not parse. */
 export function canonicalizeJs(code, { maxPasses = 6 } = {}) {
   let text = String(code ?? '');
   for (let i = 0; i < maxPasses; i++) {
     let ast;
-    try { ast = babelParse(text, PARSE); } catch (error) { return { ok: false, error: `parse_error: ${error.message}`, code: text }; }
+    try { ast = parseJsFirst(text, PARSE); } catch (error) { return { ok: false, error: `parse_error: ${error.message}`, code: text }; }
     let changed;
     try { changed = pass(ast); } catch (error) { return { ok: false, error: `canonicalize_error: ${error.message}`, code: text }; }
+    dropStringStatements(ast);
     const next = generate(ast, { compact: false, retainLines: false }).code;
     if (!changed || next === text) return { ok: true, code: next };
     text = next;

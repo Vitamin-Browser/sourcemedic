@@ -161,11 +161,11 @@ Non-loopback POST requests require a key. Clients send the same key from
 | --- | --- | --- |
 | `SOURCEMEDIC_API_KEY` | unset | Inbound Bearer key for `POST /v1/map` and `GET /metrics` |
 | `SOURCEMEDIC_MAX_CONCURRENT_REQUESTS` | 16 | Map requests processed at once; others wait up to 2 s, then get 503 `server_busy` |
-| `SOURCEMEDIC_MAX_CONNECTIONS` | 64 | Connection threads (at least 4 × concurrent requests) |
+| `SOURCEMEDIC_MAX_CONNECTIONS` | 64 | Python server only: connection threads (at least 4 × concurrent requests) |
 | `SOURCEMEDIC_REQUEST_TIMEOUT_S` | 30 | Socket read and write timeout |
 | `SOURCEMEDIC_DRAIN_TIMEOUT_S` | 60 | On SIGTERM or SIGINT, how long in-flight requests may finish |
 | `SOURCEMEDIC_MAX_BODY_BYTES` | 268435456 | Largest JSON body accepted (413 beyond it, naming the limit, the size and the remedy). Only a guard against exhausting memory: a whole page of real bundles is far below it |
-| `SOURCEMEDIC_CORS_ORIGINS` | unset | Comma-separated extra browser origins |
+| `SOURCEMEDIC_CORS_ORIGINS` | unset | Comma-separated extra browser origins. Without an API key, a POST from any other non-local origin gets a 403 |
 | `SOURCEMEDIC_ACCESS_LOG` | 1 | Set to 0 to turn off access logs |
 
 The older `SLIVERBACK_MODEL_API_KEY`, `SLIVERBACK_MAX_CONCURRENT_REQUESTS`,

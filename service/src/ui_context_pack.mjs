@@ -14,12 +14,12 @@
  */
 
 import fs from 'node:fs';
+import { replaceElements, scanElements, scanTags, stripTags } from './html_scan.mjs';
 
-const STRIP_STYLE_SCRIPT_RE = /<(?:style|script|noscript|svg)\b[^>]*>[\s\S]*?<\/(?:style|script|noscript|svg)>/gi;
+const NOT_TEXT = 'style|script|noscript|svg';
 
 function cleanText(s) {
-  return String(s || '')
-    .replace(/<[^>]+>/g, ' ')
+  return stripTags(String(s || ''))
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
@@ -48,16 +48,15 @@ function dedupeCap(arr, maxItems, maxItemLen = 60) {
 export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   const pack = {};
   const rawHtml = String(html || '');
-  const markup = rawHtml.replace(STRIP_STYLE_SCRIPT_RE, '');
+  const markup = replaceElements(rawHtml, NOT_TEXT);
 
   // 1. Page title & meta description
-  const titleM = markup.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const [titleM] = scanElements(markup, 'title');
   if (titleM) {
-    const t = cleanText(titleM[1]).slice(0, 80);
+    const t = cleanText(titleM.body).slice(0, 80);
     if (t && !/^(?:document|untitled|app|vite|react app)$/i.test(t)) pack.title = t;
   }
-  for (const m of markup.matchAll(/<meta\b[^>]*>/gi)) {
-    const tag = m[0];
+  for (const { attrs: tag } of scanTags(markup, 'meta')) {
     if (!/\b(?:name|property)\s*=\s*(["'])(?:description|og:description)\1/i.test(tag)) continue;
     const cm = tag.match(/\bcontent\s*=\s*(["'])([\s\S]*?)\1/i);
     if (cm) {
@@ -71,16 +70,16 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
 
   // 2. Headings h1-h3
   const headings = [];
-  for (const m of markup.matchAll(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gi)) {
-    headings.push(m[1]);
+  for (const m of scanElements(markup, 'h[1-3]')) {
+    headings.push(m.body);
   }
   const cleanHeadings = dedupeCap(headings, 6, 65);
   if (cleanHeadings.length) pack.headings = cleanHeadings;
 
   // 3. Interactive controls
   const controls = [];
-  for (const m of markup.matchAll(/<(?:button|label)\b[^>]*>([\s\S]*?)<\/(?:button|label)>/gi)) {
-    controls.push(m[1]);
+  for (const m of scanElements(markup, 'button|label')) {
+    controls.push(m.body);
   }
   for (const m of markup.matchAll(/\b(?:aria-label|placeholder|data-testid|title)\s*=\s*(["'])([^"']{2,60})\1/gi)) {
     controls.push(m[2]);
@@ -90,40 +89,40 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
 
   // 3b. Off-screen semantic structure: table headers, form fields/enums, nav/tabs/subheadings, and body text excerpt
   const tableCols = [];
-  for (const m of markup.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)) tableCols.push(m[1]);
+  for (const m of scanElements(markup, 'th')) tableCols.push(m.body);
   const cleanTableCols = dedupeCap(tableCols, 12, 36);
   if (cleanTableCols.length) pack.table_columns = cleanTableCols;
 
   const formFields = [];
-  for (const m of markup.matchAll(/<(?:input|select|textarea)\b[^>]*\bname\s*=\s*(["'])([^"']{2,40})\1/gi)) {
-    formFields.push(m[2]);
+  for (const { attrs } of scanTags(markup, 'input|select|textarea')) {
+    const name = /^[^>]*\bname\s*=\s*(["'])([^"']{2,40})\1/i.exec(attrs);
+    if (name) formFields.push(name[2]);
   }
-  for (const m of markup.matchAll(/<legend\b[^>]*>([\s\S]*?)<\/legend>/gi)) formFields.push(m[1]);
+  for (const m of scanElements(markup, 'legend')) formFields.push(m.body);
   const cleanFormFields = dedupeCap(formFields, 12, 36);
   if (cleanFormFields.length) pack.form_fields = cleanFormFields;
 
   const selectOpts = [];
-  for (const m of markup.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/gi)) selectOpts.push(m[1]);
+  for (const m of scanElements(markup, 'option')) selectOpts.push(m.body);
   const cleanSelectOpts = dedupeCap(selectOpts, 12, 32);
   if (cleanSelectOpts.length) pack.select_options = cleanSelectOpts;
 
   const navItems = [];
-  for (const m of markup.matchAll(/<nav\b[^>]*>([\s\S]*?)<\/nav>/gi)) {
-    for (const a of m[1].matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) navItems.push(a[1]);
+  for (const m of scanElements(markup, 'nav')) {
+    for (const a of scanElements(m.body, 'a')) navItems.push(a.body);
   }
-  for (const m of markup.matchAll(/<[a-z0-9-]+\b[^>]*\brole\s*=\s*(["'])(?:tab|menuitem)\1[^>]*>([\s\S]*?)<\/[a-z0-9-]+>/gi)) {
-    navItems.push(m[2]);
-  }
-  for (const m of markup.matchAll(/<h[4-6]\b[^>]*>([\s\S]*?)<\/h[4-6]>/gi)) navItems.push(m[1]);
+  const isTab = (attrs) => /\brole\s*=\s*(["'])(?:tab|menuitem)\1/i.test(attrs);
+  for (const m of scanElements(markup, '[a-z0-9-]+', { accept: isTab })) navItems.push(m.body);
+  for (const m of scanElements(markup, 'h[4-6]')) navItems.push(m.body);
   const cleanNav = dedupeCap(navItems, 10, 45);
   if (cleanNav.length) pack.nav_and_sections = cleanNav;
 
   if (!refDom?.text) {
-    const bodyM = markup.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-    const bodyRaw = (bodyM ? bodyM[1] : markup).replace(/<title\b[^>]*>[\s\S]*?<\/title>/gi, ' ');
+    const [bodyM] = scanElements(markup, 'body');
+    const bodyRaw = replaceElements(bodyM ? bodyM.body : markup, 'title', ' ');
     const proseChunks = [];
-    for (const m of bodyRaw.matchAll(/<(?:p|figcaption|summary|dt|dd|caption|li)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption|summary|dt|dd|caption|li)>/gi)) {
-      proseChunks.push(m[1]);
+    for (const m of scanElements(bodyRaw, 'p|figcaption|summary|dt|dd|caption|li')) {
+      proseChunks.push(m.body);
     }
     const cleanProse = dedupeCap(proseChunks, 8, 90);
     const excerpt = (cleanProse.length ? cleanProse.join(' · ') : cleanText(bodyRaw)).slice(0, 280).trim();
@@ -160,7 +159,7 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   }
 
   // 5. JS string-literal UI anchors + API routes
-  const codeSrc = jsCode || [...String(html || '').matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join('\n');
+  const codeSrc = jsCode || [...scanElements(rawHtml, 'script', { accept: (attrs) => !/\bsrc=/i.test(attrs) })].map((m) => m.body).join('\n');
   if (codeSrc) {
     const uiStrings = [];
     for (const sm of codeSrc.matchAll(/(["'])([A-Za-z/][A-Za-z0-9 _.,!?/:+-]{2,48})\1/g)) {

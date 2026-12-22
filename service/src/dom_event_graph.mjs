@@ -20,11 +20,11 @@
  */
 import {parse} from '@babel/parser';
 import traverseModule from '@babel/traverse';
+import {replaceElements, stripTags} from './html_scan.mjs';
 import {buildDisplayContextPack} from './ui_context_pack.mjs';
 
 const traverse = traverseModule.default || traverseModule;
 
-const STRIP_STYLE_SCRIPT_RE = /<(?:style|script)\b[^>]*>[\s\S]*?<\/(?:style|script)>/gi;
 const EVENT_PROP_RE = /^on([A-Z][A-Za-z0-9]*|[a-z]{3,})$/;
 const JSX_FACTORY_NAMES = new Set(['jsx', 'jsxs', 'jsxDEV', '_jsx', '_jsxs', '_jsxDEV', 'createElement', 'h']);
 const DOM_QUERY_METHODS = new Set(['getElementById', 'querySelector', 'querySelectorAll', 'getElementsByClassName', 'getElementsByTagName']);
@@ -41,7 +41,7 @@ const IGNORE_CALLBACK_METHODS = new Set([
 ]);
 
 function cleanText(s) {
-  return String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  return stripTags(String(s || '')).replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 }
 
 function parseHtmlAttrs(attrStr) {
@@ -59,7 +59,7 @@ function parseHtmlAttrs(attrStr) {
  * Scans every opening tag independently so nested elements (e.g. `<button>` inside `<form>`) are all indexed!
  */
 export function parseHtmlElements(html = '') {
-  const markup = String(html || '').replace(STRIP_STYLE_SCRIPT_RE, '');
+  const markup = replaceElements(String(html || ''), 'style|script');
   const elements = [];
   const byId = new Map();
   const byClass = new Map();
@@ -70,9 +70,10 @@ export function parseHtmlElements(html = '') {
   const SKIP_TAGS = new Set(['html', 'head', 'body', 'meta', 'link', 'br', 'hr']);
 
   // Match every opening tag `<tag ...>` without swallowing nested children
+  const lastTagEnd = markup.lastIndexOf('>');
   const openTagRe = /<([A-Za-z][A-Za-z0-9-]*)(\s[^>]*?)?(\/?)>/g;
   let m;
-  while ((m = openTagRe.exec(markup)) !== null) {
+  while (openTagRe.lastIndex <= lastTagEnd && (m = openTagRe.exec(markup)) !== null) {
     const tag = (m[1] || '').toLowerCase();
     if (!tag || SKIP_TAGS.has(tag)) continue;
     const attrStr = m[2] || '';
@@ -324,7 +325,7 @@ function extractHandlerTargets(handlerNode) {
 
 function compactHtmlOutline(html, maxChars = 650) {
   if (!html) return '';
-  const clean = String(html).replace(STRIP_STYLE_SCRIPT_RE, '');
+  const clean = replaceElements(String(html), 'style|script');
   const tags = [];
   for (const m of clean.matchAll(/<(?:h[1-3]|nav|main|header|footer|form|button|input|select|canvas|section|dialog|a)\b[^>]{0,120}>[^<]{0,60}/gi)) {
     tags.push(m[0].replace(/\s+/g, ' ').trim());

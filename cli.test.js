@@ -191,3 +191,37 @@ test('index status reports missing and populated library indexes', async () => {
   assert.equal(status.packages, 2);
   assert.equal(status.top_packages[0].name, 'preact');
 });
+
+test('writeMapOutput keeps every source of a hostile or colliding map, and always links the map', async () => {
+  const { writeMapOutput } = await import('./app.js');
+  const out = await mkdtemp(path.join(tmpdir(), 'sourcemedic-out-'));
+  const sources = ['../lib/a.js', 'lib/a.js', 'webpack:///lib', '../../../../etc/passwd', null];
+  const contents = ['one', 'two', 'three', 'four', 'five'];
+  const code = 'a();\n//# sourceMappingURL=first.js.map\nb();';
+  await writeMapOutput(out, [{ path: "js/a$&b.js", code }], [{ ok: true, origin: 'native',
+    source_map: { version: 3, sources, sourcesContent: contents, names: [], mappings: '' } }]);
+  const at = (p) => readFile(path.join(out, 'sources', "js/a$&b.js", p), 'utf8');
+  assert.deepEqual(await Promise.all(['lib/a.js', 'lib/a-2.js', 'lib-2', 'etc/passwd', 'source_4.js'].map(at)), contents);
+  assert.equal(await readFile(path.join(out, "js/a$&b.js"), 'utf8'), code + '\n//# sourceMappingURL=a$&b.js.map\n');
+  await writeMapOutput(out, [{ path: "a$&b.js", code: 'a();\n//# sourceMappingURL=old.map\n' }], [{ ok: true, origin: 'native',
+    source_map: { version: 3, sources: [], names: [], mappings: '' } }]);
+  assert.equal(await readFile(path.join(out, "a$&b.js"), 'utf8'), 'a();\n//# sourceMappingURL=a$&b.js.map\n');
+});
+
+test('a malformed URL on the page or in a script does not stop the collection', async () => {
+  const { collectFromUrl, collectFromDirectory } = await import('./app.js');
+  const html = '<base href="/app/"><script src="https://"></script><script src="main.js?a=1&amp;b=2"></script><script src="50%.js"></script>';
+  const asked = [];
+  const fetch = async (url) => {
+    asked.push(url);
+    return new Response(url.endsWith('/x') ? html : 'console.log(1)', { headers: { 'content-type': url.endsWith('/x') ? 'text/html' : 'text/javascript' } });
+  };
+  const collected = await collectFromUrl('https://site.test/deep/x', { fetch });
+  assert.deepEqual(asked, ['https://site.test/deep/x', 'https://site.test/app/main.js?a=1&b=2', 'https://site.test/app/50%.js']);
+  assert.deepEqual(collected.assets.map((a) => a.path), ['app/main.js', 'app/50%.js']);
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'sourcemedic-pct-'));
+  await writeFile(path.join(dir, 'a.js'), 'a()\n//# sourceMappingURL=50%.map');
+  await writeFile(path.join(dir, '50%.map'), '{"version":3}');
+  assert.equal((await collectFromDirectory(dir)).assets[0].sourcemap, '{"version":3}');
+});

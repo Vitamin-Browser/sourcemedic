@@ -1,9 +1,8 @@
 // Shipped-asset source maps: shipped tokens mapped back to readable workspace modules.
-import * as parser from '@babel/parser';
 import remapping from '@jridgewell/remapping';
 import { GenMapping, addMapping, setSourceContent, toEncodedMap } from '@jridgewell/gen-mapping';
 import { TraceMap, eachMapping } from '@jridgewell/trace-mapping';
-import { PARSE_OPTS } from './parse.js';
+import { parseJsSafe } from './parse.js';
 import { normalizeJs } from './normalize.js';
 
 function tokensOf(ast) {
@@ -21,7 +20,7 @@ function tokensOf(ast) {
 
 function lexSimple(code) {
   try {
-    return tokensOf(parser.parse(String(code || ''), { ...PARSE_OPTS, tokens: true }));
+    return tokensOf(parseJsSafe(code, { tokens: true }));
   } catch {
     return null;
   }

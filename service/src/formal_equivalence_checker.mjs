@@ -7,18 +7,19 @@
  * `formally_equivalent` is retained as a compatibility field for passing these checks.
  */
 
-import * as parser from '@babel/parser';
+import { parseJsFirst } from './js_canonicalizer.mjs';
 import traverseMod from '@babel/traverse';
 import * as t from '@babel/types';
 import * as csstree from 'css-tree';
 import fs from 'node:fs';
-import { protectedRenameBindings, hasUnresolvedDynamicPropertyAccess } from './rename_hazards.mjs';
+import { sloppyAliasedBindings, protectedRenameBindings, hasUnresolvedDynamicPropertyAccess } from './rename_hazards.mjs';
+import { replaceElements, scanElements } from './html_scan.mjs';
 import { analyzeClosureShapes, PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 
 const traverse = traverseMod.default || traverseMod;
 
 function parseSafe(code) {
-  return parser.parse(code, {
+  return parseJsFirst(code, {
     sourceType: 'unambiguous',
     errorRecovery: false,
     allowReturnOutsideFunction: true,
@@ -135,6 +136,143 @@ function isAuthorizedCssStringRewrite(origVal, renVal, allowedCssMap) {
  * Assign deterministic De Bruijn coordinates `(scopeIdx, declIdx)` to every lexical binding
  * and collect an ordered list of ALL identifier binding edges `(kind, binderCoord | free:name, name, line)`.
  */
+// Node fields that change behaviour but are neither children nor names.
+const BEHAVIOUR_FLAGS = ['async', 'generator', 'static', 'computed', 'optional', 'await', 'delegate', 'prefix', 'phase'];
+
+/**
+ * How a node's children are arranged: which optional ones are present, how many each list holds and
+ * where its holes are. The skeleton is a flat preorder walk, so without this `if (a) { f() } g()`
+ * and `if (a) { f(); g() }` (or `f(g(a), b)` and `f(g(a, b))`) would read the same.
+ */
+function childShape(n) {
+  let shape = '';
+  for (const key of t.VISITOR_KEYS[n.type] || []) {
+    const child = n[key];
+    if (Array.isArray(child)) {
+      if (!child.length) continue;
+      shape += `,${key}${child.length}`;
+      child.forEach((c, i) => { if (c == null) shape += `_${i}`; });
+    } else if (child) shape += `,${key}`;
+  }
+  return shape;
+}
+
+/** What `p` does beyond its type and operator: modifiers, member kind, directive text, jump target. */
+function behaviourSuffix(p) {
+  const n = p.node;
+  let out = '';
+  for (const flag of BEHAVIOUR_FLAGS) if (n[flag]) out += `+${n[flag] === true ? flag : `${flag}:${n[flag]}`}`;
+  if ((t.isObjectMethod(n) || t.isClassMethod(n) || t.isClassPrivateMethod(n)) && n.kind !== 'method') out += `+${n.kind}`;
+  // `var`/`let`/`const` are compared by `changedDeclarationKinds`; `using` disposes its value.
+  if (t.isVariableDeclaration(n) && !['var', 'let', 'const'].includes(n.kind)) out += `+${n.kind}`;
+  if (t.isDirectiveLiteral(n)) out += `=${JSON.stringify(n.value)}`;
+  // `{__proto__: x}` sets the prototype, the shorthand `{__proto__}` defines a property.
+  if (t.isObjectProperty(n) && n.shorthand && t.isIdentifier(n.key, { name: '__proto__' })) out += '+shorthand';
+  if ((t.isBreakStatement(n) || t.isContinueStatement(n)) && n.label) out += `^${labelDistance(p)}`;
+  if (t.isPrivateName(n)) out += `=${privateNameCoord(p)}`;
+  if (t.isJSXText(n)) out += `=${JSON.stringify(jsxTextValue(n.value))}`;
+  if (t.isMetaProperty(n)) out += `=${n.meta.name}.${n.property.name}`;
+  if (t.isImportAttribute(n)) out += `=${n.key.name ?? n.key.value}`;
+  return out;
+}
+
+/** Labels are alpha-renamable: a jump is identified by how many labels out its target is. */
+function labelDistance(p) {
+  let distance = 0;
+  for (let q = p.parentPath; q; q = q.parentPath) {
+    if (!q.isLabeledStatement()) continue;
+    if (q.node.label.name === p.node.label.name) return distance;
+    distance++;
+  }
+  return p.node.label.name;
+}
+
+const privateNamesOf = new WeakMap(); // ClassBody -> its private names, in declaration order
+
+/** Private names are alpha-renamable too: which enclosing class declares one, and its place there. */
+function privateNameCoord(p) {
+  let depth = 0;
+  for (let q = p.parentPath; q; q = q.parentPath) {
+    if (!q.isClassBody()) continue;
+    let names = privateNamesOf.get(q.node);
+    if (!names) {
+      names = [...new Set(q.node.body.filter((m) => t.isPrivateName(m.key)).map((m) => m.key.id.name))];
+      privateNamesOf.set(q.node, names);
+    }
+    const i = names.indexOf(p.node.id.name);
+    if (i >= 0) return `c${depth}:${i}`;
+    depth++;
+  }
+  return `free:${p.node.id.name}`;
+}
+
+/** The string a JSX text child renders: lines are trimmed and joined with one space. */
+function jsxTextValue(raw) {
+  const lines = raw.split(/\r\n|\n|\r/);
+  return lines.map((line, i) => {
+    let text = line.replace(/\t/g, ' ');
+    if (i > 0) text = text.replace(/^ +/, '');
+    if (i < lines.length - 1) text = text.trimEnd();
+    return text;
+  }).filter(Boolean).join(' ');
+}
+
+const variableDeclarations = (ast) => {
+  const out = [];
+  traverse(ast, { VariableDeclaration(p) { out.push(p); } });
+  return out;
+};
+
+/**
+ * May the variables `declarator` declares change from kind `from` to `to` unobserved? A local may
+ * when nothing assigns it (a `const` would throw) and nothing can read it before it is initialized
+ * (`var` gives undefined, the others throw). A program-level one may not: in a unit cut from a
+ * file, the rest of the file may assign it.
+ */
+export function mayChangeKind(declarator, from, to) {
+  return Object.keys(declarator.getBindingIdentifiers()).every((name) => {
+    const b = declarator.scope.getBinding(name);
+    if (!b || b.scope.path.isProgram()) return false;
+    if ((from === 'const' || to === 'const') && b.constantViolations.length) return false;
+    return (from !== 'var' && to !== 'var') || usedOnlyAfter(b, declarator);
+  });
+}
+
+/** Declarations (paired in source order) whose `var`/`let`/`const` differ observably. */
+function changedDeclarationKinds(origAst, renAst) {
+  const o = variableDeclarations(origAst);
+  const r = variableDeclarations(renAst);
+  if (o.length !== r.length) return []; // the skeletons already differ
+  const changed = [];
+  for (let i = 0; i < o.length; i++) {
+    const from = o[i].node.kind;
+    const to = r[i].node.kind;
+    if (from === to) continue;
+    if (!o[i].get('declarations').every((d) => mayChangeKind(d, from, to))) changed.push({ from, to, name: Object.keys(o[i].getBindingIdentifiers())[0], line: o[i].node.loc?.start?.line || 0, ren_line: r[i].node.loc?.start?.line || 0 });
+  }
+  return changed;
+}
+
+/** Is every use of `binding` certain to run after its `declarator`? */
+function usedOnlyAfter(binding, declarator) {
+  const { start, end, init } = declarator.node;
+  const seen = new Set();
+  const after = (path) => {
+    const at = path.node.start;
+    // `const f = () => f()`: a function's body cannot run before the variable holding it is set.
+    if (at < end && !(at >= start && t.isFunction(init) && at >= init.start)) return false;
+    // A function declaration is callable from the top of its block, so its callers count as uses.
+    for (let q = path; q && !q.isProgram() && q.node !== binding.scope.block; q = q.parentPath) {
+      if (!q.isFunctionDeclaration() || seen.has(q.node)) continue;
+      seen.add(q.node);
+      const fn = q.node.id && q.parentPath.scope.getBinding(q.node.id.name);
+      if (!fn || ![...fn.referencePaths, ...fn.constantViolations].every(after)) return false;
+    }
+    return true;
+  };
+  return [...binding.referencePaths, ...binding.constantViolations].every(after);
+}
+
 // `surfaceRenames` (key node start -> name): export and import names an authorized key rename
 // changes, applied to this side's surface.
 function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProgramBindings = false, hazards = true, surfaceRenames = null } = {}) {
@@ -145,10 +283,6 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
   const bindingEntries = []; // { coord, name, scope, line }
   const unsafeScopes = new Set();
   const withTaintedNodes = new Set();
-  // Sloppy-mode block functions (Annex B) are also var-bound in the enclosing function: Babel scopes
-  // them to the block, so a rename would look consistent while breaking uses outside the block.
-  const annexBFunctions = new Set();
-
   traverse(ast, {
     enter(p) {
       if (p.scope && !scopeToIdx.has(p.scope)) {
@@ -166,11 +300,6 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
             line: binding.identifier?.loc?.start?.line || 0,
           });
         }
-      }
-      if (t.isFunctionDeclaration(p.node) && p.node.id && !p.isInStrictMode()
-          && (t.isSwitchCase(p.parent) || (t.isBlockStatement(p.parent) && !t.isFunction(p.parentPath.parent)))) {
-        const binding = p.parentPath.scope.getOwnBinding(p.node.id.name);
-        if (binding) annexBFunctions.add(binding);
       }
       // A direct `eval` reaches the bindings its (traced) text names, which `protectedRenameBindings`
       // protects; renaming another binding to a name the text uses is refused below.
@@ -195,7 +324,10 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
     },
   });
 
-  // Only the original's hazards are consulted; the candidate side skips the analysis.
+  // Babel scopes these apart from the variable they share a name with, so a rename of one would look
+  // consistent (in either version: a rename may also create such a pair).
+  const aliased = sloppyAliasedBindings(ast);
+  // Only the original's reflection hazards are consulted; the candidate side skips the analysis.
   const protectedBindings = hazards ? protectedRenameBindings(ast) : new Set();
   // In a classic script, program-level bindings are also properties of the global object.
   const observable = (b) => observableProgramBindings && b.scope.path.isProgram() && ast.program.sourceType !== 'module';
@@ -203,23 +335,34 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
     if (unsafeScopes.has(b.scope)) return 'unsafe_eval_or_with_rename';
     const binding = b.scope.getOwnBinding(b.name);
     if (protectedBindings.has(binding)) return 'unsafe_reflection_rename';
-    if (annexBFunctions.has(binding)) return 'sloppy_block_function_rename';
+    if (aliased.has(binding)) return 'sloppy_block_function_rename';
     if (observable(b)) return 'global_object_binding_rename';
     return null;
   };
   const unsafeDecls = bindingEntries.map((b) => ({ ...b, hazard_kind: hazardOf(b) })).filter((b) => b.hazard_kind);
 
   const edges = []; // { role, edge, name, scopeIdx, inUnsafeScope, line }
+  const declEdges = []; // the binding each declared or assigned name belongs to
   const exportedNames = [];
+  const exportBindings = []; // `exported=edge` of each export of a local binding
   const importSurface = []; // { source, imported }
   const skeletonTokens = [];
+  const shapeTokens = []; // the token with the arrangement of its children
   const skeletonLocs = [];
   // Alignment keys for locating divergences: like the skeleton, plus which binding each name uses.
   const diffKeys = [];
   const stringLiterals = []; // { kind: 'string'|'template', value, context, line }
 
+  // Babel does not find the names of `catch ({ a: b })` from inside the pattern that declares them.
+  const caughtBinding = (scope, name) => {
+    for (let s = scope; s; s = s.parent) {
+      if (s.path.isPattern() && s.path.parentPath?.isCatchClause()) return s.path.parentPath.scope.getOwnBinding(name);
+      if (s.path.isFunction()) return null;
+    }
+    return null;
+  };
   const getEdge = (scope, name) => {
-    const b = scope?.getBinding(name);
+    const b = caughtBinding(scope, name) || scope?.getBinding(name);
     if (!b) return `free:${name}`;
     return `bound:${bindingToCoord.get(b) || 'unknown'}`;
   };
@@ -292,7 +435,9 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
             tok += `=#str${litIdx}`;
           }
         }
+        tok += behaviourSuffix(p);
         skeletonTokens.push(tok);
+        shapeTokens.push(tok + childShape(n));
         skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
       } else if (t.isIdentifier(n) || (t.isJSXIdentifier(n) && p.isReferencedIdentifier())) {
         // Names may change; where a name sits in the tree may not.
@@ -300,11 +445,18 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
         const ref = p.isReferencedIdentifier() || p.isBindingIdentifier();
         const edge = ref ? getEdge(p.scope, n.name) : '';
         skeletonTokens.push(ref ? 'Id' : 'Id:key');
+        shapeTokens.push(ref ? 'Id' : 'Id:key');
+        if (p.isBindingIdentifier() && !(p.key === 'exported' && p.parentPath.isExportSpecifier()) && !p.parentPath.isLabeledStatement()) {
+          // A function or class declaration is bound outside its own scope.
+          const outer = p.key === 'id' && (p.parentPath.isFunctionDeclaration() || p.parentPath.isClassDeclaration());
+          declEdges.push({ edge: outer ? getEdge(p.parentPath.scope.parent, n.name) : edge, name: n.name, line: n.loc?.start?.line || 0 });
+        }
         diffKeys[skeletonTokens.length - 1] = ref && !edge.startsWith('free:') ? `Id:${edge}` : undefined;
         skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
       } else if (t.isJSXIdentifier(n) && !p.isReferencedIdentifier()) {
         // Tag names, attribute names and member properties in JSX are behaviour, not bindings.
         skeletonTokens.push(`JSXName=${n.name}`);
+        shapeTokens.push(`JSXName=${n.name}`);
         skeletonLocs.push(n.loc ? [n.loc.start.line, n.loc.start.column, n.loc.end.line, n.loc.end.column] : null);
       }
       // Track imported ESM surface (source module + imported binding names MUST remain invariant!)
@@ -327,21 +479,21 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
       // Track exported ESM surface names (MUST remain invariant!)
       if (t.isExportNamedDeclaration(n)) {
         if (n.source?.value) {
-          importSurface.push({ source: String(n.source.value), imported: '<reexport>' });
+          importSurface.push({ source: String(n.source.value), imported: '<reexport>',
+            names: (n.specifiers || []).filter((sp) => t.isExportSpecifier(sp))
+              .map((sp) => surfaceRenames?.get(sp.local.start) ?? sp.local.name ?? sp.local.value) });
         }
         for (const sp of n.specifiers || []) {
           if (t.isExportSpecifier(sp)) {
             const expName = surfaceRenames?.get(sp.exported.start) ?? (t.isIdentifier(sp.exported) ? sp.exported.name : sp.exported.value);
             exportedNames.push(expName);
-          }
+            if (!n.source) exportBindings.push(`${expName}=${getEdge(p.scope, sp.local.name)}`);
+          } else if (t.isExportNamespaceSpecifier(sp)) exportedNames.push(sp.exported.name ?? sp.exported.value);
         }
         if (n.declaration) {
-          if ((t.isFunctionDeclaration(n.declaration) || t.isClassDeclaration(n.declaration)) && n.declaration.id) {
-            exportedNames.push(n.declaration.id.name);
-          } else if (t.isVariableDeclaration(n.declaration)) {
-            for (const d of n.declaration.declarations) {
-              if (t.isIdentifier(d.id)) exportedNames.push(d.id.name);
-            }
+          for (const name of Object.keys(t.getBindingIdentifiers(n.declaration, false, true))) {
+            exportedNames.push(name);
+            exportBindings.push(`${name}=${getEdge(p.scope, name)}`);
           }
         }
       }
@@ -391,12 +543,15 @@ function extractDeBruijnGraph(ast, { ignoreImportSources = false, observableProg
 
   return {
     edges,
+    declEdges,
     exportedNames: exportedNames.sort(),
+    exportBindings: exportBindings.sort(),
     importSurface,
-    skeletonHash: skeletonTokens.join('|'),
+    skeletonHash: shapeTokens.join('|'),
     skeletonTokens,
     skeletonLocs,
     diffKeys: skeletonTokens.map((tok, i) => diffKeys[i] ?? tok),
+    shapeTokens,
     stringLiterals,
     coordToName,
     unsafeDecls,
@@ -807,7 +962,9 @@ function diffHunks(a, b, maxD = 4000) {
 
 /** Where two structures diverge, quoted from both sources (at most 6 places). */
 function locateDivergences(gOrig, gRen, origCode, renCode) {
-  const hunks = diffHunks(gOrig.diffKeys, gRen.diffKeys);
+  let hunks = diffHunks(gOrig.diffKeys, gRen.diffKeys);
+  // The same nodes in the same order, nested differently.
+  if (!hunks.length) hunks = diffHunks(gOrig.shapeTokens, gRen.shapeTokens);
   return hunks.slice(0, 6).map(([a0, a1, b0, b1]) => {
     // A pure insertion or deletion is quoted with its neighbouring token for context.
     // An insertion point is reported after the preceding token (a leaf, so its line is exact).
@@ -940,6 +1097,13 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     }
   }
 
+  if (astIsomorphic) {
+    for (const c of changedDeclarationKinds(origAst, renAst)) {
+      astIsomorphic = false;
+      unsat.push({ kind: 'declaration_kind_changed', orig_name: c.name, orig_kind: c.from, ren_kind: c.to, line: c.line, ren_line: c.ren_line });
+    }
+  }
+
   // Import Target & Specifier Preservation
   if (!ignoreImportSources && JSON.stringify(gOrig.importSurface) !== JSON.stringify(gRen.importSurface)) {
     unsat.push({
@@ -950,7 +1114,8 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
   }
 
   // Export Surface Preservation
-  if (JSON.stringify(gOrig.exportedNames) !== JSON.stringify(gRen.exportedNames)) {
+  if (JSON.stringify(gOrig.exportedNames) !== JSON.stringify(gRen.exportedNames)
+      || (astIsomorphic && JSON.stringify(gOrig.exportBindings) !== JSON.stringify(gRen.exportBindings))) {
     unsat.push({
       kind: 'export_surface_changed',
       orig_exports: gOrig.exportedNames,
@@ -969,6 +1134,15 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
         ren_name: renName,
         coord: decl.coord,
       });
+    }
+  }
+
+  // A pair the rename created: `var a; { function b() {} }` with `a` renamed to `b`.
+  for (const decl of gRen.unsafeDecls || []) {
+    if (decl.hazard_kind !== 'sloppy_block_function_rename') continue;
+    const origName = gOrig.coordToName?.get(decl.coord);
+    if (origName !== undefined && origName !== decl.name && unsat.length < 40) {
+      unsat.push({ kind: decl.hazard_kind, line: decl.line, orig_name: origName, ren_name: decl.name, coord: decl.coord });
     }
   }
 
@@ -1013,6 +1187,21 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     if (match) preservedEdges++;
   }
 
+  // Declarations and assignment targets: `var a = 1, b; var a = 2` is not `var a = 1, b; var b = 2`,
+  // though every reference may still line up.
+  if (astIsomorphic && !unsat.length) {
+    const i = gOrig.declEdges.findIndex((o, k) => {
+      const r = gRen.declEdges[k];
+      return o.edge !== r?.edge && !(allowedGlobalBijection && o.edge.startsWith('free:') && r?.edge.startsWith('free:')
+        && allowedGlobalBijection[o.name] === r.name);
+    });
+    if (i >= 0) {
+      const o = gOrig.declEdges[i];
+      const r = gRen.declEdges[i];
+      unsat.push({ kind: 'alpha_binder_capture', line: o.line, orig_name: o.name, ren_name: r?.name, expected_edge: o.edge, actual_edge: r?.edge, ren_line: r?.line });
+    }
+  }
+
   const totalEdges = Math.max(gOrig.edges.length, gRen.edges.length);
   const alphaConformance = totalEdges === 0 ? 1.0 : preservedEdges / totalEdges;
 
@@ -1051,21 +1240,18 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
   };
 }
 
-const SCRIPT_TAG_RE = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-const STYLE_TAG_RE = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-
 function extractPageScriptsAndStyles(html) {
   const scripts = [];
-  const strippedScripts = String(html || '').replace(SCRIPT_TAG_RE, (full, attrs, body) => {
-    const isExt = /\bsrc\s*=/i.test(attrs || '');
-    const typeM = (attrs || '').match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
+  const markup = String(html || '');
+  for (const { attrs, body } of scanElements(markup, 'script')) {
+    const isExt = /\bsrc\s*=/i.test(attrs);
+    const typeM = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
     const isJs = !typeM || ['text/javascript', 'application/javascript', 'module'].includes(typeM[1].toLowerCase());
     if (!isExt && isJs && body.trim()) scripts.push(body);
-    return '';
-  });
-  const styles = [];
-  for (const m of strippedScripts.matchAll(STYLE_TAG_RE)) styles.push(m[1] || '');
-  const htmlMarkup = strippedScripts.replace(STYLE_TAG_RE, '');
+  }
+  const strippedScripts = replaceElements(markup, 'script');
+  const styles = [...scanElements(strippedScripts, 'style')].map((el) => el.body);
+  const htmlMarkup = replaceElements(strippedScripts, 'style');
   return { scripts, styles, htmlMarkup };
 }
 

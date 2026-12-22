@@ -25,6 +25,9 @@ import { TraceMap, decodedMappings } from '@jridgewell/trace-mapping';
 
 const IDENTIFIER_LABELS = new Set(['name', '#name', 'jsxName']);
 const MAX_MYERS_COST = 4_000_000;
+// Myers keeps a trace of (edits)^2 entries: past this many tokens (a few against tens of thousands,
+// when a module's units lie far apart in the bundle) the table of `commonSubsequence` is far smaller.
+const MAX_MYERS_TOKENS = 4_000;
 
 /** Lex JavaScript into `{ kind, value, start, line, column }` tokens; null if it cannot be lexed. */
 export function lexJs(code) {
@@ -144,6 +147,23 @@ function uniqueAnchors(ka, a0, a1, kb, b0, b1) {
   return longestIncreasing(pairs);
 }
 
+/** The longest common subsequence from its table: `n * m` cells of 2 bytes, whatever the difference. */
+function commonSubsequence(ka, a0, n, kb, b0, m, out) {
+  const w = m + 1;
+  const best = new Uint16Array((n + 1) * w); // of the suffixes from (i, j); at most min(n, m) <= 2000
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      best[i * w + j] = sameAlignmentKey(ka[a0 + i], kb[b0 + j]) ? best[(i + 1) * w + j + 1] + 1
+        : Math.max(best[(i + 1) * w + j], best[i * w + j + 1]);
+    }
+  }
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (sameAlignmentKey(ka[a0 + i], kb[b0 + j])) out.push([a0 + i++, b0 + j++]);
+    else if (best[(i + 1) * w + j] >= best[i * w + j + 1]) i++;
+    else j++;
+  }
+}
+
 function myers(ka, a0, a1, kb, b0, b1, out) {
   const n = a1 - a0;
   const m = b1 - b0;
@@ -156,6 +176,7 @@ function myers(ka, a0, a1, kb, b0, b1, out) {
     while (k < n - i && k < m - i && sameAlignmentKey(ka[a1 - 1 - k], kb[b1 - 1 - k])) { out.push([a1 - 1 - k, b1 - 1 - k]); k++; }
     return;
   }
+  if (n + m > MAX_MYERS_TOKENS) { commonSubsequence(ka, a0, n, kb, b0, m, out); return; }
   const max = n + m;
   const offset = max;
   let v = new Int32Array(2 * max + 2);
@@ -275,10 +296,16 @@ export function pairsFromMap(map, fromTokens, toTokens) {
   const decoded = decodedMappings(trace);
   const toIndex = new Map(toTokens.map((t, i) => [`${t.line}:${t.column}`, i]));
   const pairs = [];
+  const byColumn = new Map(); // line -> Map(column -> its first segment with a source)
   fromTokens.forEach((t, i) => {
     const line = decoded[t.line - 1];
     if (!line) return;
-    const seg = line.find((s) => s[0] === t.column && s.length >= 4);
+    let columns = byColumn.get(line);
+    if (!columns) {
+      byColumn.set(line, (columns = new Map()));
+      for (const s of line) if (s.length >= 4 && !columns.has(s[0])) columns.set(s[0], s);
+    }
+    const seg = columns.get(t.column);
     if (!seg) return;
     const j = toIndex.get(`${seg[2] + 1}:${seg[3]}`);
     if (j !== undefined && compatible(t, toTokens[j])) pairs.push([i, j]);
@@ -564,11 +591,9 @@ export function checkNativeMap(shipped, map, { minCoverage = 0.5 } = {}) {
     }
   });
   const tokens = lexJs(shipped) || [];
+  const firstMapped = decoded.map((line) => line.reduce((min, seg) => (seg.length >= 4 && seg[0] < min ? seg[0] : min), Infinity));
   let covered = 0;
-  for (const t of tokens) {
-    const line = decoded[t.line - 1];
-    if (line && line.some((seg) => seg[0] <= t.column && seg.length >= 4)) covered++;
-  }
+  for (const t of tokens) if (firstMapped[t.line - 1] <= t.column) covered++;
   const coverage = tokens.length ? Math.round((covered / tokens.length) * 10000) / 10000 : 0;
   const ok = segments > 0 && outOfBounds === 0 && coverage >= minCoverage;
   return {
@@ -650,14 +675,25 @@ export function libraryModuleMap(source, lifted, units, { path = 'library.js', l
   return { map, mapped };
 }
 
+/** The tokens inside `[start, end]` (`tokens` in order). */
+function tokensWithin(tokens, start, end) {
+  let lo = 0;
+  let hi = tokens.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (tokens[mid].start < start) lo = mid + 1; else hi = mid; }
+  let last = lo;
+  while (last < tokens.length && tokens[last].end <= end) last++;
+  return tokens.slice(lo, last);
+}
+
 /**
  * Exact map from one split output module (`modCode`) back to `displayCode`, given ordered slice
  * placements `[{ genStart, text, rawStart, rawEnd }]` covering regions of `displayCode`.
+ * `displayTokens`: `lexJs(displayCode)`, when several modules are cut from it.
  * Lets `buildShippedMap` align reordered extracted units & entry glue accurately.
  */
-export function buildDisplaySliceMap({ path = 'module.js', modCode, slices, displayCode, displayPath = 'display.js' }) {
+export function buildDisplaySliceMap({ path = 'module.js', modCode, slices, displayCode, displayPath = 'display.js', displayTokens = null }) {
   const genTokens = lexJs(modCode);
-  const dispTokens = lexJs(displayCode);
+  const dispTokens = displayTokens || lexJs(displayCode);
   if (!genTokens?.length || !dispTokens?.length) return null;
   const gen = new GenMapping({ file: path });
   setSourceContent(gen, displayPath, displayCode);
@@ -665,8 +701,8 @@ export function buildDisplaySliceMap({ path = 'module.js', modCode, slices, disp
   for (const s of slices || []) {
     if (!s || s.rawEnd <= s.rawStart || !s.text) continue;
     const genEnd = s.genStart + s.text.length;
-    const gt = genTokens.filter((tok) => tok.start >= s.genStart && tok.end <= genEnd);
-    const rt = dispTokens.filter((tok) => tok.start >= s.rawStart && tok.end <= s.rawEnd);
+    const gt = tokensWithin(genTokens, s.genStart, genEnd);
+    const rt = tokensWithin(dispTokens, s.rawStart, s.rawEnd);
     if (!gt.length || !rt.length) continue;
     const pairs = (gt.length === rt.length && s.text === displayCode.slice(s.rawStart, s.rawEnd))
       ? gt.map((_, i) => [i, i])

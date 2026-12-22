@@ -22,7 +22,7 @@ import re
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, Iterator
 
 from structural_restorer import StructuralRestorer
 
@@ -53,6 +53,12 @@ ALLOWED_MAP_FIELDS = frozenset({
     "priority_module_id",
 })
 INDEX_NAMESPACE_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$")
+
+
+def is_read_only_namespace(read_only: Iterable[str], ns: Any) -> bool:
+    """On a case-insensitive file system `Public` is the file of `public`."""
+    return isinstance(ns, str) and ns.lower() in {str(r).lower() for r in read_only}
+
 
 ISOLATION_PROBE = """
 import { runIsolated } from './isolated_execution.mjs';
@@ -308,7 +314,7 @@ class MapService:
                 out.append({"kind": "file", "path": str(file_of(ns)), "publish": False})
         if index.get("publish"):
             ns = index["publish"]
-            if ns in self.index_read_only:
+            if is_read_only_namespace(self.index_read_only, ns):
                 raise BadRequestError(f"namespace_read_only:{ns}")
             root.mkdir(parents=True, exist_ok=True)
             out.append({"kind": "file", "path": str(file_of(ns)), "publish": True, "origin": "cache"})
@@ -439,9 +445,10 @@ class MapService:
         if native is not None and mode in ("auto", "native"):
             try:
                 parsed = json.loads(native) if isinstance(native, str) else native
+                check = None if isinstance(parsed, dict) else {"ok": False, "error": "invalid_source_map: not a JSON object"}
             except ValueError as exc:
-                parsed, check = None, {"ok": False, "error": f"invalid_source_map: {exc}"}
-            if parsed is not None:
+                check = {"ok": False, "error": f"invalid_source_map: {exc}"}
+            if check is None:
                 check = rpc.call(
                     "check-native-map",
                     {"shipped": code, "map": parsed, "min_coverage": float(body.get("native_min_coverage", 0.5))},
@@ -656,15 +663,27 @@ APP_ASSET_FIELDS = frozenset({
     "code", "filename", "sourcemap", "prior", "module_plan", "priority_module_id",
     "verify_parity", "parity_harness", "function_probes",
 })
-_INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_SCRIPT_OPEN_RE = re.compile(r"<script\b", re.IGNORECASE)
+_SCRIPT_CLOSE_RE = re.compile(r"</script\s*>", re.IGNORECASE)
 _NON_JS_TYPE_RE = re.compile(r"""\btype\s*=\s*["']?(?!(?:module|text/javascript|application/javascript)\b)[^"'\s>]+""", re.IGNORECASE)
+
+
+def _script_elements(html: str) -> Iterator[tuple[str, str]]:
+    """Attributes and body of each `<script>`, in one pass: a single pattern would rescan the rest of
+    the page from every tag that is not closed."""
+    at = 0
+    while (tag := _SCRIPT_OPEN_RE.search(html, at)) and (gt := html.find(">", tag.end())) >= 0:
+        close = _SCRIPT_CLOSE_RE.search(html, gt + 1)
+        if not close:
+            return
+        yield html[tag.end():gt], html[gt + 1:close.start()]
+        at = close.end()
 
 
 def inline_scripts(html: str) -> list[dict[str, Any]]:
     """The page's inline JavaScript (no `src`, no data or template types), in document order."""
     out = []
-    for i, m in enumerate(_INLINE_SCRIPT_RE.finditer(html or "")):
-        attrs, body = m.group(1), m.group(2)
+    for i, (attrs, body) in enumerate(_script_elements(html or "")):
         if re.search(r"\bsrc\s*=", attrs, re.IGNORECASE) or _NON_JS_TYPE_RE.search(attrs) or not body.strip():
             continue
         out.append({"code": body, "filename": f"inline-script-{i}.js"})

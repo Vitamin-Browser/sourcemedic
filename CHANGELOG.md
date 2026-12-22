@@ -1,5 +1,18 @@
 # Changelog
 
+## service 0.1.0-alpha.8
+
+- **Behaviour change:** without an API key, a POST from a website origin that is neither local nor allowed now gets 403 `cors_origin_forbidden`. Any site the user visited could make a local service do work.
+- The equivalence checker also compares arity, modifiers, labels, private names, export bindings and declaration kinds. The deterministic lifter no longer changes behaviour when it folds branches, inlines proxy objects, unrolls dispatchers or lifts JSX.
+- Read-only index namespaces ignore case, a `"null"` source map is reported as invalid, and scanning hostile HTML takes linear time.
+- Requires `@vitamin-browser/js-ast` 0.1.0-alpha.1.
+
+## sourcemedic 0.1.0-alpha.5
+
+- Sources whose cleaned names collide are all written, instead of overwriting each other.
+- URL collection honours `<base href>` and `&amp;`, and no longer fails on malformed `%` escapes or invalid script URLs.
+- An existing `sourceMappingURL` comment in the middle of a file is left alone.
+
 ## service 0.1.0-alpha.3 (unreleased)
 
 - The Node daemon accepts `unminify` (`mode`: `fast`, `hold`, `safe`) for interactive editing. It uses

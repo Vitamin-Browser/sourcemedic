@@ -58,7 +58,9 @@ function __ser(v, depth = 0, seen = new Set()) {
     if (seen.has(v)) return '<cycle>';
     if (depth > 4) return '<deep>';
     seen.add(v);
-    if (typeof v.then === 'function' && !__paths.has(v)) return '<promise>';
+    // What a promise settles to, and what an iterator yields, is not compared here.
+    if (typeof v.then === 'function' && !__paths.has(v)) { __unprobedCb = true; return '<promise>'; }
+    if (/Generator|Iterator/.test(Object.prototype.toString.call(v))) { __unprobedCb = true; return '<iterator>'; }
     if (Array.isArray(v)) return v.slice(0, 32).map((x) => __ser(x, depth + 1, seen)).concat(v.length > 32 ? ['<+' + (v.length - 32) + '>'] : []);
     if (v instanceof Map) return { '<Map>': [...v].slice(0, 16).map(([k, x]) => [__ser(k, depth + 1, seen), __ser(x, depth + 1, seen)]) };
     if (v instanceof Set) return { '<Set>': [...v].slice(0, 16).map((x) => __ser(x, depth + 1, seen)) };
@@ -127,7 +129,7 @@ globalThis.__probe = (name, args) => {
 globalThis.__loadLog = () => {
   const calls = __log.slice(0, 40);
   const cbProbes = __capturedFns.length ? __probeCapturedCallbacks() : [];
-  if (!cbProbes.length) return JSON.stringify(calls);
+  if (!cbProbes.length && !__unprobedCb) return JSON.stringify(calls);
   return JSON.stringify({ calls, cb_probes: cbProbes, ...(__unprobedCb ? { unprobed_callbacks: true } : {}) });
 };
 `;
@@ -157,6 +159,7 @@ export async function runUnitDifferential(origCode, candCode, { functions = [], 
   if (o.loadError !== c.loadError || loadO !== loadC) {
     return { ok: false, reason: 'load_differs', detail: { original: o.loadError || JSON.parse(loadO), yours: c.loadError || JSON.parse(loadC) } };
   }
+  if (JSON.parse(loadO).unprobed_callbacks) return { ok: false, reason: 'not_exercised', functions: [] };
   // Objects are built from the property names the unit reads, so field accesses see real values.
   const keys = [...new Set([...props, 'id', 'name', 'value', 'type', 'length'])].slice(0, 24);
   const scalar = fc.oneof(fc.integer({ min: -5, max: 50 }), fc.string({ maxLength: 6 }), fc.boolean(), fc.constant(null));

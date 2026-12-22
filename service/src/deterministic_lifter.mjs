@@ -30,12 +30,37 @@ const WRAPS = [
   code => ({wrapped: `var __sm_lift = (${code});`, kind: 2}),
 ];
 
+const PARSE_OPTIONS = {sourceType: 'unambiguous', allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true};
+
+/** Shipped JavaScript first: with the TypeScript plugin `f(a<b,c>(1))` is a generic call. */
+function parseJs(code, {jsx = true} = {}) {
+  const base = jsx ? ['jsx'] : [];
+  try {
+    return parse(code, {...PARSE_OPTIONS, plugins: base});
+  } catch {
+    return parse(code, {...PARSE_OPTIONS, plugins: [...base, 'typescript']});
+  }
+}
+
+/** A string statement is a directive only when it is printed without parentheses. */
+function guardDirectives(ast) {
+  const guard = (body) => {
+    for (const stmt of body) {
+      if (stmt.type !== 'ExpressionStatement' || stmt.expression.type !== 'StringLiteral') break;
+      stmt.expression = t.parenthesizedExpression(stmt.expression);
+    }
+  };
+  t.traverseFast(ast, (node) => {
+    if (node.type === 'Program') guard(node.body);
+    else if (t.isFunction(node) && node.body.type === 'BlockStatement') guard(node.body.body);
+  });
+}
+
 function parseUnit(code, {jsx = true} = {}) {
-  const plugins = jsx ? ['jsx', 'typescript'] : ['typescript'];
   for (const make of WRAPS) {
     const {wrapped, kind} = make(code);
     try {
-      const ast = parse(wrapped, {sourceType: 'unambiguous', allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true, plugins});
+      const ast = parseJs(wrapped, {jsx});
       return {ast, kind, wrapped};
     } catch {}
   }
@@ -43,11 +68,11 @@ function parseUnit(code, {jsx = true} = {}) {
 }
 
 function unwrapUnit(ast, kind, {jsx = true} = {}) {
+  guardDirectives(ast);
   const rendered = generate(ast, {comments: false}).code;
-  const plugins = jsx ? ['jsx', 'typescript'] : ['typescript'];
   let outAst;
   try {
-    outAst = parse(rendered, {sourceType: 'unambiguous', allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true, plugins});
+    outAst = parseJs(rendered, {jsx});
   } catch {
     return null;
   }
@@ -71,7 +96,7 @@ function unwrapUnit(ast, kind, {jsx = true} = {}) {
 function normalizedSignature(code, kind) {
   const wrapped = WRAPS[kind](code).wrapped;
   try {
-    const ast = parse(wrapped, {sourceType: 'unambiguous', allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true, plugins: ['jsx', 'typescript']});
+    const ast = parseJs(wrapped);
     return generate(ast, {compact: true, comments: false}).code;
   } catch {
     return null;
@@ -84,7 +109,7 @@ function literalOf(value) {
   if (typeof value === 'boolean') return t.booleanLiteral(value);
   if (typeof value === 'string') return t.stringLiteral(value);
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return value < 0 ? t.unaryExpression('-', t.numericLiteral(-value)) : t.numericLiteral(value);
+    return value < 0 || Object.is(value, -0) ? t.unaryExpression('-', t.numericLiteral(-value)) : t.numericLiteral(value);
   }
   return null;
 }
@@ -97,6 +122,90 @@ const RESERVED_PROP_KEYS = new Set([
   'instanceof', 'new', 'null', 'return', 'super', 'switch', 'this', 'throw', 'true', 'try',
   'typeof', 'var', 'void', 'while', 'with', 'yield',
 ]);
+
+/** Names a dropped statement would still have declared in its function: `var`s and block functions. */
+function hoistedNames(nodes) {
+  const names = new Set();
+  const visit = (node) => {
+    if (!node || typeof node.type !== 'string') return;
+    if (node.type === 'FunctionDeclaration') { if (node.id) names.add(node.id.name); return; }
+    if (t.isFunction(node) || t.isClass(node)) return;
+    if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+      for (const name of Object.keys(t.getBindingIdentifiers(node))) names.add(name);
+    }
+    for (const key of t.VISITOR_KEYS[node.type] || []) {
+      const child = node[key];
+      if (Array.isArray(child)) child.forEach(visit);
+      else visit(child);
+    }
+  };
+  nodes.forEach(visit);
+  return [...names];
+}
+
+/** Replace a constant `if` with the branch it takes, keeping what the other one declares. */
+export function foldConstantIf(path, value) {
+  const taken = value ? path.node.consequent : path.node.alternate;
+  const dropped = value ? path.node.alternate : path.node.consequent;
+  const inDropped = (p) => Boolean(p.find((q) => q.node === dropped));
+  const keep = dropped ? hoistedNames([dropped]).filter((name) => {
+    const binding = path.scope.getFunctionParent()?.getBinding(name) || path.scope.getBinding(name);
+    if (!binding || binding.scope.path.isProgram()) return true;
+    return [binding.path, ...binding.referencePaths, ...binding.constantViolations].some((p) => !inDropped(p));
+  }) : [];
+  const out = keep.length ? [t.variableDeclaration('var', keep.map((name) => t.variableDeclarator(t.identifier(name))))] : [];
+  const inList = path.parentPath?.isBlockStatement() || path.parentPath?.isProgram();
+  // Block-scoped declarations stay in their block: outside it they could collide or capture.
+  const scoped = (stmt) => t.isFunctionDeclaration(stmt) || t.isClassDeclaration(stmt)
+    || (t.isVariableDeclaration(stmt) && stmt.kind !== 'var');
+  if (taken?.type === 'BlockStatement' && inList && !taken.body.some(scoped)) out.push(...taken.body);
+  else if (taken) out.push(scoped(taken) ? t.blockStatement([taken]) : taken);
+  if (!out.length) path.remove();
+  else if (out.length === 1) path.replaceWith(out[0]);
+  else if (inList) path.replaceWithMultiple(out);
+  else path.replaceWith(t.blockStatement(out));
+}
+
+/**
+ * `path.evaluate()`, trusted only when each variable it read is sure to hold its initial value:
+ * Babel also folds a `var` read by a function that runs before it, or set in a branch not taken.
+ */
+function evaluateSafely(path) {
+  const ev = path.evaluate();
+  if (!ev.confident) return ev;
+  let ok = true;
+  const seen = new Set();
+  const check = (p) => {
+    const visit = (id) => {
+      const binding = id.scope.getBinding(id.node.name);
+      if (!binding || !ok) return;
+      if (binding.kind === 'var') {
+        const decl = binding.path.parentPath;
+        const list = decl?.parentPath;
+        if (!binding.path.isVariableDeclarator() || !(list?.isProgram() || list?.isBlockStatement())
+            || id.getFunctionParent() !== binding.path.getFunctionParent()
+            || !id.isDescendant(list) || !(id.node.start > binding.path.node.end)) { ok = false; return; }
+      }
+      if (seen.has(binding)) return;
+      seen.add(binding);
+      if (binding.path.isVariableDeclarator() && binding.path.node.init) check(binding.path.get('init'));
+    };
+    if (p.isIdentifier()) visit(p);
+    else p.traverse({ReferencedIdentifier: visit});
+  };
+  check(path);
+  return ok ? ev : {confident: false, value: undefined};
+}
+
+/** `node` in the place of `path`, as a plain value: `(1 ? o.m : 0)()` does not call `o.m` with `this`. */
+function asValueAt(path, node) {
+  const parent = path.parent;
+  const reference = node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression' || node.type === 'Identifier';
+  const matters = (parent.type === 'CallExpression' && parent.callee === path.node && (node.type !== 'Identifier' || node.name === 'eval'))
+    || (parent.type === 'TaggedTemplateExpression' && parent.tag === path.node && node.type !== 'Identifier')
+    || (parent.type === 'UnaryExpression' && (parent.operator === 'delete' || parent.operator === 'typeof'));
+  return reference && matters ? t.sequenceExpression([t.numericLiteral(0), node]) : node;
+}
 
 function staticPropKey(prop, computed) {
   if (!computed && prop?.type === 'Identifier') return prop.name;
@@ -125,11 +234,12 @@ function inlineLocalProxyObjects(ast) {
         const key = prop.computed
           ? (prop.key.type === 'StringLiteral' ? prop.key.value : null)
           : (prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'StringLiteral' ? prop.key.value : null);
-        if (key == null) return;
+        if (key == null || key === '__proto__') return;
         const v = prop.value;
         if (v.type === 'StringLiteral' || v.type === 'NumericLiteral' || v.type === 'BooleanLiteral' || v.type === 'NullLiteral') {
           table.set(key, {kind: 'lit', node: v});
-        } else if ((v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression') && v.params.every(p => p.type === 'Identifier')) {
+        } else if ((v.type === 'FunctionExpression' || v.type === 'ArrowFunctionExpression') && v.params.every(p => p.type === 'Identifier')
+            && !v.async && !v.generator && new Set(v.params.map(p => p.name)).size === v.params.length) {
           const retExpr = v.body.type === 'BlockStatement'
             ? (v.body.body.length === 1 && v.body.body[0].type === 'ReturnStatement' ? v.body.body[0].argument : null)
             : v.body;
@@ -141,7 +251,7 @@ function inlineLocalProxyObjects(ast) {
           } else if (retExpr.type === 'LogicalExpression' && retExpr.left.type === 'Identifier' && retExpr.right.type === 'Identifier'
               && pNames.length === 2 && retExpr.left.name === pNames[0] && retExpr.right.name === pNames[1]) {
             table.set(key, {kind: 'logical', operator: retExpr.operator});
-          } else if (retExpr.type === 'UnaryExpression' && retExpr.argument.type === 'Identifier'
+          } else if (retExpr.type === 'UnaryExpression' && retExpr.operator !== 'delete' && retExpr.argument.type === 'Identifier'
               && pNames.length === 1 && retExpr.argument.name === pNames[0]) {
             table.set(key, {kind: 'unary', operator: retExpr.operator});
           } else if (retExpr.type === 'CallExpression' && retExpr.callee.type === 'Identifier'
@@ -158,6 +268,20 @@ function inlineLocalProxyObjects(ast) {
       }
       if (!table.size) return;
 
+      // A proxy evaluates both operands; `&&` may skip the second, so that one must do nothing.
+      const inert = (node) => {
+        if (t.isLiteral(node) && node.type !== 'TemplateLiteral') return true;
+        if (node.type === 'Identifier' || node.type === 'ThisExpression' || t.isFunctionExpression(node) || t.isArrowFunctionExpression(node)) return true;
+        if (node.type === 'UnaryExpression') return node.operator !== 'delete' && inert(node.argument);
+        if (node.type === 'BinaryExpression' || node.type === 'LogicalExpression') return inert(node.left) && inert(node.right);
+        if (node.type === 'MemberExpression') return node.object.type === 'Identifier' && node.object.name === id.name;
+        if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && inert(node.callee)) {
+          const entry = table.get(staticPropKey(node.callee.property, node.callee.computed));
+          return Boolean(entry) && entry.kind !== 'call' && node.arguments.every(inert);
+        }
+        return false;
+      };
+
       // Verify EVERY reference is a non-mutating static property read (`obj.k` or `obj["k"]`)
       for (const ref of binding.referencePaths) {
         const parent = ref.parentPath;
@@ -166,19 +290,23 @@ function inlineLocalProxyObjects(ast) {
         if (k == null || !table.has(k)) return;
         const gp = parent.parentPath;
         if (gp?.isAssignmentExpression() && gp.node.left === parent.node) return;
-        if (gp?.isUpdateExpression()) return;
+        if (gp?.isUpdateExpression() || gp?.isUnaryExpression({operator: 'delete'})) return;
+        if (gp?.isPattern() || gp?.isRestElement() || gp?.parentPath?.isObjectPattern() || (gp?.isForXStatement() && gp.node.left === parent.node)) return;
         const entry = table.get(k);
         if (entry.kind !== 'lit') {
           if (!gp?.isCallExpression() || gp.node.callee !== parent.node) return;
           const nargs = gp.node.arguments.length;
+          if (gp.node.arguments.some(a => a.type === 'SpreadElement')) return;
+          if (entry.kind === 'logical' && nargs === 2 && !inert(gp.node.arguments[1])) return;
           if (entry.kind === 'binary' || entry.kind === 'logical') { if (nargs !== 2) return; }
           else if (entry.kind === 'unary') { if (nargs !== 1) return; }
           else if (entry.kind === 'call') { if (nargs !== entry.arity) return; }
         }
       }
 
-      // Safe! Inline every reference and remove the dead proxy dictionary.
-      for (const ref of binding.referencePaths) {
+      // Safe! Inline every reference and remove the dead proxy dictionary. Last first, so a proxy
+      // call among another's arguments is replaced before the call around it.
+      for (const ref of [...binding.referencePaths].reverse()) {
         const mem = ref.parentPath;
         const k = staticPropKey(mem.node.property, mem.node.computed);
         const entry = table.get(k);
@@ -191,15 +319,35 @@ function inlineLocalProxyObjects(ast) {
           if (entry.kind === 'binary') call.replaceWith(t.binaryExpression(entry.operator, args[0], args[1]));
           else if (entry.kind === 'logical') call.replaceWith(t.logicalExpression(entry.operator, args[0], args[1]));
           else if (entry.kind === 'unary') call.replaceWith(t.unaryExpression(entry.operator, args[0]));
-          else if (entry.kind === 'call') call.replaceWith(t.callExpression(args[0], args.slice(1)));
+          else if (entry.kind === 'call') {
+            const callee = args[0].type === 'MemberExpression' || (args[0].type === 'Identifier' && args[0].name === 'eval')
+              ? t.sequenceExpression([t.numericLiteral(0), args[0]]) : args[0];
+            call.replaceWith(t.callExpression(callee, args.slice(1)));
+          }
           edits++;
         }
       }
+      // The page's other scripts can read a classic script's own top-level names.
+      if (ast.program.sourceType === 'script' && binding.scope.path.isProgram() && !/^_0x/.test(id.name)) return;
       path.remove();
       edits++;
     },
   });
   return edits;
+}
+
+/** Does a case body jump out of the dispatcher (`if (x) continue;`), other than by returning? */
+function jumpsOut(nodes) {
+  const visit = (node, inLoop, inSwitch) => {
+    if (!node || typeof node.type !== 'string' || t.isFunction(node) || t.isClass(node)) return false;
+    if (node.type === 'ContinueStatement') return !node.label && !inLoop;
+    if (node.type === 'BreakStatement') return !node.label && !inLoop && !inSwitch;
+    const loop = inLoop || t.isLoop(node);
+    const sw = inSwitch || node.type === 'SwitchStatement';
+    return (t.VISITOR_KEYS[node.type] || []).some((key) => (Array.isArray(node[key])
+      ? node[key].some((c) => visit(c, loop, sw)) : visit(node[key], loop, sw)));
+  };
+  return nodes.some((n) => visit(n, false, false));
 }
 
 /**
@@ -232,6 +380,9 @@ function unrollCffDispatchers(ast) {
         const idxBind = path.scope.getBinding(idxName);
         if (!arrBind || !idxBind) continue;
         if (arrBind.referencePaths.length !== 1 || idxBind.referencePaths.length !== 1) continue;
+        if (arrBind.constantViolations.length || idxBind.constantViolations.length !== 1) continue;
+        // Both start afresh each time this block runs, and nothing else reads them.
+        if (![arrBind, idxBind].every(b => b.path.parentPath?.parentPath === path)) continue;
 
         const arrInit = arrBind.path.node?.init;
         const idxInit = idxBind.path.node?.init;
@@ -248,19 +399,26 @@ function unrollCffDispatchers(ast) {
         for (const c of sw.cases) {
           if (!c.test || c.test.type !== 'StringLiteral') { validCases = false; break; }
           const stmts = [...c.consequent];
-          if (stmts.length && (stmts[stmts.length - 1].type === 'ContinueStatement' || stmts[stmts.length - 1].type === 'BreakStatement')) {
+          const last = stmts[stmts.length - 1];
+          // Each case goes on to the next step; one that falls through or ends the loop does not.
+          if ((last?.type === 'ContinueStatement' && !last.label) || (last?.type === 'BreakStatement' && !last.label && wBody.length === 1)) {
             stmts.pop();
-          }
-          // Skip CFF unrolling if a case declares block-scoped let/const/class (semantics differ across switch iterations)
-          if (stmts.some(s => (s.type === 'VariableDeclaration' && s.kind !== 'var') || s.type === 'ClassDeclaration')) {
+          } else if (last?.type !== 'ReturnStatement' && last?.type !== 'ThrowStatement') {
             validCases = false; break;
           }
-          caseMap.set(c.test.value, stmts);
+          if (jumpsOut(stmts)) { validCases = false; break; }
+          // Skip CFF unrolling if a case declares block-scoped let/const/class (semantics differ across switch iterations)
+          if (stmts.some(s => (s.type === 'VariableDeclaration' && s.kind !== 'var') || s.type === 'ClassDeclaration' || s.type === 'FunctionDeclaration')) {
+            validCases = false; break;
+          }
+          if (!caseMap.has(c.test.value)) caseMap.set(c.test.value, stmts);
         }
         if (!validCases || !order.every(k => caseMap.has(k))) continue;
 
         const flatStmts = [];
         for (const k of order) flatStmts.push(...caseMap.get(k).map(s => t.cloneNode(s, true)));
+        const end = flatStmts[flatStmts.length - 1];
+        if (wBody.length === 1 && end?.type !== 'ReturnStatement' && end?.type !== 'ThrowStatement') continue;
         path.get(`body.${i}`).replaceWithMultiple(flatStmts);
         try { arrBind.path.remove(); } catch {}
         try { idxBind.path.remove(); } catch {}
@@ -457,7 +615,9 @@ function liftSwcForOfLoops(ast) {
       const elemOutside = elemBinding && [...elemBinding.referencePaths, ...elemBinding.constantViolations].some(
         rp => !rp.isDescendant(tryPath)
       );
-      const loopKind = (!elemOutside && elemBinding?.constant) ? 'const' : 'var';
+      // A closure over a `var` sees its last value, over a `const` that of its own iteration.
+      const captured = elemBinding?.referencePaths.some(rp => rp.getFunctionParent() !== tryPath.getFunctionParent());
+      const loopKind = (!elemOutside && !captured && elemBinding?.constant) ? 'const' : 'var';
       const forOf = t.forOfStatement(
         t.variableDeclaration(loopKind, [t.variableDeclarator(t.identifier(elemName))]),
         t.cloneNode(iterableExpr, true),
@@ -487,7 +647,7 @@ function splitReusedLocalSlots(ast) {
       if (!bodyPath?.isBlockStatement()) return;
       let hasHazard = false;
       fnPath.traverse({
-        Function(inner) { inner.skip(); },
+        Function(inner) { if (!inner.isArrowFunctionExpression()) inner.skip(); },
         WithStatement() { hasHazard = true; },
         Identifier(ip) {
           if ((ip.node.name === 'eval' || ip.node.name === 'arguments') && ip.isReferencedIdentifier()) hasHazard = true;
@@ -547,18 +707,21 @@ function splitReusedLocalSlots(ast) {
         const tailPaths = [];
         for (let j = i + 1; j < stmts.length; j++) tailPaths.push(stmts[j]);
         const targetIdNodes = new Set();
+        let redeclared = false;
         const collectNodes = (p) => {
           p.traverse({
             Function(inner) { inner.skip(); },
             Identifier(ip) {
               if (ip.node.name !== name) return;
               if (!(ip.isReferencedIdentifier() || ip.isBindingIdentifier())) return;
-              if (ip.scope.getBinding(name) === b) targetIdNodes.add(ip.node);
+              if (ip.scope.getBinding(name) !== b) return;
+              targetIdNodes.add(ip.node);
+              if (ip.isBindingIdentifier() && ip.findParent(q => q.isStatement())?.isVariableDeclaration()) redeclared = true;
             },
           });
         };
         for (const tp of tailPaths) collectNodes(tp);
-        if (!targetIdNodes.size) continue;
+        if (!targetIdNodes.size || redeclared) continue;
 
         const nextName = freshName(name);
         for (const idNode of targetIdNodes) idNode.name = nextName;
@@ -634,14 +797,13 @@ export function disambiguateShadowedBindings(ast) {
           }
         },
       });
-      // Also avoid colliding with any binding visible from the enclosing scope of `fnPath`.
-      for (let sc = fnPath.scope.parent; sc; sc = sc.parent) {
-        for (const k of Object.keys(sc.bindings || {})) usedNames.add(k);
-      }
+      // Also avoid colliding with any binding visible from the enclosing scope of `fnPath` (asked per
+      // name: listing a large bundle's top-level names for each of its functions is quadratic).
+      const isUsed = (name) => usedNames.has(name) || Boolean(fnPath.scope.parent?.hasBinding(name, true));
 
       const freshName = (base) => {
         let idx = 1;
-        while (usedNames.has(`${base}_${idx}`)) idx++;
+        while (isUsed(`${base}_${idx}`)) idx++;
         const next = `${base}_${idx}`;
         usedNames.add(next);
         return next;
@@ -649,17 +811,17 @@ export function disambiguateShadowedBindings(ast) {
       const freshHexLocal = (isParam) => {
         const prefix = isParam ? 'p' : 'v';
         let idx = 1;
-        while (usedNames.has(`${prefix}${idx}`)) idx++;
+        while (isUsed(`${prefix}${idx}`)) idx++;
         const next = `${prefix}${idx}`;
         usedNames.add(next);
         return next;
       };
 
       const seen = new Set(outerReferenced);
-      const scopesToVisit = [fnPath.scope];
+      const scopesToVisit = new Set([fnPath.scope]);
       fnPath.traverse({
         Scopable(sp) {
-          if (sp.scope && !scopesToVisit.includes(sp.scope)) scopesToVisit.push(sp.scope);
+          if (sp.scope) scopesToVisit.add(sp.scope);
         },
       });
 
@@ -723,11 +885,12 @@ export function simplifyAst(code, { disambiguate = false } = {}) {
         exit(p) {
           const {operator, argument} = p.node;
           if (operator === 'void' && argument.type === 'NumericLiteral' && argument.value === 0) {
+            if (p.scope.hasBinding('undefined', true)) return;
             p.replaceWith(t.identifier('undefined'));
             changed++;
             return;
           }
-          const ev = p.evaluate();
+          const ev = evaluateSafely(p);
           if (ev.confident && (typeof ev.value === 'boolean' || (typeof ev.value === 'number' && Number.isFinite(ev.value)))) {
             if (operator === '-' && argument.type === 'NumericLiteral' && argument.value >= 0) return;
             const node = literalOf(ev.value);
@@ -737,7 +900,7 @@ export function simplifyAst(code, { disambiguate = false } = {}) {
       },
       BinaryExpression: {
         exit(p) {
-          const ev = p.evaluate();
+          const ev = evaluateSafely(p);
           if (!ev.confident) return;
           if (typeof ev.value === 'boolean' || typeof ev.value === 'string' || (typeof ev.value === 'number' && Number.isFinite(ev.value))) {
             const node = literalOf(ev.value);
@@ -747,9 +910,9 @@ export function simplifyAst(code, { disambiguate = false } = {}) {
       },
       ConditionalExpression: {
         exit(p) {
-          const ev = p.get('test').evaluate();
+          const ev = evaluateSafely(p.get('test'));
           if (!ev.confident) return;
-          p.replaceWith(ev.value ? p.node.consequent : p.node.alternate);
+          p.replaceWith(asValueAt(p, ev.value ? p.node.consequent : p.node.alternate));
           changed++;
         },
       },
@@ -762,20 +925,10 @@ export function simplifyAst(code, { disambiguate = false } = {}) {
       },
       IfStatement: {
         exit(p) {
-          const ev = p.get('test').evaluate();
+          const ev = evaluateSafely(p.get('test'));
           if (!ev.confident) return;
-          if (ev.value) {
-            if (p.node.consequent.type === 'BlockStatement' && p.parentPath.isBlockStatement()) p.replaceWithMultiple(p.node.consequent.body);
-            else p.replaceWith(p.node.consequent);
-            changed++;
-          } else if (p.node.alternate) {
-            if (p.node.alternate.type === 'BlockStatement' && p.parentPath.isBlockStatement()) p.replaceWithMultiple(p.node.alternate.body);
-            else p.replaceWith(p.node.alternate);
-            changed++;
-          } else {
-            p.remove();
-            changed++;
-          }
+          foldConstantIf(p, Boolean(ev.value));
+          changed++;
         },
       },
       CallExpression: {
@@ -804,7 +957,7 @@ export function simplifyAst(code, { disambiguate = false } = {}) {
           const idx = body.findIndex(s => s.type === 'ReturnStatement' || s.type === 'ThrowStatement');
           if (idx >= 0 && idx < body.length - 1) {
             const tail = body.slice(idx + 1);
-            if (tail.every(s => s.type !== 'FunctionDeclaration' && s.type !== 'VariableDeclaration')) {
+            if (tail.every(s => s.type !== 'VariableDeclaration' && s.type !== 'ClassDeclaration') && !hoistedNames(tail).length) {
               p.node.body = body.slice(0, idx + 1);
               changed++;
             }
@@ -933,8 +1086,7 @@ const VALID_TAG_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 /**
  * 3. Deterministic JSX Lifter (`jsx`/`jsxs`/`jsxDEV`/`createElement` -> `<Tag ...>` / `<>...</>`).
  *
- * Automatically creates a capitalized local alias (`const Fve = fve;`) at the top of the enclosing
- * function whenever a component tag is a lowercase identifier, preventing JSX from compiling it as
+ * Automatically creates a capitalized local alias (`const Fve = fve;`) in the enclosing function whenever a component tag is a lowercase identifier, preventing JSX from compiling it as
  * an HTML intrinsic string literal.
  */
 export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragmentNames = null} = {}) {
@@ -984,15 +1136,40 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
     Identifier(p) { usedIds.add(p.node.name); },
   });
 
-  // Track lowercase component aliases per enclosing function path.
-  const fnAliases = new Map(); // FunctionPath -> Map<rawName, CapName>
+  // Lowercase component aliases: one per variable and place it is declared at.
+  const aliasSites = new Map(); // node the alias goes in or after -> Map<Binding|rawName, {raw, cap, fnPath, after}>
   const allAliases = {};
 
-  function getOrCreateAlias(fnPath, rawName) {
+  /**
+   * Where `const Cap = raw;` holds the value the call reads: the top of the function for a
+   * parameter or an outer variable, right after the declaration for a local. A variable that is
+   * assigned again has no such place, and its call stays a call.
+   */
+  function aliasSite(callPath, rawName) {
+    const fnPath = callPath.getFunctionParent();
     if (!fnPath) return null;
-    let map = fnAliases.get(fnPath);
-    if (!map) { map = new Map(); fnAliases.set(fnPath, map); }
-    if (map.has(rawName)) return map.get(rawName);
+    if (!callPath.isDescendant(fnPath.get('body')) && callPath.node !== fnPath.node.body) return null;
+    const binding = callPath.scope.getBinding(rawName);
+    const top = {key: fnPath.node, fnPath, after: null};
+    if (!binding) return top;
+    if (!binding.constant) return null;
+    const local = binding.scope.path === fnPath || binding.scope.path.isDescendant(fnPath);
+    if (!local || binding.kind === 'param' || binding.path === fnPath) return top;
+    if (binding.path.isFunctionDeclaration() && binding.path.parentPath === fnPath.get('body')) return top;
+    const decl = binding.path.isVariableDeclarator() ? binding.path.parentPath : binding.path;
+    const list = decl.parentPath;
+    if (!decl.isDeclaration() || !list?.isBlockStatement() || !callPath.isDescendant(list)) return null;
+    if (callPath.isDescendant(decl) || callPath.node.start < decl.node.end) return null;
+    return {key: decl.node, fnPath, after: decl};
+  }
+
+  function getOrCreateAlias(callPath, rawName) {
+    const site = aliasSite(callPath, rawName);
+    if (!site) return null;
+    let map = aliasSites.get(site.key);
+    if (!map) { map = new Map(); aliasSites.set(site.key, map); }
+    const id = callPath.scope.getBinding(rawName) || rawName;
+    if (map.has(id)) return map.get(id).cap;
     let base = rawName[0].toUpperCase() + rawName.slice(1);
     if (!/^[A-Z]/.test(base)) base = 'Comp_' + rawName;
     let candidate = base;
@@ -1001,12 +1178,12 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
       candidate = `${base}${suffix++}`;
     }
     usedIds.add(candidate);
-    map.set(rawName, candidate);
+    map.set(id, {raw: rawName, cap: candidate, ...site});
     allAliases[rawName] = candidate;
     return candidate;
   }
 
-  function tagNameOf(typeNode, fnPath) {
+  function tagNameOf(typeNode, callPath) {
     const cs = calleeString(typeNode);
     if (cs && (fragSet.has(cs) || /(?:^|\.)Fragment$/.test(cs))) {
       return {isFragment: true, jsxName: null};
@@ -1019,7 +1196,7 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
       const name = typeNode.name;
       if (!VALID_TAG_IDENT.test(name)) return null;
       if (/^[A-Z]/.test(name)) return {isFragment: false, jsxName: t.jsxIdentifier(name)};
-      const alias = getOrCreateAlias(fnPath, name);
+      const alias = getOrCreateAlias(callPath, name);
       if (!alias) return null;
       return {isFragment: false, jsxName: t.jsxIdentifier(alias)};
     }
@@ -1039,26 +1216,23 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
     return null;
   }
 
-  function childToJsx(node) {
-    if (!node) return [];
-    if (node.type === 'JSXElement' || node.type === 'JSXFragment') return [node];
-    if (node.type === 'StringLiteral') {
-      if (!node.value) return [];
-      if (/[{}<>]/.test(node.value) || /^\s|\s$|\n/.test(node.value)) {
-        return [t.jsxExpressionContainer(node)];
-      }
-      return [t.jsxText(node.value)];
+  /** Child nodes that compile back to these children, one for one. */
+  function childrenToJsx(nodes) {
+    const out = [];
+    for (const node of nodes) {
+      if (node.type === 'JSXElement' || node.type === 'JSXFragment') out.push(node);
+      else if (node.type === 'StringLiteral' && node.value && !/[{}<>&]/.test(node.value) && !/^\s|\s$|[\r\n]/.test(node.value)
+          && out[out.length - 1]?.type !== 'JSXText') out.push(t.jsxText(node.value));
+      else out.push(t.jsxExpressionContainer(node));
     }
-    if (node.type === 'ArrayExpression') {
-      const out = [];
-      for (const el of node.elements) {
-        if (!el || el.type === 'SpreadElement') return [t.jsxExpressionContainer(node)];
-        out.push(...childToJsx(el));
-      }
-      return out;
-    }
-    if (node.type === 'NullLiteral' || (node.type === 'Identifier' && node.name === 'undefined')) return [];
-    return [t.jsxExpressionContainer(node)];
+    return out;
+  }
+
+  /** The `children` prop: an array of two or more is a list of children, anything else one child. */
+  function childrenProp(node) {
+    const list = node.type === 'ArrayExpression' && node.elements.length > 1
+      && node.elements.every(el => el && el.type !== 'SpreadElement');
+    return childrenToJsx(list ? node.elements : [node]);
   }
 
   function buildAttr(keyName, valNode) {
@@ -1066,7 +1240,7 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
     const attrName = keyName.includes(':')
       ? t.jsxNamespacedName(t.jsxIdentifier(keyName.split(':')[0]), t.jsxIdentifier(keyName.split(':')[1]))
       : t.jsxIdentifier(keyName);
-    if (valNode.type === 'StringLiteral' && !/[\r\n"]/.test(valNode.value)) {
+    if (valNode.type === 'StringLiteral' && !/[\r\n"&]/.test(valNode.value)) {
       return t.jsxAttribute(attrName, t.stringLiteral(valNode.value));
     }
     if (valNode.type === 'BooleanLiteral' && valNode.value === true) {
@@ -1075,12 +1249,14 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
     return t.jsxAttribute(attrName, t.jsxExpressionContainer(valNode));
   }
 
-  function buildJsxNode(callNode, style, fnPath) {
+  function buildJsxNode(callPath, style) {
+    const callNode = callPath.node;
     const args = callNode.arguments;
     if (args.length < 2) return null;
     if (args.some(a => a.type === 'SpreadElement')) return null;
-    const tag = tagNameOf(args[0], fnPath);
-    if (!tag) return null;
+    // `document.createElement(name, {is})` makes a DOM element.
+    if (style === 'classic' && (/(?:^|\.)(?:document|ownerDocument)\.createElement$/.test(calleeString(callNode.callee))
+        || (args.length === 2 && args[1].type === 'ObjectExpression' && args[1].properties.length === 1 && args[1].properties[0].key?.name === 'is'))) return null;
 
     const propsArg = args[1];
     const attrs = [];
@@ -1091,6 +1267,7 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
     } else if (propsArg.type === 'ObjectExpression') {
       for (const prop of propsArg.properties) {
         if (prop.type === 'SpreadElement') {
+          if (childrenNodes.length) return null; // the spread may replace the children
           attrs.push(t.jsxSpreadAttribute(prop.argument));
           continue;
         }
@@ -1100,7 +1277,8 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
           : null;
         if (!keyName) return null;
         if (keyName === 'children' && style === 'automatic') {
-          childrenNodes.push(...childToJsx(prop.value));
+          if (childrenNodes.length) return null;
+          childrenNodes = childrenProp(prop.value);
           continue;
         }
         const attr = buildAttr(keyName, prop.value);
@@ -1120,9 +1298,11 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
       }
     }
     if (style === 'classic' && args.length >= 3) {
-      for (const ch of args.slice(2)) childrenNodes.push(...childToJsx(ch));
+      childrenNodes = childrenToJsx(args.slice(2));
     }
 
+    const tag = tagNameOf(args[0], callPath);
+    if (!tag) return null;
     if (tag.isFragment) {
       if (attrs.length > 0) return null; // Fragment with key needs <Fragment key={...}> not <>
       return t.jsxFragment(t.jsxOpeningFragment(), t.jsxClosingFragment(), childrenNodes);
@@ -1141,8 +1321,7 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
       exit(p) {
         const style = classifyCall(p.node);
         if (!style) return;
-        const fnPath = p.getFunctionParent();
-        const jsxNode = buildJsxNode(p.node, style, fnPath);
+        const jsxNode = buildJsxNode(p, style);
         if (!jsxNode) return;
         p.replaceWith(jsxNode);
         lifted++;
@@ -1152,13 +1331,16 @@ export function liftJsxCalls(code, {jsxRuntime = null, jsxCallees = null, fragme
 
   if (!lifted) return {ok: true, code, changed: false, lifted: 0, aliases: {}};
 
-  // Inject `const Cap = raw;` declarations at the top of each function that needed lowercase stub aliases.
-  for (const [fnPath, map] of fnAliases.entries()) {
-    if (!map.size) continue;
-    const decls = [...map.entries()].map(([raw, cap]) =>
+  for (const map of aliasSites.values()) {
+    const entries = [...map.values()];
+    const {fnPath, after} = entries[0];
+    const decls = entries.map(({raw, cap}) =>
       t.variableDeclaration('const', [t.variableDeclarator(t.identifier(cap), t.identifier(raw))])
     );
-    if (fnPath.node.body.type !== 'BlockStatement') {
+    if (after) {
+      const list = after.parent.body;
+      list.splice(list.indexOf(after.node) + 1, 0, ...decls);
+    } else if (fnPath.node.body.type !== 'BlockStatement') {
       fnPath.node.body = t.blockStatement([...decls, t.returnStatement(fnPath.node.body)]);
     } else {
       fnPath.node.body.body.unshift(...decls);

@@ -104,3 +104,40 @@ test('the exported traverse sees the same Scope objects as the scope primitives'
   traverse(ast, { Function(p) { seen.push(scopeToId.get(p.scope)); } });
   assert.deepEqual(seen, ['s1']);
 });
+
+test('an exported function or class exports its own name only, a pattern every name', () => {
+  assert.equal(applyJsManifest('export function a(b) { return b; }', { a: 'run' }).code, 'function run(b) { return b; }\nexport { run as a };');
+  assert.equal(applyJsManifest('export const { a, c: [b] } = q;', { a: 'run' }).code, 'const { a: run, c: [b] } = q;\nexport { run as a, b };');
+});
+
+test('variables sloppy mode ties together keep their shared name', () => {
+  const run = (code) => new Function(code)();
+  for (const src of [
+    'var r = typeof a; { function a() {} } return r + typeof a;',
+    'var a = 1; { function a() {} } return typeof a;',
+    'if (1) { function a() { return 3; } } return a();',
+    'try { throw 1; } catch (a) { var a = 5; } return a;',
+  ]) {
+    const scopes = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`s${i}:a`, `name${i}`]));
+    const out = applyJsManifest(src, scopes);
+    assert.equal(out.ok, true);
+    assert.equal(run(out.code), run(src), out.code);
+    assert.ok(out.stats.collision_details.some((d) => d.reason === 'sloppy_mode_alias'));
+  }
+  // A block function nothing outside its block uses, and one in strict code, are still renamed.
+  assert.match(applyJsManifest('if (x) { function a() {} a(); }', { a: 'run' }).code, /function run\(\) \{\} run\(\)/);
+  assert.match(applyJsManifest('"use strict"; { function a() {} a(); } a;', { a: 'run' }).code, /function run\(\) \{\} run\(\)/);
+});
+
+test('a component used as a JSX tag keeps a capital first letter', () => {
+  assert.equal(applyJsManifest('const A = f; x = <A>1</A>;', { A: 'card' }).code, 'const Card = f; x = <Card>1</Card>;');
+  assert.equal(applyJsManifest('const A = f; x = <A.B />;', { A: 'card' }).code, 'const card = f; x = <card.B />;');
+});
+
+test('a map through text holding U+2028 points at the right token', () => {
+  const src = 'var a = "x\u2028y";\nfunction b(c) { return c + a; }';
+  const { code, sourcemap } = applyJsManifest(src, { b: 'join', c: 'suffix' });
+  const line = code.split(/[\n\u2028]/).findIndex((l) => l.startsWith('function')) + 1;
+  const got = originalPositionFor(new TraceMap(sourcemap), { line, column: 14 });
+  assert.deepEqual([got.line, got.column, got.name], [3, 11, 'c']);
+});

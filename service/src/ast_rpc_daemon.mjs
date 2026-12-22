@@ -33,7 +33,7 @@ import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } fr
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { verifyContributionRpc } from './contribution_verifier.mjs';
 import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
-import { parse as babelParse } from '@babel/parser';
+import { parseJsFirst } from './js_canonicalizer.mjs';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
 import remapping from '@jridgewell/remapping';
@@ -43,7 +43,7 @@ const babelGenerate = generateModule.default || generateModule;
 function safeParseAst(code) {
   for (const sourceType of ['unambiguous', 'module', 'script']) {
     try {
-      return babelParse(String(code || ''), {
+      return parseJsFirst(String(code || ''), {
         sourceType,
         allowReturnOutsideFunction: true,
         allowAwaitOutsideFunction: true,
@@ -1488,9 +1488,10 @@ function finishAssembly(params, prepared, propertyEdits, props) {
         charCount: finalCode.length,
       }];
     } else if (outModules.length > 1) {
+      const displayTokens = lexJs(displayCode);
       for (const m of outModules) {
         if (!m.library && m._slices?.length) {
-          m.map = buildDisplaySliceMap({ path: m.path, modCode: m.code, slices: m._slices, displayCode });
+          m.map = buildDisplaySliceMap({ path: m.path, modCode: m.code, slices: m._slices, displayCode, displayTokens });
         }
       }
     }

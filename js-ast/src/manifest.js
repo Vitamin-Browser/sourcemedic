@@ -1,11 +1,10 @@
 // Manifest application: scope-safe binding and property renames as exact span edits, with a
 // Source Map v3 kept to word-like tokens.
-import * as parser from '@babel/parser';
 import * as t from '@babel/types';
 import MagicString from 'magic-string';
 import remapping from '@jridgewell/remapping';
 import { GenMapping, addMapping, setSourceContent, toEncodedMap } from '@jridgewell/gen-mapping';
-import { traverse, PARSE_OPTS, IDENT_RE, RESERVED_AND_BUILTINS, BROWSER_GLOBALS, parseJsSafe, identityMap } from './parse.js';
+import { traverse, IDENT_RE, RESERVED_AND_BUILTINS, BROWSER_GLOBALS, parseJsSafe, identityMap, jsLineMapper, toJsLines } from './parse.js';
 import { analyzeScopes, collectSnippet } from './scopes.js';
 
 /**
@@ -199,6 +198,9 @@ function collectBindingIdNodes(binding) {
   return nodes;
 }
 
+// `<Card>`: the whole tag name, not the object of `<ui.Card>`.
+const isJsxTag = (path) => path.isJSXIdentifier() && (path.parentPath.isJSXOpeningElement() || path.parentPath.isJSXClosingElement());
+
 // The `export <declaration>` statement that names `binding` (null for default exports and others).
 function exportingDeclaration(binding) {
   let p = binding.path;
@@ -221,8 +223,14 @@ const STORE_NAME = { storeName: true };
  * to a non-word character or at an edit, so no position looked up here is ever one of the dropped
  * segments, and the boundary map is a fraction of the per-character one on a large file.
  */
-function wordTokenMap(ms, spans, { source, file, content }) {
+function wordTokenMap(ms, spans, { source, file, content, code }) {
   const decoded = ms.generateDecodedMap({ source, file, includeContent: true, hires: 'boundary' });
+  decoded.mappings = toJsLines(decoded.mappings, code);
+  const originalOf = jsLineMapper(content) || ((line, column) => [line, column]);
+  const original = (segment) => {
+    const [line, column] = originalOf(segment[2], segment[3]);
+    return { line: line + 1, column };
+  };
   const gen = new GenMapping({ file });
   setSourceContent(gen, source, content);
   const byColumn = new Map(); // line -> Map<generated column, segment>, built on first use
@@ -239,14 +247,14 @@ function wordTokenMap(ms, spans, { source, file, content }) {
     const column = spans[i + 1];
     const start = at(line, column);
     if (start) {
-      const entry = { generated: { line, column }, source, original: { line: start[2] + 1, column: start[3] } };
+      const entry = { generated: { line, column }, source, original: original(start) };
       if (start.length === 5) entry.name = decoded.names[start[4]];
       addMapping(gen, entry);
     }
     // The end of the token pins whatever follows it to the right place when this map is chained.
     const endLine = spans[i + 2];
     const end = endLine ? at(endLine, spans[i + 3]) : null;
-    if (end) addMapping(gen, { generated: { line: endLine, column: spans[i + 3] }, source, original: { line: end[2] + 1, column: end[3] } });
+    if (end) addMapping(gen, { generated: { line: endLine, column: spans[i + 3] }, source, original: original(end) });
   }
   return toEncodedMap(gen);
 }
@@ -273,7 +281,7 @@ function wordTokenSpans(tokens) {
 
 /** Parse the rewritten code; throws if it gained syntax errors. Returns its word-like token spans. */
 function verifiedWordTokenSpans(code, inputErrors) {
-  const verified = parser.parse(code, { ...PARSE_OPTS, tokens: true });
+  const verified = parseJsSafe(code, { tokens: true });
   if ((verified.errors?.length || 0) > inputErrors) throw new Error('rewrite introduced a syntax error');
   return wordTokenSpans(verified.tokens);
 }
@@ -356,7 +364,7 @@ export function applyJsManifest(normalizedCode, bindingsMap = {}, {
     return { ok: false, error: `post_rename_syntax_error: ${err.message}`, code: src, sourcemap: null, stats };
   }
 
-  let sourcemap = wordTokenMap(ms, spans, { source: normSourceMap ? 'normalized.js' : virtualPath, file: virtualPath, content: src });
+  let sourcemap = wordTokenMap(ms, spans, { source: normSourceMap ? 'normalized.js' : virtualPath, file: virtualPath, content: src, code: outCode });
   if (normSourceMap) {
     // Chain normalize (`original.min.js -> normalized.js`) with this stage (`normalized.js -> renamed.js`).
     try {
@@ -387,7 +395,7 @@ function planManifestEdits(src, bindingsMap, stats, noop, hasProps, {
   }
   const inputErrors = ast.errors?.length || 0;
 
-  const { scopeToId, idToScope, evalScopes, freeGlobalsByScope } = analyzeScopes(ast);
+  const { scopeToId, idToScope, evalScopes, freeGlobalsByScope, aliased } = analyzeScopes(ast);
   const hz = hazards ? hazards(ast) : null;
   if (hz?.sourceSensitive) {
     return { result: noop({ skipped: stats.requested, noop_reason: 'observed_function_source' }) };
@@ -455,6 +463,13 @@ function planManifestEdits(src, bindingsMap, stats, noop, hasProps, {
         continue;
       }
       if (binding.identifier && renamedIdentifiers.has(binding.identifier)) continue;
+      if (aliased.has(binding)) {
+        stats.skipped++;
+        detail(scopedKey, origName, proposed, 'sloppy_mode_alias', scope, binding, plannedInScope);
+        continue;
+      }
+      // JSX reads a lowercase tag as an HTML element, not as the component.
+      if (/^[a-z]/.test(proposed) && (binding.referencePaths || []).some(isJsxTag)) proposed = proposed[0].toUpperCase() + proposed.slice(1);
 
       if (!IDENT_RE.test(proposed) || RESERVED_AND_BUILTINS.has(proposed)) {
         stats.invalid_names++;
@@ -523,7 +538,7 @@ function planManifestEdits(src, bindingsMap, stats, noop, hasProps, {
   // `export function a(){}` with `a` renamed: keep the exported name by declaring plainly and
   // exporting `x as a`, for every name the declaration exports.
   for (const [exporting, renamed] of exportedRenames) {
-    const specifiers = Object.keys(t.getBindingIdentifiers(exporting.declaration))
+    const specifiers = Object.keys(t.getBindingIdentifiers(exporting.declaration, false, true))
       .map((name) => (renamed.has(name) ? `${renamed.get(name)} as ${name}` : name));
     ms.remove(exporting.start, exporting.declaration.start);
     ms.appendLeft(exporting.end, `\nexport { ${specifiers.join(', ')} };`);

@@ -15,13 +15,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { runIsolated } from '#isolated-execution';
+import { scanElements } from './html_scan.mjs';
 import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
 import { applyPriorModulePlan, deriveBundleStem, rebuildSkeletonModule, runModuleArchitect } from './module_architect.mjs';
 import {
-  PyError, has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
+  has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
 
 export const MAP_SCHEMA_VERSION = 'sourcemedic.map.v1';
@@ -34,6 +35,9 @@ export const ALLOWED_MAP_FIELDS = new Set([
   'cluster_mode', 'prior', 'index', 'module_plan', 'priority_module_id',
 ]);
 export const INDEX_NAMESPACE_RE = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/;
+
+/** On a case-insensitive file system `Public` is the file of `public`. */
+export const isReadOnlyNamespace = (readOnly, ns) => isStr(ns) && [...readOnly].some((r) => String(r).toLowerCase() === ns.toLowerCase());
 
 /** Pillow's `Image.MAX_IMAGE_PIXELS` as screenshot decoding uses it (tests lower it). */
 export const imageLimits = { MAX_IMAGE_PIXELS: DEFAULT_MAX_IMAGE_PIXELS };
@@ -283,15 +287,13 @@ export function validateMapRequest(body) {
 }
 
 export const APP_ASSET_FIELDS = new Set(['code', 'filename', 'sourcemap', 'prior', 'module_plan', 'priority_module_id', 'verify_parity', 'parity_harness', 'function_probes']);
-const INLINE_SCRIPT_RE = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const NON_JS_TYPE_RE = /\btype\s*=\s*["']?(?!(?:module|text\/javascript|application\/javascript)\b)[^"'\s>]+/i;
 
 /** The page's inline JavaScript (no `src`, no data or template types), in document order. */
 export function inlineScripts(html) {
   const out = [];
   let i = 0;
-  for (const m of String(html || '').matchAll(INLINE_SCRIPT_RE)) {
-    const [, attrs, body] = m;
+  for (const { attrs, body } of scanElements(String(html || ''), 'script')) {
     const index = i++;
     if (/\bsrc\s*=/i.test(attrs) || NON_JS_TYPE_RE.test(attrs) || !pyStrip(body)) continue;
     out.push({ code: body, filename: `inline-script-${index}.js` });
@@ -372,7 +374,7 @@ export class MapService {
     }
     if (truthy(own(index, 'publish'))) {
       const ns = index.publish;
-      if (this.indexReadOnly.has(ns)) throw new BadRequestError(`namespace_read_only:${ns}`);
+      if (isReadOnlyNamespace(this.indexReadOnly, ns)) throw new BadRequestError(`namespace_read_only:${ns}`);
       fs.mkdirSync(root, { recursive: true });
       out.push({ kind: 'file', path: fileOf(ns), publish: true, origin: 'cache' });
     }
@@ -512,9 +514,9 @@ export class MapService {
       } else {
         parsed = native;
       }
-      if (parsed === null && check === undefined) {
-        // Python: a map whose text is `null` leaves `check` unassigned.
-        throw new PyError('UnboundLocalError', "cannot access local variable 'check' where it is not associated with a value");
+      if (check === undefined && !isDict(parsed)) {
+        parsed = null;
+        check = { ok: false, error: 'invalid_source_map: not a JSON object' };
       }
       if (parsed !== null) {
         check = await rpc.call('check-native-map', {

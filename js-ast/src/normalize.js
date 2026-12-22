@@ -1,6 +1,7 @@
 // Structural normalization: minified JavaScript printed as readable, behaviour-identical code.
 import * as t from '@babel/types';
-import { traverse, generate, parseJsSafe, identityMap, IDENT_RE, RESERVED_AND_BUILTINS } from './parse.js';
+import { decode, encode } from '@jridgewell/sourcemap-codec';
+import { traverse, generate, parseJsSafe, identityMap, toJsLines, jsLineMapper, IDENT_RE, RESERVED_AND_BUILTINS } from './parse.js';
 import { holdRegions, placeHeld, spliceHeld } from './held_source.js';
 
 /**
@@ -10,7 +11,7 @@ import { holdRegions, placeHeld, spliceHeld } from './held_source.js';
  */
 function splitParts(stmt, parent) {
   if (t.isVariableDeclaration(stmt)) {
-    return stmt.declarations.length >= 2 ? stmt.declarations.map((d) => t.variableDeclaration(stmt.kind, [d])) : null;
+    return stmt.declarations.length >= 2 && !stmt.declare ? stmt.declarations.map((d) => t.variableDeclaration(stmt.kind, [d])) : null;
   }
   if (t.isExpressionStatement(stmt)) {
     const expr = stmt.expression;
@@ -22,6 +23,18 @@ function splitParts(stmt, parent) {
     return [...exprs.slice(0, -1).map((e) => t.expressionStatement(e)), t.returnStatement(exprs[exprs.length - 1])];
   }
   return null;
+}
+
+/**
+ * Parenthesize the string statements that open the body `list`: printed bare they would read back as
+ * directives, and `("use strict"), f()` would turn its function strict.
+ */
+function guardDirectives(list) {
+  for (const stmt of list) {
+    if (!t.isExpressionStatement(stmt)) return;
+    if (t.isStringLiteral(stmt.expression)) stmt.expression = t.inherits(t.parenthesizedExpression(stmt.expression), stmt.expression);
+    else if (!t.isParenthesizedExpression(stmt.expression)) return;
+  }
 }
 
 /**
@@ -98,10 +111,12 @@ export function normalizeJs(code, { sourceMap = false, sourceFileName = 'origina
       'Program|BlockStatement|SwitchCase'(p) {
         const key = t.isSwitchCase(p.node) ? 'consequent' : 'body';
         const list = p.node[key];
-        if (!list.some((stmt) => splitParts(stmt, p.node))) return;
-        const out = [];
-        for (const stmt of list) pushSplit(stmt, p.node, out);
-        p.node[key] = out;
+        if (list.some((stmt) => splitParts(stmt, p.node))) {
+          const out = [];
+          for (const stmt of list) pushSplit(stmt, p.node, out);
+          p.node[key] = out;
+        }
+        if (p.isProgram() || p.parentPath.isFunction()) guardDirectives(p.node[key]);
       },
       ExpressionStatement(p) {
         if (!inStatementList(p.parent)) return;
@@ -142,7 +157,11 @@ export function normalizeJs(code, { sourceMap = false, sourceFileName = 'origina
       sourceFileName,
       jsescOption: { minimal: true },
     }, src);
-    if (!held.length) return { ok: true, code: out.code, sourcemap: out.map || null };
+    if (!held.length) {
+      const sourcemap = out.map || null;
+      if (sourcemap && jsLineMapper(out.code)) sourcemap.mappings = encode(toJsLines(decode(sourcemap.mappings), out.code));
+      return { ok: true, code: out.code, sourcemap };
+    }
     const spliced = spliceHeld(out.code, sourceMap ? out.map : null, held);
     return spliced ? { ok: true, ...spliced } : unchanged();
   } catch (err) {

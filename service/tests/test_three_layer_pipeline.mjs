@@ -95,3 +95,62 @@ await test('Layer 1: disambiguates shadowed local/param bindings when disambigua
 });
 
 console.log(`${passed} 3-layer pipeline tests passed`);
+
+// Lifted code does what the shipped code does: each of these printed something else once.
+{
+  const { default: vm } = await import('node:vm');
+  const { inspect } = await import('node:util');
+  const run = (code) => {
+    const out = [];
+    try { vm.runInNewContext(code, { console: { log: (...a) => out.push(inspect(a)) } }, { timeout: 1000 }); }
+    catch (error) { out.push(error.name); }
+    return out.join('|');
+  };
+  const cff = (order, cases, tail = 'break') => `var o="${order}".split("|"),i=0;while(true){switch(o[i++]){${cases}}${tail}}`;
+  const snippets = [
+    'var a=1;if(a)var b=2;else var c=3;console.log(b,c)',
+    'function f(){if(0){var y=2}y=3;return y}console.log(f(),typeof y)',
+    'let x=1;function f(){if(true){let x=2;console.log(x)}return x}console.log(f())',
+    'function f(){let x=1;if(true){let x=2;console.log(x)}return x}console.log(f())',
+    'f();var a=1;function f(){console.log(a?1:2)}',
+    'function f(c){if(c)var a=1;return a?1:2}console.log(f(0),f(1))',
+    'var q={v:3,g(){return this===q}};console.log((true?q.g:0)())',
+    'function f(undefined){return void 0===undefined}console.log(f(1))',
+    'console.log(Object.is(0*-1,-0))',
+    'function f(){("use "+"strict");return this===undefined}console.log(f())',
+    'var a=1,b=2,c=3;console.log([(a<b,c>(1))].length,(a<b,c>(1)))',
+    // Proxy dictionaries.
+    'var o={and:function(a,b){return a&&b}};function t(n){console.log(n);return n>1}console.log(o.and(t(1),t(2)))',
+    'var o={call:function(f){return f()}};var q={g(){return this===q}};console.log(o.call(q.g))',
+    'var o={neg:a=>!a};console.log(o.neg(...[0]))',
+    'var o={f:async(a,b)=>a+b};console.log(typeof o.f(1,2).then)',
+    'function f(){var o={e:function(a,b){return a===b},n:function(a,b){return a&&b}};var x=1;return o.n(x,o.e(x,1))}console.log(f())',
+    // Flattened control flow that is not one pass over the cases.
+    `function f(){${cff('0|1|2', 'case "0":console.log(0);continue;case "1":console.log(1);break;case "2":console.log(2);continue')}}f()`,
+    `function f(){${cff('1|0', 'case "0":console.log(0);continue;case "1":console.log(1);case "2":console.log(2);continue')}}f()`,
+    `function f(){var o="0|1".split("|"),i=0;for(var k=0;k<3;k++){while(true){switch(o[i++]){case "0":console.log(k);continue;case "1":console.log("b");continue}break}}}f()`,
+    // `const` would give each closure its own value.
+    'function f(b){var r=[];var n=true,d=false,e=void 0;try{for(var s,i=b[Symbol.iterator]();!(n=(s=i.next()).done);n=true){var x=s.value;r.push(()=>x)}}catch(q){d=true;e=q}finally{try{if(!n&&i.return!=null)i.return()}finally{if(d)throw e}}return r.map(g=>g())}console.log(f([1,2]))',
+    'function g(){}function f(a){g(a);a=[2];if(a){var a=3}return a}console.log(f(1))',
+    'function g(){y=4;return y}function f(){return y=1,g();if(1){var y}}console.log(f(),typeof y)',
+  ];
+  for (const code of snippets) {
+    const lifted = liftDeterministic(code, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
+    assert.equal(run(lifted.code), run(code), `${code}\n->\n${lifted.code}`);
+  }
+  assert.doesNotMatch(liftDeterministic(`function f(){${cff('1|0', 'case "0":console.log(0);continue;case "1":console.log(1);continue')}}`).code, /switch/);
+  // The page's other scripts read a classic script's top-level names.
+  assert.match(liftDeterministic('var o={url:"/api"};fetch(o.url)').code, /var o = /);
+
+  const jsx = (code) => liftDeterministic(code, { liftJsx: true }).code.replace(/\s+/g, ' ');
+  // The alias of a lowercase component holds the value the call read.
+  assert.match(jsx('function f(o){const t=o?g:h;return jsx(t,{a:1})}'), /const t = o \? g : h; const T = t; return <T a=\{1\} \/>/);
+  assert.match(jsx('function f(t){t=t||"x";return jsx(t,{a:1})}'), /jsx\(t,/);
+  // Children and attributes compile back to the same values.
+  assert.match(jsx('f(jsx("div",{title:"a &amp; b",children:"c &amp; d"}))'), /<div title=\{"a &amp; b"\}>\{"c &amp; d"\}<\/div>/);
+  assert.match(jsx('f(jsx("a",{children:["x","y",null]}))'), /<a>x\{"y"\}\{null\}<\/a>/);
+  assert.match(jsx('f(jsx("a",{children:"c",...p}))'), /jsx\("a"/);
+  // React DOM's own `ownerDocument.createElement(type, {is})`.
+  assert.match(jsx('function f(d,n,r){return d.createElement(n,{is:r.is})}'), /d\.createElement\(n,/);
+  console.log('PASS lifted code behaves like the shipped code');
+}
