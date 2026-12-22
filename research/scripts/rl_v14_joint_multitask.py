@@ -52,6 +52,47 @@ def _has_props(row: dict[str, Any]) -> bool:
     return bool(isinstance(at, dict) and at.get("property_names"))
 
 
+def _compute_group_advantages(
+    rewards: list[float],
+    valid_flags: list[bool],
+    token_lens: list[int],
+    *,
+    max_tokens: int,
+    clamp_invalid_positive: bool = True,
+) -> tuple[list[float] | None, int, bool]:
+    """Compute clipped GRPO group advantages with anti-collapse invalid/truncation guard.
+
+    Returns (advantages_or_None, num_clamped_invalid, skipped_all_invalid).
+    When clamp_invalid_positive=True:
+      - If zero rollouts in the group are valid (and under max_tokens), skip the group entirely
+        so all-garbage/truncated prompts never produce positive updates.
+      - Any individual rollout that is invalid or hit max_tokens truncation is clamped to adv <= 0.0.
+    """
+    if not rewards:
+        return None, 0, False
+    effective_valid = [
+        bool(v) and int(tl) < max(1, int(max_tokens) - 4)
+        for v, tl in zip(valid_flags, token_lens)
+    ]
+    if clamp_invalid_positive and not any(effective_valid):
+        return None, 0, True
+    mean_r = sum(rewards) / max(1, len(rewards))
+    std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rewards) / max(1, len(rewards)))
+    if std_r < 1e-4:
+        return None, 0, False
+    advs: list[float] = []
+    clamped = 0
+    for rw, ok in zip(rewards, effective_valid):
+        adv = max(-2.5, min(2.5, (rw - mean_r) / (std_r + 1e-6)))
+        if clamp_invalid_positive and not ok and adv > 0.0:
+            adv = 0.0
+            clamped += 1
+        advs.append(adv)
+    if all(abs(a) < 1e-8 for a in advs):
+        return None, clamped, False
+    return advs, clamped, False
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--arch-rl", type=Path, default=Path(".local/sourcemedic-architect-v1/train_rl.jsonl"))
@@ -85,6 +126,7 @@ def main() -> None:
     ap.add_argument("--arch-adv-scale", type=float, default=0.35, help="Relative advantage multiplier for Architect rollouts vs Cluster naming rollouts")
     ap.add_argument("--no-length-norm", action="store_true", help="Disable Dr.GRPO-style per-sequence token-length normalization of advantages")
     ap.add_argument("--length-norm-ref", type=float, default=256.0, help="Reference completion token count for length normalization (scale = min(1.5, ref / len(toks)))")
+    ap.add_argument("--no-clamp-invalid-positive-adv", action="store_true", help="Disable anti-collapse clamping of positive advantages on invalid or max_tokens-truncated rollouts")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
     args = ap.parse_args()
@@ -300,14 +342,22 @@ def main() -> None:
         arch_by_prompt: dict[int, list[int]] = {}
         for idx, (bi, *_rest) in enumerate(arch_rollouts):
             arch_by_prompt.setdefault(bi, []).append(idx)
+        arch_clamped_invalid = 0
+        arch_skipped_invalid_groups = 0
+        clamp_inv = not args.no_clamp_invalid_positive_adv
         for bi, idxs in arch_by_prompt.items():
             rews = [float(arch_grades[i].get("reward", 0.0)) for i in idxs]
-            mean_r = sum(rews) / max(1, len(rews))
-            std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rews) / max(1, len(rews)))
-            if std_r < 1e-4:
+            vflags = [bool(arch_grades[i].get("valid")) for i in idxs]
+            tlens = [len(arch_rollouts[i][2]) for i in idxs]
+            advs, n_clamped, skipped_inv = _compute_group_advantages(
+                rews, vflags, tlens, max_tokens=args.max_tokens, clamp_invalid_positive=clamp_inv
+            )
+            arch_clamped_invalid += n_clamped
+            if skipped_inv:
+                arch_skipped_invalid_groups += 1
+            if advs is None:
                 continue
-            for i, rw in zip(idxs, rews):
-                adv = max(-2.5, min(2.5, (rw - mean_r) / (std_r + 1e-6)))
+            for i, adv in zip(idxs, advs):
                 _, pmi, toks, lps = arch_rollouts[i]
                 pending_items.append(("arch", pmi, toks, lps, adv))
 
@@ -315,6 +365,8 @@ def main() -> None:
         c_proven: list[float] = []
         c_prop_f1s: list[float] = []
         c_local_covs: list[float] = []
+        cluster_clamped_invalid = 0
+        cluster_skipped_invalid_groups = 0
         for r, pmi, fut in cluster_jobs:
             try:
                 resp = fut.result(timeout=480.0)
@@ -341,14 +393,22 @@ def main() -> None:
             c_proven.extend([float(s["proven_tested_frac"]) for s in scored])
             c_prop_f1s.extend([float(s["prop_f1"]) for s in scored if s.get("has_gold_props")])
             c_local_covs.extend([float(s["local_cov"]) for s in scored if s.get("has_gold_locals")])
-            mean_r = sum(rs) / max(1, len(rs))
-            std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rs) / max(1, len(rs)))
-            if std_r < 1e-4:
+            vflags = [
+                bool(float(s.get("proven_tested_frac", 0.0)) >= 0.5 and float(s.get("reward", 0.0)) > 0.0)
+                for s in scored
+            ]
+            tlens = [len(list(s.tokens)) for s in seqs]
+            advs, n_clamped, skipped_inv = _compute_group_advantages(
+                rs, vflags, tlens, max_tokens=args.max_tokens, clamp_invalid_positive=clamp_inv
+            )
+            cluster_clamped_invalid += n_clamped
+            if skipped_inv:
+                cluster_skipped_invalid_groups += 1
+            if advs is None:
                 continue
-            for seq, rw in zip(seqs, rs):
+            for seq, adv in zip(seqs, advs):
                 toks = list(seq.tokens)
                 lps = [float(x) for x in (seq.logprobs or [0.0] * len(toks))]
-                adv = max(-2.5, min(2.5, (rw - mean_r) / (std_r + 1e-6)))
                 pending_items.append(("cluster", pmi, toks, lps, adv))
 
         # Reference logprobs for all non-zero-advantage rollouts (both tasks in parallel)
@@ -413,6 +473,10 @@ def main() -> None:
             "cluster_proven": round(sum(c_proven) / max(1, len(c_proven)), 4),
             "cluster_prop_f1": round(sum(c_prop_f1s) / max(1, len(c_prop_f1s)), 4) if c_prop_f1s else None,
             "cluster_local_cov": round(sum(c_local_covs) / max(1, len(c_local_covs)), 4) if c_local_covs else None,
+            "arch_clamped_invalid": arch_clamped_invalid,
+            "arch_skipped_invalid_groups": arch_skipped_invalid_groups,
+            "cluster_clamped_invalid": cluster_clamped_invalid,
+            "cluster_skipped_invalid_groups": cluster_skipped_invalid_groups,
             "mean_kl": round(sum(kl_vals) / max(1, len(kl_vals)), 4),
             "elapsed_s": round(time.monotonic() - t0, 1),
         }
