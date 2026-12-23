@@ -96,6 +96,7 @@ def _compute_group_advantages(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--arch-rl", type=Path, default=Path(".local/sourcemedic-architect-v1/train_rl.jsonl"))
+    ap.add_argument("--arch-sft-anchor", type=Path, default=None, help="Optional separate JSONL for gold-target Arch SFT anchor (defaults to --arch-rl when unset)")
     ap.add_argument("--cluster-rl", type=Path, required=True)
     ap.add_argument("--model", type=str, default=DEFAULT_MODEL)
     ap.add_argument("--init-state", type=str, required=True)
@@ -118,7 +119,8 @@ def main() -> None:
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
     ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
-    ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="Optional tiny gold-target cross_entropy LR on step arch_batch ONLY (0: off; e.g. 2.5e-7 prevents Arch validity decay without touching cluster RL)")
+    ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="Optional tiny gold-target cross_entropy LR on step arch SFT anchor batch (0: off; e.g. 2.5e-7..6e-7 prevents Arch validity decay without touching cluster RL)")
+    ap.add_argument("--arch-sft-batch-size", type=int, default=0, help="Dedicated per-step batch size for Arch SFT anchor (0: reuse step arch_batch; >0: draw independently so --arch-batch-size 0 + --arch-sft-anchor-lr > 0 trains pure Arch SFT anchor without Arch GRPO rollouts)")
     ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
     ap.add_argument("--save-every", type=int, default=8)
@@ -143,6 +145,16 @@ def main() -> None:
         if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= args.max_arch_chars
         and len(str(r.get("assistant_target") or json.dumps(r.get("gt_plan") or {}))) <= args.max_arch_target_chars
     ]
+    if args.arch_sft_anchor is not None:
+        with args.arch_sft_anchor.open("r", encoding="utf-8") as fh:
+            arch_sft_rows = [json.loads(line) for line in fh if line.strip()]
+        arch_sft_rows = [
+            r for r in arch_sft_rows
+            if sum(len(str(m.get("content") or "")) for m in (r.get("prompt_messages") or [])) <= args.max_arch_chars
+            and len(str(r.get("assistant_target") or json.dumps(r.get("gt_plan") or {}))) <= args.max_arch_target_chars
+        ]
+    else:
+        arch_sft_rows = list(arch_rows)
     with args.cluster_rl.open("r", encoding="utf-8") as fh:
         cluster_rows = [json.loads(line) for line in fh if line.strip()]
 
@@ -151,6 +163,8 @@ def main() -> None:
             "event": "loaded_pools",
             "arch_rows": len(arch_rows),
             "arch_stage_a": sum(1 for r in arch_rows if r.get("task") == "subsystem_stage_a"),
+            "arch_sft_rows": len(arch_sft_rows),
+            "arch_sft_batch_size": args.arch_sft_batch_size,
             "cluster_rows": len(cluster_rows),
             "cluster_prop_rows": sum(1 for r in cluster_rows if _has_props(r)),
         }),
@@ -224,26 +238,28 @@ def main() -> None:
             label="v14_ref_sampler",
         )
 
-    # Strictly 1.00-epoch streams for both Phase-1 Architect and Phase-2 Clusters.
-    stage_a_stream = [r for r in arch_rows if r.get("task") == "subsystem_stage_a"]
-    arch_other_stream = [r for r in arch_rows if r.get("task") != "subsystem_stage_a"]
-    rng.shuffle(stage_a_stream)
-    rng.shuffle(arch_other_stream)
-    # Interleave Stage-A rows evenly across the Architect stream so every few steps sees Stage-A
-    arch_stream: list[dict[str, Any]] = []
-    if stage_a_stream:
-        stride = max(2, len(arch_other_stream) // max(1, len(stage_a_stream)))
+    def _build_interleaved_arch_stream(rows_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        sa = [r for r in rows_in if r.get("task") == "subsystem_stage_a"]
+        ao = [r for r in rows_in if r.get("task") != "subsystem_stage_a"]
+        rng.shuffle(sa)
+        rng.shuffle(ao)
+        if not sa:
+            return ao
+        stream: list[dict[str, Any]] = []
+        stride = max(2, len(ao) // max(1, len(sa)))
         si = 0
-        for oi, r in enumerate(arch_other_stream):
-            arch_stream.append(r)
-            if (oi + 1) % stride == 0 and si < len(stage_a_stream):
-                arch_stream.append(stage_a_stream[si])
+        for oi, r in enumerate(ao):
+            stream.append(r)
+            if (oi + 1) % stride == 0 and si < len(sa):
+                stream.append(sa[si])
                 si += 1
-        while si < len(stage_a_stream):
-            arch_stream.append(stage_a_stream[si])
+        while si < len(sa):
+            stream.append(sa[si])
             si += 1
-    else:
-        arch_stream = arch_other_stream
+        return stream
+
+    arch_stream = _build_interleaved_arch_stream(arch_rows)
+    arch_sft_stream = _build_interleaved_arch_stream(arch_sft_rows) if args.arch_sft_batch_size > 0 else []
 
     prop_stream = [r for r in cluster_rows if _has_props(r)]
     other_cluster_stream = [r for r in cluster_rows if not _has_props(r)]
@@ -251,6 +267,7 @@ def main() -> None:
     rng.shuffle(other_cluster_stream)
 
     arch_cursor = 0
+    arch_sft_cursor = 0
     prop_cursor = 0
     other_cursor = 0
     rpc = get_rpc_pool(size=max(2, args.rpc_workers))
@@ -468,18 +485,29 @@ def main() -> None:
 
         arch_sft_n = 0
         arch_sft_loss = None
-        if args.arch_sft_anchor_lr > 0.0 and arch_batch:
+        if args.arch_sft_anchor_lr > 0.0:
+            if args.arch_sft_batch_size > 0:
+                arch_sft_batch = arch_sft_stream[arch_sft_cursor : arch_sft_cursor + args.arch_sft_batch_size]
+                arch_sft_cursor += len(arch_sft_batch)
+            else:
+                arch_sft_batch = arch_batch
+        else:
+            arch_sft_batch = []
+
+        if args.arch_sft_anchor_lr > 0.0 and arch_sft_batch:
             from tinker_cookbook.renderers import TrainOnWhat
             from tinker_cookbook.supervised.common import datum_from_model_input_weights
 
             sft_datums = []
-            for r in arch_batch:
-                msgs = r.get("messages")
-                if not msgs:
-                    pmsgs = list(r.get("prompt_messages") or [])
+            for r in arch_sft_batch:
+                msgs = list(r.get("messages") or [])
+                if not msgs or msgs[-1].get("role") != "assistant":
+                    pmsgs = list(r.get("prompt_messages") or msgs)
                     tgt = str(r.get("assistant_target") or "").strip()
                     if pmsgs and tgt:
                         msgs = pmsgs + [{"role": "assistant", "content": tgt}]
+                    else:
+                        msgs = []
                 if not msgs:
                     continue
                 mi, wts = renderer.build_supervised_example(
@@ -561,7 +589,7 @@ def main() -> None:
         "final_state_uri": state_uri,
         "checkpoints": saved_checkpoints,
         "history": history,
-        "consumed": {"arch": arch_cursor, "cluster_prop": prop_cursor, "cluster_other": other_cursor},
+        "consumed": {"arch": arch_cursor, "arch_sft": arch_sft_cursor, "cluster_prop": prop_cursor, "cluster_other": other_cursor},
     }
     args.log_out.parent.mkdir(parents=True, exist_ok=True)
     args.log_out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
