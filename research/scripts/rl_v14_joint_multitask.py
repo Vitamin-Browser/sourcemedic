@@ -116,7 +116,8 @@ def main() -> None:
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
     ap.add_argument("--local-cov-weight", type=float, default=0.30, help="Reward weight on local/param rename_coverage (bump to ~0.60 to cure empty_renames)")
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
-    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry or wrong_extension to eliminate 1-group splits and .ts slips")
+    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
+    ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
     ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="Optional tiny gold-target cross_entropy LR on step arch_batch ONLY (0: off; e.g. 2.5e-7 prevents Arch validity decay without touching cluster RL)")
     ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
@@ -333,15 +334,17 @@ def main() -> None:
                     "sub_gt_dirs": r.get("sub_gt_dirs") or {},
                 })
         arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
-        if args.split_invalid_penalty > 0.0:
+        if args.split_invalid_penalty > 0.0 or args.ext_invalid_penalty > 0.0:
             for g in arch_grades:
                 reason = str(g.get("reason") or "")
-                if not g.get("valid") and (
-                    reason == "invalid_split_entry"
-                    or reason.startswith("wrong_extension:")
-                    or reason.startswith("split_wrong_extension:")
-                ):
-                    g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
+                if not g.get("valid"):
+                    if args.split_invalid_penalty > 0.0 and reason == "invalid_split_entry":
+                        g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
+                    elif args.ext_invalid_penalty > 0.0 and (
+                        reason.startswith("wrong_extension:")
+                        or reason.startswith("split_wrong_extension:")
+                    ):
+                        g["reward"] = round(float(g.get("reward", 0.0)) - args.ext_invalid_penalty, 4)
 
         # Collect & grade Phase-2 Cluster rollouts
         pending_items: list[tuple[str, Any, list[int], list[float], float]] = []
