@@ -1350,12 +1350,18 @@ class StructuralRestorer:
         # Surface referenced mangled ESM imports into each cluster's `external_callees_to_name`
         # (with source stem, deterministic AST framework idiom hint, and concise call-site sample)
         # so the model actively names imported runtime/component helpers in `callee_hints`.
+        # Prioritize imports that lack any deterministic fallback (`idiom_hint` or `single_from_chunk`)
+        # so they are never pushed off the prompt slice by already-auto-hinted runtime helpers.
         mangled_imp_by_local: dict[str, dict[str, Any]] = {
             str(m["local"]): m
             for m in (prep.get("mangled_imports") or [])
             if isinstance(m, dict) and m.get("local")
         }
-        if mangled_imp_by_local:
+        decomposed_owners: list[dict[str, Any]] = [
+            o for o in (prep.get("decomposed_owners") or [])
+            if isinstance(o, dict) and o.get("name")
+        ]
+        if mangled_imp_by_local or decomposed_owners:
             for pk in packs_by_cid.values():
                 existing_ext = list(pk.get("external_callees_to_name") or [])
                 seen_ext = {
@@ -1363,26 +1369,53 @@ class StructuralRestorer:
                     for e in existing_ext
                     if isinstance(e, dict) and e.get("emitted")
                 }
-                cluster_refs: list[str] = []
-                seen_ref: set[str] = set()
+                pk_uids = {str(u.get("unit_id") or "") for u in (pk.get("units") or [])}
+                pk_outer_refs_list: list[str] = []
+                pk_outer_refs: set[str] = set()
                 for u in pk.get("units") or []:
                     for ref in ((u.get("identifiers") or {}).get("outer_refs") or []):
                         rs = str(ref or "")
-                        if rs in mangled_imp_by_local and rs not in seen_ext and rs not in seen_ref:
-                            seen_ref.add(rs)
-                            cluster_refs.append(rs)
+                        if rs and rs not in pk_outer_refs:
+                            pk_outer_refs.add(rs)
+                            pk_outer_refs_list.append(rs)
+                # Surface minified decomposed container owners (e.g. `var J = { mixins: [...], methods: {...} }`)
+                # in clusters containing their methods or referencing them so the model names them in `callee_hints`.
+                for owner in decomposed_owners:
+                    oname = str(owner["name"])
+                    if oname in seen_ext:
+                        continue
+                    touches = oname in pk_outer_refs or any(str(muid) in pk_uids for muid in (owner.get("method_uids") or []))
+                    if not touches:
+                        continue
+                    seen_ext.add(oname)
+                    item: dict[str, Any] = {
+                        "emitted": oname,
+                        "kind": str(owner.get("kind") or "container"),
+                    }
+                    if owner.get("snippet"):
+                        item["usage"] = str(owner["snippet"])
+                    existing_ext.append(item)
+                cluster_refs: list[str] = []
+                seen_ref: set[str] = set()
+                for rs in pk_outer_refs_list:
+                    if rs in mangled_imp_by_local and rs not in seen_ext and rs not in seen_ref:
+                        seen_ref.add(rs)
+                        cluster_refs.append(rs)
                 if cluster_refs:
-                    # Prioritize imports with syntactic idiom hints or usage samples
-                    cluster_refs.sort(
-                        key=lambda r: (
-                            0 if mangled_imp_by_local[r].get("idiom_hint") else 1,
-                            0 if mangled_imp_by_local[r].get("usage_sample") else 1,
+                    # Prioritize imports WITHOUT a deterministic auto-hint so they get prompt slots first.
+                    def _imp_key(r: str) -> tuple[int, int, int, str]:
+                        im = mangled_imp_by_local[r]
+                        has_auto = bool(im.get("idiom_hint") or (im.get("single_from_chunk") and im.get("clean_stem")))
+                        return (
+                            1 if has_auto else 0,
+                            0 if im.get("usage_sample") else 1,
+                            0 if im.get("idiom_hint") else 1,
                             r,
                         )
-                    )
-                    for r in cluster_refs[:16]:
+                    cluster_refs.sort(key=_imp_key)
+                    for r in cluster_refs[:24]:
                         im = mangled_imp_by_local[r]
-                        item: dict[str, Any] = {
+                        item = {
                             "emitted": r,
                             "imported_from": im.get("source"),
                         }
@@ -1393,6 +1426,7 @@ class StructuralRestorer:
                         if im.get("usage_sample"):
                             item["usage"] = im["usage_sample"]
                         existing_ext.append(item)
+                if existing_ext:
                     pk["external_callees_to_name"] = existing_ext[:24]
 
         unit_results: dict[str, dict[str, Any]] = {}
@@ -1474,6 +1508,11 @@ class StructuralRestorer:
                     unit_known[cands[0]] = entry_rec
                 if is_top_level_unique(emitted):
                     known_connected[emitted] = entry_rec
+                # Pinned readable export aliases for decomposed/non-unit top-level bindings (e.g.
+                # `var l = new class { ... }(); export { l as addonDevManager };`).
+                if not cands and rec.get("pinned") and rec.get("kind") == "export" and rec["restoredName"] != emitted:
+                    exp_key = f"exp|{emitted}"
+                    symbol_renames.setdefault(exp_key, {"key": exp_key, "unit": None, "from": emitted, "to": rec["restoredName"], "rank": 1})
 
         dirty: dict[str, dict[str, Any]] = {
             c["id"]: {
@@ -1823,8 +1862,8 @@ class StructuralRestorer:
 
             first_tiers = {uid: tier_of(a) for uid, a in assessed.items()}
 
-            def _missed_minified(uid: str, a: dict[str, Any]) -> tuple[list[str], list[str], int]:
-                """Return (all_missed_minified, leaked_disambig_ids, total_minified_bindings) for a unit."""
+            def _missed_minified(uid: str, a: dict[str, Any]) -> tuple[list[str], list[str], int, bool]:
+                """Return (all_missed_minified, leaked_disambig_ids, total_minified_bindings, missed_top_binding) for a unit."""
                 u = by_id.get(uid) or {}
                 ids = u.get("identifiers") or {}
                 renamed_own = a.get("own_renames") or {}
@@ -1833,6 +1872,7 @@ class StructuralRestorer:
                 missed: list[str] = []
                 leaked: list[str] = []
                 total_min = 0
+                missed_top = False
                 own = ids.get("own")
                 if own and "__top_" not in uid and (_is_minified_or_obf(str(own)) or _DISAMBIG_RE.match(str(own))):
                     total_min += 1
@@ -1843,6 +1883,8 @@ class StructuralRestorer:
                     bid = str(b.get("id") or "")
                     if not bid:
                         continue
+                    if b.get("protected"):
+                        continue
                     if b.get("unused") and not allow_unused_u:
                         continue
                     is_dis = bool(_DISAMBIG_RE.match(bid))
@@ -1852,7 +1894,9 @@ class StructuralRestorer:
                             missed.append(bid)
                             if is_dis:
                                 leaked.append(bid)
-                return missed, leaked, total_min
+                            if b.get("kind") == "top_binding":
+                                missed_top = True
+                return missed, leaked, total_min, missed_top
 
             # Repair: units whose rewrite was not kept OR that left minified / `_1` disambiguated
             # bindings untouched OR clusters that left safe `renamable_properties` unnamed/colliding
@@ -1872,8 +1916,8 @@ class StructuralRestorer:
                     t_cur = tier_of(a)
                     if is_giant_gap_pass:
                         if t_cur in ("proven", "partial", "names_only"):
-                            missed, _leaked, total_min = _missed_minified(uid, a)
-                            if total_min >= 40 and len(missed) >= 4:
+                            missed, _leaked, total_min, _missed_top = _missed_minified(uid, a)
+                            if total_min >= 20 and len(missed) >= 1:
                                 weak.append(uid)
                                 naming_gaps[uid] = missed
                         continue
@@ -1881,9 +1925,9 @@ class StructuralRestorer:
                         weak.append(uid)
                         continue
                     if t_cur == "proven":
-                        missed, leaked, total_min = _missed_minified(uid, a)
+                        missed, leaked, total_min, missed_top = _missed_minified(uid, a)
                         n_done = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
-                        if leaked or (n_done == 0 and missed) or len(missed) >= 4 or (len(missed) >= 2 and total_min > 0 and len(missed) >= 0.25 * total_min):
+                        if leaked or (n_done == 0 and missed) or len(missed) >= 4 or (len(missed) >= 1 and total_min > 0 and len(missed) >= 0.25 * total_min) or missed_top:
                             weak.append(uid)
                             naming_gaps[uid] = missed
                 # Check for unnamed or taken-colliding safe property families in this cluster
@@ -1957,7 +2001,7 @@ class StructuralRestorer:
                             continue
                         a = assessed[uid]
                         if tier_of(a) == "proven":
-                            missed, _leaked, _total_min = _missed_minified(uid, a)
+                            missed, _leaked, _total_min, _missed_top = _missed_minified(uid, a)
                             if missed:
                                 weak.append(uid)
                                 naming_gaps[uid] = missed
@@ -2400,12 +2444,15 @@ class StructuralRestorer:
                                 known_prop_names[str(fid)] = pname
                                 known_prop_rank[str(fid)] = 3
 
+        def _has_top_level_unit(nm: str) -> bool:
+            return any(str((unit_spans.get(uid) or {}).get("scope") or "").endswith("::0") for uid in (name_to_uids.get(nm) or []))
+
         # Apply safe local renames for mangled ESM import bindings (`import { t as y } from "./PercentageChart-BpId3ijo.js"`)
         # using model `callee_hints` (rank 2) or descriptive single-specifier chunk stems (rank 1).
         # `applyScopedRenames` preserves the imported export key & module specifier verbatim and verifies whole-file equivalence.
         for imp_meta in (prep.get("mangled_imports") or []):
             local = str(imp_meta.get("local") or "")
-            if not local or name_to_uids.get(local):
+            if not local or _has_top_level_unit(local):
                 continue
             target_name: str | None = None
             target_rank = 1
@@ -2451,6 +2498,30 @@ class StructuralRestorer:
                     "from": local,
                     "to": target_name,
                     "rank": target_rank,
+                })
+
+        # Apply model `callee_hints` to minified decomposed container owners (e.g. `var J = { ... }`
+        # in Vue SFCs or `var l = new class { ... }()` whose methods were decomposed into separate units).
+        for owner in decomposed_owners:
+            oname = str(owner.get("name") or "")
+            if not oname or _has_top_level_unit(oname):
+                continue
+            votes = callee_hints_store.get(oname) or []
+            if not votes:
+                continue
+            vote_counts = {}
+            for v in votes:
+                cand = str((v.get("name") if isinstance(v, dict) else v) or "").strip()
+                if len(cand) >= 3 and cand != oname and re.fullmatch(r"[A-Za-z_$][\w$]*", cand):
+                    vote_counts[cand] = vote_counts.get(cand, 0) + 1
+            if vote_counts:
+                target_name = sorted(vote_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+                symbol_renames.setdefault(f"owner|{oname}", {
+                    "key": f"owner|{oname}",
+                    "unit": None,
+                    "from": oname,
+                    "to": target_name,
+                    "rank": 2,
                 })
 
         # Collect DOM/UI triggers from units that invoke external callees/globals so `restore_app`

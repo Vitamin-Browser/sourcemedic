@@ -1312,32 +1312,56 @@ export class StructuralRestorer {
 
     // Surface referenced mangled ESM imports into each cluster's `external_callees_to_name` (with
     // source stem, framework idiom hint and a call-site sample) so the model names imported helpers.
+    // Prioritize imports that lack any deterministic fallback (`idiom_hint` or `single_from_chunk`)
+    // so they are never pushed off the prompt slice by already-auto-hinted runtime helpers.
     const mangledImpByLocal = D();
     for (const m of listOr(own(prep, 'mangled_imports'))) if (isDict(m) && truthy(m.local)) put(mangledImpByLocal, pyStr(m.local), m);
-    if (truthy(mangledImpByLocal)) {
+    const decomposedOwners = listOr(own(prep, 'decomposed_owners')).filter((o) => isDict(o) && truthy(own(o, 'name')));
+    if (truthy(mangledImpByLocal) || decomposedOwners.length) {
       for (const pk of Object.values(packsByCid)) {
         const existingExt = [...listOr(own(pk, 'external_callees_to_name'))];
         const seenExt = new Set(existingExt.filter((e) => isDict(e) && truthy(own(e, 'emitted'))).map((e) => pyStr(e.emitted)));
-        const clusterRefs = [];
-        const seenRef = new Set();
+        const pkUids = new Set(listOr(own(pk, 'units')).map((u) => pyStr(own(u, 'unit_id'))));
+        const pkOuterRefs = new Set();
         for (const u of listOr(own(pk, 'units'))) {
           for (const ref of listOr(own(dictOr(own(u, 'identifiers')), 'outer_refs'))) {
             const rs = strOrEmpty(ref);
-            if (has(mangledImpByLocal, rs) && !seenExt.has(rs) && !seenRef.has(rs)) {
-              seenRef.add(rs);
-              clusterRefs.push(rs);
-            }
+            if (rs) pkOuterRefs.add(rs);
+          }
+        }
+        // Surface minified decomposed container owners (e.g. `var J = { mixins: [...], methods: {...} }`)
+        // in clusters containing their methods or referencing them so the model names them in `callee_hints`.
+        for (const owner of decomposedOwners) {
+          const oname = pyStr(owner.name);
+          if (seenExt.has(oname)) continue;
+          const touches = pkOuterRefs.has(oname) || listOr(own(owner, 'method_uids')).some((muid) => pkUids.has(pyStr(muid)));
+          if (!touches) continue;
+          seenExt.add(oname);
+          const item = { emitted: oname, kind: strOrEmpty(or(own(owner, 'kind'), 'container')) };
+          if (truthy(own(owner, 'snippet'))) item.usage = pyStr(owner.snippet);
+          existingExt.push(item);
+        }
+        const clusterRefs = [];
+        const seenRef = new Set();
+        for (const rs of pkOuterRefs) {
+          if (has(mangledImpByLocal, rs) && !seenExt.has(rs) && !seenRef.has(rs)) {
+            seenRef.add(rs);
+            clusterRefs.push(rs);
           }
         }
         if (clusterRefs.length) {
-          // Prioritize imports with syntactic idiom hints or usage samples.
-          const keyOf = (r) => [truthy(own(mangledImpByLocal[r], 'idiom_hint')) ? 0 : 1, truthy(own(mangledImpByLocal[r], 'usage_sample')) ? 0 : 1];
+          // Prioritize imports WITHOUT a deterministic auto-hint so they get prompt slots first.
+          const keyOf = (r) => {
+            const im = mangledImpByLocal[r];
+            const hasAuto = Boolean(truthy(own(im, 'idiom_hint')) || (truthy(own(im, 'single_from_chunk')) && truthy(own(im, 'clean_stem'))));
+            return [hasAuto ? 1 : 0, truthy(own(im, 'usage_sample')) ? 0 : 1, truthy(own(im, 'idiom_hint')) ? 0 : 1];
+          };
           clusterRefs.sort((x, y) => {
-            const [a0, a1] = keyOf(x);
-            const [b0, b1] = keyOf(y);
-            return (a0 - b0) || (a1 - b1) || pyCmp(x, y);
+            const [a0, a1, a2] = keyOf(x);
+            const [b0, b1, b2] = keyOf(y);
+            return (a0 - b0) || (a1 - b1) || (a2 - b2) || pyCmp(x, y);
           });
-          for (const r of clusterRefs.slice(0, 16)) {
+          for (const r of clusterRefs.slice(0, 24)) {
             const im = mangledImpByLocal[r];
             const item = { emitted: r, imported_from: own(im, 'source') ?? null };
             if (truthy(own(im, 'clean_stem'))) item.clean_stem = im.clean_stem;
@@ -1345,8 +1369,8 @@ export class StructuralRestorer {
             if (truthy(own(im, 'usage_sample'))) item.usage = im.usage_sample;
             existingExt.push(item);
           }
-          pk.external_callees_to_name = existingExt.slice(0, 24);
         }
+        if (existingExt.length) pk.external_callees_to_name = existingExt.slice(0, 24);
       }
     }
 
@@ -1423,6 +1447,12 @@ export class StructuralRestorer {
         const cands = nameToUids.get(emitted) || [];
         if (cands.length === 1) put(unitKnown, cands[0], entryRec);
         if (isTopLevelUnique(emitted)) put(knownConnected, emitted, entryRec);
+        // Pinned readable export aliases for decomposed/non-unit top-level bindings (e.g.
+        // `var l = new class { ... }(); export { l as addonDevManager };`).
+        if (!cands.length && truthy(own(rec, 'pinned')) && own(rec, 'kind') === 'export' && rec.restoredName !== emitted) {
+          const expKey = `exp|${emitted}`;
+          setdefault(symbolRenames, expKey, { key: expKey, unit: null, from: emitted, to: rec.restoredName, rank: 1 });
+        }
       }
     }
 
@@ -1759,7 +1789,7 @@ export class StructuralRestorer {
       const firstTiers = D();
       for (const [uid, a] of Object.entries(assessed)) put(firstTiers, uid, tierOf(a));
 
-      /** (all missed minified, leaked disambiguated ids, total minified bindings) for a unit. */
+      /** (all missed minified, leaked disambiguated ids, total minified bindings, missed top_binding) for a unit. */
       const missedMinified = (uid, a) => {
         const u = dictOr(own(byId, uid));
         const ids = dictOr(own(u, 'identifiers'));
@@ -1768,6 +1798,7 @@ export class StructuralRestorer {
         const missed = [];
         const leaked = [];
         let totalMin = 0;
+        let missedTop = false;
         const ownName = own(ids, 'own');
         if (truthy(ownName) && !pyStr(uid).includes('__top_') && (isMinifiedOrObf(pyStr(ownName)) || DISAMBIG_RE.test(pyStr(ownName)))) {
           totalMin += 1;
@@ -1777,6 +1808,7 @@ export class StructuralRestorer {
         for (const b of listOr(own(ids, 'ordered_bindings'))) {
           const bid = strOrEmpty(own(b, 'id'));
           if (!bid) continue;
+          if (truthy(own(b, 'protected'))) continue;
           if (truthy(own(b, 'unused')) && !allowUnusedU) continue;
           const isDis = DISAMBIG_RE.test(bid);
           if (isDis || isMinifiedOrObf(bid)) {
@@ -1784,10 +1816,11 @@ export class StructuralRestorer {
             if (!has(renamedOwn, bid) && !has(renamedLoc, bid)) {
               missed.push(bid);
               if (isDis) leaked.push(bid);
+              if (own(b, 'kind') === 'top_binding') missedTop = true;
             }
           }
         }
-        return [missed, leaked, totalMin];
+        return [missed, leaked, totalMin, missedTop];
       };
 
       // Repair: units whose rewrite was not kept OR that left minified / `_1` disambiguated bindings
@@ -1808,7 +1841,7 @@ export class StructuralRestorer {
           if (isGiantGapPass) {
             if (['proven', 'partial', 'names_only'].includes(tCur)) {
               const [missed, _leaked, totalMin] = missedMinified(uid, a);
-              if (totalMin >= 40 && missed.length >= 4) {
+              if (totalMin >= 20 && missed.length >= 1) {
                 weak.push(uid);
                 put(namingGaps, uid, missed);
               }
@@ -1820,9 +1853,9 @@ export class StructuralRestorer {
             continue;
           }
           if (tCur === 'proven') {
-            const [missed, leaked, totalMin] = missedMinified(uid, a);
+            const [missed, leaked, totalMin, missedTop] = missedMinified(uid, a);
             const nDone = renameCount(a);
-            if (leaked.length || (nDone === 0 && missed.length) || missed.length >= 4 || (missed.length >= 2 && totalMin > 0 && missed.length >= 0.25 * totalMin)) {
+            if (leaked.length || (nDone === 0 && missed.length) || missed.length >= 4 || (missed.length >= 1 && totalMin > 0 && missed.length >= 0.25 * totalMin) || missedTop) {
               weak.push(uid);
               put(namingGaps, uid, missed);
             }
@@ -2333,11 +2366,13 @@ export class StructuralRestorer {
       }
     }
 
+    const hasTopLevelUnit = (nm) => (nameToUids.get(nm) || []).some((uid) => strOrEmpty(own(dictOr(own(unitSpans, uid)), 'scope')).endsWith('::0'));
+
     // Safe local renames for mangled ESM import bindings using model `callee_hints` (rank 2) or
     // descriptive single-specifier chunk stems (rank 1).
     for (const impMeta of listOr(own(prep, 'mangled_imports'))) {
       const local = strOrEmpty(own(impMeta, 'local'));
-      if (!local || truthy(nameToUids.get(local))) continue;
+      if (!local || hasTopLevelUnit(local)) continue;
       let targetName = null;
       let targetRank = 1;
       const votes = listOr(own(calleeHintsStore, local));
@@ -2373,6 +2408,24 @@ export class StructuralRestorer {
           targetName = firstChar(targetName).toUpperCase() + restChars(targetName);
         }
         setdefault(symbolRenames, `imp|${local}`, { key: `imp|${local}`, unit: null, from: local, to: targetName, rank: targetRank });
+      }
+    }
+
+    // Apply model `callee_hints` to minified decomposed container owners (e.g. `var J = { ... }` in
+    // Vue SFCs or `var l = new class { ... }()` whose methods were decomposed into separate units).
+    for (const owner of decomposedOwners) {
+      const oname = strOrEmpty(own(owner, 'name'));
+      if (!oname || hasTopLevelUnit(oname)) continue;
+      const votes = listOr(own(calleeHintsStore, oname));
+      if (!votes.length) continue;
+      const voteCounts = new Map();
+      for (const v of votes) {
+        const cand = pyStrip(strOrEmpty(isDict(v) ? own(v, 'name') : v));
+        if (pyLen(cand) >= 3 && cand !== oname && IDENT_FULL_RE.test(cand)) voteCounts.set(cand, (voteCounts.get(cand) || 0) + 1);
+      }
+      if (voteCounts.size) {
+        const targetName = [...voteCounts].sort((x, y) => (y[1] - x[1]) || pyCmp(x[0], y[0]))[0][0];
+        setdefault(symbolRenames, `owner|${oname}`, { key: `owner|${oname}`, unit: null, from: oname, to: targetName, rank: 2 });
       }
     }
 

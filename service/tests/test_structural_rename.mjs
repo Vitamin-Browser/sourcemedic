@@ -1,6 +1,6 @@
 // What the structural restorer keeps from a model's rewrite, and what it tells the model.
 import assert from 'node:assert/strict';
-import { assessUnit, unitFeedback, applyProgramRenames, applyScopedRenames, checkWholeFile } from '../src/structural_rename.mjs';
+import { assessUnit, unitFeedback, applyProgramRenames, applyScopedRenames, checkWholeFile, extractUnitIdentifiers, applyUnitRenameManifest } from '../src/structural_rename.mjs';
 
 const orig = 'function a(b){if(!b)return 0;c.log(b.id);b.seen=!0;return b.id*2}';
 
@@ -1071,4 +1071,56 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.match(rMulti.files[0].code, /o\.nextScaleMode\(\)/);
   assert.match(rMulti.files[1].code, /nextScaleMode:\(\)=>s4/);
   console.log('PASS Harness-5: plain-object target names, hazard `${to}_` fallback, and Webpack 5 runtime site accounting');
+}
+
+{
+  // Harness-6:
+  // 1) applyUnitRenameManifest skips sloppy-mode Annex B block functions & protected bindings cleanly
+  //    instead of failing equivalence for the entire unit.
+  const sloppyBlockFn = [
+    'function v(a) {',
+    '  const e = a.slice();',
+    '  for (const c of e) {',
+    '    function n() { return c.id; }',
+    '    function o() { return n(); }',
+    '    o();',
+    '  }',
+    '}',
+  ].join('\n');
+  const idsSloppy = extractUnitIdentifiers(sloppyBlockFn);
+  const protIds = idsSloppy.ordered_bindings.filter((b) => b.protected).map((b) => b.id);
+  assert.deepEqual(protIds.sort(), ['n', 'o'], `expected sloppy block functions flagged protected, got ${JSON.stringify(protIds)}`);
+  const manSloppy = applyUnitRenameManifest(sloppyBlockFn, {
+    restored_name: 'renderTiles',
+    renames: { a: 'items', e: 'copy', c: 'tile', n: 'updateCard', o: 'updateBookmark' },
+  });
+  assert.equal(manSloppy.tier, 'proven', `manifest with sloppy block fn must stay proven: ${JSON.stringify(manSloppy)}`);
+  assert.equal(manSloppy.proof, 'exact');
+  assert.deepEqual(manSloppy.own_renames, { v: 'renderTiles' });
+  assert.deepEqual(manSloppy.local_renames, { a: 'items', e: 'copy', c: 'tile' });
+  assert.equal(manSloppy.rejected_names.n?.reason, 'sloppy_mode_alias');
+  assert.equal(manSloppy.rejected_names.o?.reason, 'sloppy_mode_alias');
+
+  // 2) Multi-binding top-level chunk applies `restored_name` to `ownName` when omitted from `renames`.
+  const multiTop = 'const e = [{ id: 1 }], t = document.querySelector("#tiles"), o = document.querySelector("#search");';
+  const manTop = applyUnitRenameManifest(multiTop, {
+    restored_name: 'records',
+    renames: { t: 'tileGrid', o: 'searchInput' },
+  });
+  assert.equal(manTop.tier, 'proven');
+  assert.deepEqual(manTop.own_renames, { e: 'records', t: 'tileGrid', o: 'searchInput' });
+  // Never reuse a name already claimed in `renames`.
+  const manTopDup = applyUnitRenameManifest(multiTop, {
+    restored_name: 'searchInput',
+    renames: { t: 'tileGrid', o: 'searchInput' },
+  });
+  assert.equal(manTopDup.own_renames.e, undefined);
+
+  // 3) `extractUnitIdentifiers` retains >48 outer_refs (up to 96) for giant components.
+  const manyRefs = Array.from({ length: 60 }, (_, i) => `imp${i}()`).join('; ');
+  const bigComp = `function BigComp() { ${manyRefs}; }`;
+  const bigIds = extractUnitIdentifiers(bigComp);
+  assert.equal(bigIds.outer_refs.length, 60, `expected all 60 outer_refs preserved, got ${bigIds.outer_refs.length}`);
+
+  console.log('PASS Harness-6: manifest sloppy/protected skip, multi-binding top restored_name fallback, and 96 outer_refs cap');
 }

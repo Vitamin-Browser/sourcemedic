@@ -87,4 +87,24 @@ const recovered = 'function total(item, quantity) {\n  return item.price * quant
   assert.equal(pairs.length, recovered.length);
   for (const [i, j] of pairs) assert.equal(recovered[i].kind, shipped[j].kind);
 }
+{
+  // Harness-6: lifted-to-shipped chain with `sameIdentifiers: true` never pairs short condition
+  // identifiers (`d`, `t`, `n`) with branch-body identifiers (`o`, `v`, `l`, `e`) across
+  // ternary/logical-AND -> `if (...) { ... }` lifting.
+  const shipped = 'r.addEventListener("click",()=>{d=!d,d?(o.value="",n.querySelector("button").click()):v()});';
+  const lifted = 'r.addEventListener("click", () => {\n  d = !d;\n  if (d) {\n    o.value = "";\n    n.querySelector("button").click();\n  } else {\n    v();\n  }\n});';
+  const recovered = 'shelf.addEventListener("click", () => {\n  reversed = !reversed;\n  if (reversed) {\n    search.value = "";\n    filters.querySelector("button").click();\n  } else {\n    renderTiles();\n  }\n});';
+  const { map, report } = buildShippedMap({
+    shipped,
+    file: 'notebook.js',
+    modules: [{ path: 'src/notebook.js', code: recovered }],
+    chain: [{ code: lifted, sameIdentifiers: true }],
+  });
+  assert.equal(report.ok, true);
+  const trace = new TraceMap(map);
+  const colO = shipped.indexOf('o.value');
+  const colV = shipped.indexOf('v()');
+  assert.equal(originalPositionFor(trace, { line: 1, column: colO }).name, 'search', 'o.value must map to search, not reversed');
+  assert.equal(originalPositionFor(trace, { line: 1, column: colV }).name, 'renderTiles', 'v() must map to renderTiles, not reversed');
+}
 console.log('source map tests passed');

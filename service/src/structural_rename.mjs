@@ -2062,6 +2062,8 @@ export function extractUnitIdentifiers(origCode) {
   const parsed = parseUnitCode(origCode);
   if (!parsed) return { own: null, params: [], locals: [], outer_refs: [], ordered_bindings: [] };
   const { ast, offset } = parsed;
+  const observed = protectedRenameBindings(ast);
+  const aliased = sloppyAliasedBindings(ast);
   let own = null;
   const params = [];
   const paramSet = new Set();
@@ -2139,7 +2141,13 @@ export function extractUnitIdentifiers(origCode) {
           if (!orderedSeen.has(b)) {
             orderedSeen.add(b);
             if (orderedBindings.length < 192) {
-              orderedBindings.push({ id: bname, kind: 'top_binding', hint: bindingHint(b, bname) });
+              const isProt = observed.has(b) || aliased.has(b);
+              orderedBindings.push({
+                id: bname,
+                kind: 'top_binding',
+                hint: bindingHint(b, bname),
+                ...(isProt ? { protected: true } : {}),
+              });
             }
           }
           if (!paramSet.has(bname) && !localSet.has(bname)) {
@@ -2167,6 +2175,7 @@ export function extractUnitIdentifiers(origCode) {
         orderedSeen.add(b);
         const kind = paramSet.has(name) || b.kind === 'param' ? 'param' : 'local';
         const unused = isUnreferencedSimpleParam(b);
+        const isProt = observed.has(b) || aliased.has(b);
         const existing = orderedBindings.find((x) => x.id === name);
         if (!existing && orderedBindings.length < 192) {
           orderedBindings.push({
@@ -2174,6 +2183,7 @@ export function extractUnitIdentifiers(origCode) {
             kind,
             hint: unused ? '(unused param — no body references)' : bindingHint(b, name),
             ...(unused ? { unused: true } : {}),
+            ...(isProt ? { protected: true } : {}),
           });
         } else if (existing && existing.unused && !unused) {
           delete existing.unused;
@@ -2191,7 +2201,7 @@ export function extractUnitIdentifiers(origCode) {
     own,
     params,
     locals: locals.slice(0, 192),
-    outer_refs: outerRefs.slice(0, 48),
+    outer_refs: outerRefs.slice(0, 96),
     ordered_bindings: orderedBindings,
   };
 }
@@ -2217,6 +2227,8 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
   const parsed = parseUnitCode(origCode);
   if (!parsed) return result;
   const { ast, wrapped, offset } = parsed;
+  const observed = protectedRenameBindings(ast);
+  const aliased = sloppyAliasedBindings(ast);
   let ownName = null;
   const progBindingNames = new Set();
   const freeRefs = new Set();
@@ -2278,11 +2290,20 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
   const restoredName = typeof manifest.restored_name === 'string' ? manifest.restored_name.trim() : '';
   const isSyntheticUnitName = /^__(?:top_\d+|entry__)$/.test(restoredName);
   const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
-  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && !isSyntheticUnitName && isUsableName(restoredName) && !isReadableGlobalVar(ownName)) {
-    // Map single-binding unit's `restored_name` -> `ownRenames[ownName]` unless `renames` explicitly
-    // targets `ownName` as a program binding (not a shadowed local), and never clobber readable
-    // cross-script top-level data globals (e.g. `const ARCHIVE = [...]`) or apply synthetic unit IDs.
-    if (!rawRenames[ownName] || (localBindingsByName.has(ownName) && !isTopBindingManifest)) ownRenames[ownName] = restoredName;
+  const claimedTargets = new Set(
+    Object.values(rawRenames).filter((v) => typeof v === 'string').map((v) => v.trim()).filter(Boolean),
+  );
+  if (ownName && restoredName && restoredName !== ownName && !isSyntheticUnitName && isUsableName(restoredName) && !isReadableGlobalVar(ownName)) {
+    if (progBindingNames.size === 1) {
+      // Map single-binding unit's `restored_name` -> `ownRenames[ownName]` unless `renames` explicitly
+      // targets `ownName` as a program binding (not a shadowed local), and never clobber readable
+      // cross-script top-level data globals (e.g. `const ARCHIVE = [...]`) or apply synthetic unit IDs.
+      if (!rawRenames[ownName] || (localBindingsByName.has(ownName) && !isTopBindingManifest)) ownRenames[ownName] = restoredName;
+    } else if (isTopBindingManifest && !rawRenames[ownName] && !claimedTargets.has(restoredName) && !progBindingNames.has(restoredName)) {
+      // Multi-binding top-level chunk (e.g. `const e = [...], t = ...`): if the model put the first
+      // binding's name in `restored_name` and omitted `ownName` from `renames`, apply it cleanly.
+      ownRenames[ownName] = restoredName;
+    }
   }
 
   for (const [k, v] of Object.entries(manifest.prop_renames || {})) {
@@ -2319,6 +2340,10 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
       if (freeRefs.has(to)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_global' }; continue; }
       let appliedAny = false;
       for (const b of locals) {
+        if (observed.has(b) || aliased.has(b)) {
+          rejectedNames[orig] = { proposed: to, reason: aliased.has(b) ? 'sloppy_mode_alias' : 'protected_binding' };
+          continue;
+        }
         if (!allowUnusedParamRenames && isUnreferencedSimpleParam(b) && !NEUTRAL_UNUSED_PARAM_RE.test(to)) {
           rejectedNames[orig] = { proposed: to, reason: 'unused_param_no_evidence' };
           continue;

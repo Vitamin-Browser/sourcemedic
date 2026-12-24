@@ -373,6 +373,53 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   `;
   const prepVue = await dispatch('structural-prepare', { code: vueObjCode, filename: 'comp.js', max_cluster_units: 4, max_cluster_chars: 3500 });
   assert.ok(Object.keys(prepVue.cluster_packs).length <= 2, `expected <=2 clusters for same-owner methods, got ${Object.keys(prepVue.cluster_packs).length}`);
+
+  // Harness-6:
+  // 1) Decomposed class/object container owner bindings (`var l = new class { ... }(); export { l as addonDevManager }`
+  //    and `var J = { methods: ... }`) get renamed cleanly via pinned export anchor / callee_hints.
+  const pad = '/* ' + 'x'.repeat(1500) + ' */';
+  const decomposedExportCode = [
+    'var l = new class {',
+    `  start(a) { ${pad} return a + 1; }`,
+    `  stop(b) { ${pad} return b + 2; }`,
+    '}();',
+    'export { l as addonDevManager };',
+  ].join('\n');
+  const prepDecomp = await dispatch('structural-prepare', { code: decomposedExportCode, filename: 'addons.js' });
+  assert.ok((prepDecomp.decomposed_owners || []).some((o) => o.name === 'l'), 'expected decomposed_owners to include l');
+  const noopClient = {
+    guidedDecoding: false,
+    async sampleJson() {
+      return [{ parsed: { units: {} }, tokens: 10, prompt_tokens: 10 }];
+    },
+  };
+  const rDecomp = new StructuralRestorer(noopClient, { maxRepairs: 0, maxRevisits: 1 });
+  const resDecomp = await rDecomp.restoreAsset(decomposedExportCode, { filename: 'addons.js' });
+  assert.equal(resDecomp.ok, true);
+  assert.ok(resDecomp.code.includes('addonDevManager = new class'), `expected decomposed exported owner l renamed to addonDevManager: ${resDecomp.code.slice(0, 200)}`);
+
+  // 2) Single missed minified binding out of 2 (50% >= 25%) triggers repair (e.g. `for (const e of ...)`)!
+  const loopUnitCode = 'function helper() { return 1; }\nfor (const e of new Set(interviews.map(t => t.topic))) topic.add(new Option(e, e));';
+  let loopCalls = 0;
+  const loopClient = {
+    guidedDecoding: false,
+    async sampleJson(opts) {
+      const txt = opts.messages[opts.messages.length - 1].content;
+      if (!txt.includes('__top_0')) {
+        return [{ parsed: { units: { helper: { restored_name: 'helper', code: 'function helper() { return 1; }' } } }, tokens: 20, prompt_tokens: 20 }];
+      }
+      loopCalls += 1;
+      if (loopCalls === 1) {
+        return [{ parsed: { units: { __top_0: { restored_name: 'populateTopics', renames: { t: 'interview' } } } }, tokens: 40, prompt_tokens: 40 }];
+      }
+      return [{ parsed: { units: { __top_0: { restored_name: 'populateTopics', renames: { e: 'subject', t: 'interview' } } } }, tokens: 40, prompt_tokens: 40 }];
+    },
+  };
+  const rLoop = new StructuralRestorer(loopClient, { maxRepairs: 1, maxRevisits: 1 });
+  const resLoop = await rLoop.restoreAsset(loopUnitCode, { filename: 'archive.js' });
+  assert.equal(resLoop.ok, true);
+  assert.ok(loopCalls >= 2, `expected repair call for 1/2 missed minified loop binding, got ${loopCalls}`);
+  assert.ok(resLoop.code.includes('const subject of'), `expected loop var e renamed to subject: ${resLoop.code}`);
 }
 
 console.log('PASS test_structural_restorer_guards.mjs');

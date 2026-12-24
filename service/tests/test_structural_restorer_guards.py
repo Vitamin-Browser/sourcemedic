@@ -500,6 +500,50 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertEqual(calls["n"], 3)
         self.assertTrue(out[0]["json_ok"])
 
+    def test_harness6_decomposed_owner_export_and_small_unit_repair(self) -> None:
+        pad = "/* " + ("x" * 1500) + " */"
+        decomposed_code = "\n".join([
+            "var l = new class {",
+            f"  start(a) {{ {pad} return a + 1; }}",
+            f"  stop(b) {{ {pad} return b + 2; }}",
+            "}();",
+            "export { l as addonDevManager };",
+        ])
+
+        class _NoopClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                return [{"parsed": {"units": {}}, "tokens": 10, "prompt_tokens": 10}]
+
+        restorer = StructuralRestorer(_NoopClient(), max_repairs=0, max_revisits=1)
+        res = restorer.restore_asset(decomposed_code, filename="addons.js")
+        self.assertTrue(res["ok"])
+        self.assertIn("addonDevManager = new class", res["code"])
+
+        # 1/2 missed minified binding (50% >= 25%) triggers repair in Python too
+        loop_code = "function helper() { return 1; }\nfor (const e of new Set(interviews.map(t => t.topic))) topic.add(new Option(e, e));"
+        calls = {"n": 0}
+
+        class _LoopClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                msgs = kwargs.get("messages") or []
+                txt = str(msgs[-1].get("content") or "") if msgs else ""
+                if "__top_0" not in txt:
+                    return [{"parsed": {"units": {"helper": {"restored_name": "helper", "code": "function helper() { return 1; }"}}}, "tokens": 20, "prompt_tokens": 20}]
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return [{"parsed": {"units": {"__top_0": {"restored_name": "populateTopics", "renames": {"t": "interview"}}}}, "tokens": 40, "prompt_tokens": 40}]
+                return [{"parsed": {"units": {"__top_0": {"restored_name": "populateTopics", "renames": {"e": "subject", "t": "interview"}}}}, "tokens": 40, "prompt_tokens": 40}]
+
+        r_loop = StructuralRestorer(_LoopClient(), max_repairs=1, max_revisits=1)
+        res_loop = r_loop.restore_asset(loop_code, filename="archive.js")
+        self.assertTrue(res_loop["ok"])
+        self.assertGreaterEqual(calls["n"], 2)
+        self.assertIn("const subject of", res_loop["code"])
+
 
 if __name__ == "__main__":
     unittest.main()

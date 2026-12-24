@@ -88,19 +88,28 @@ function identifierStats(tokens) {
  *   anchoring, while inside Myers gaps any `I` / `I:name` identifier matches any other `I` / `I:name`
  *   so renaming `n` -> `className` still aligns cleanly even when `className` exists elsewhere!
  */
-function keysFor(tokens, otherIds) {
+function keysFor(tokens, otherIds, sameIdentifiers = false) {
   return tokens.map((t, idx) => {
     if (t.kind === 'id') {
       const prev = idx > 0 ? tokens[idx - 1] : null;
       const isProp = prev && prev.kind === 'punct' && (prev.value === '.' || prev.value === '?.');
       if (isProp) return `P:${t.value}`;
+      if (sameIdentifiers) {
+        let val = t.value;
+        if (!otherIds.has(val)) {
+          const m = /^(.+)_\d+$/.exec(val);
+          if (m && otherIds.has(m[1])) val = m[1];
+        }
+        return `I:${val}`;
+      }
       return t.value.length >= 3 && otherIds.has(t.value) ? `I:${t.value}` : 'I';
     }
     return `${t.kind}:${t.value}`;
   });
 }
 
-function sameAlignmentKey(a, b) {
+function sameAlignmentKey(a, b, sameIdentifiers = false) {
+  if (sameIdentifiers) return a === b;
   return a === b || (a[0] === 'I' && b[0] === 'I') || (a[0] === 'P' && b[0] === 'P');
 }
 
@@ -148,35 +157,35 @@ function uniqueAnchors(ka, a0, a1, kb, b0, b1) {
 }
 
 /** The longest common subsequence from its table: `n * m` cells of 2 bytes, whatever the difference. */
-function commonSubsequence(ka, a0, n, kb, b0, m, out) {
+function commonSubsequence(ka, a0, n, kb, b0, m, out, sameIdentifiers = false) {
   const w = m + 1;
   const best = new Uint16Array((n + 1) * w); // of the suffixes from (i, j); at most min(n, m) <= 2000
   for (let i = n - 1; i >= 0; i--) {
     for (let j = m - 1; j >= 0; j--) {
-      best[i * w + j] = sameAlignmentKey(ka[a0 + i], kb[b0 + j]) ? best[(i + 1) * w + j + 1] + 1
+      best[i * w + j] = sameAlignmentKey(ka[a0 + i], kb[b0 + j], sameIdentifiers) ? best[(i + 1) * w + j + 1] + 1
         : Math.max(best[(i + 1) * w + j], best[i * w + j + 1]);
     }
   }
   for (let i = 0, j = 0; i < n && j < m;) {
-    if (sameAlignmentKey(ka[a0 + i], kb[b0 + j])) out.push([a0 + i++, b0 + j++]);
+    if (sameAlignmentKey(ka[a0 + i], kb[b0 + j], sameIdentifiers)) out.push([a0 + i++, b0 + j++]);
     else if (best[(i + 1) * w + j] >= best[i * w + j + 1]) i++;
     else j++;
   }
 }
 
-function myers(ka, a0, a1, kb, b0, b1, out) {
+function myers(ka, a0, a1, kb, b0, b1, out, sameIdentifiers = false) {
   const n = a1 - a0;
   const m = b1 - b0;
   if (!n || !m) return;
   if (n * m > MAX_MYERS_COST) {
     // Too large to diff exactly: pair the common prefix and suffix only.
     let i = 0;
-    while (i < n && i < m && sameAlignmentKey(ka[a0 + i], kb[b0 + i])) { out.push([a0 + i, b0 + i]); i++; }
+    while (i < n && i < m && sameAlignmentKey(ka[a0 + i], kb[b0 + i], sameIdentifiers)) { out.push([a0 + i, b0 + i]); i++; }
     let k = 0;
-    while (k < n - i && k < m - i && sameAlignmentKey(ka[a1 - 1 - k], kb[b1 - 1 - k])) { out.push([a1 - 1 - k, b1 - 1 - k]); k++; }
+    while (k < n - i && k < m - i && sameAlignmentKey(ka[a1 - 1 - k], kb[b1 - 1 - k], sameIdentifiers)) { out.push([a1 - 1 - k, b1 - 1 - k]); k++; }
     return;
   }
-  if (n + m > MAX_MYERS_TOKENS) { commonSubsequence(ka, a0, n, kb, b0, m, out); return; }
+  if (n + m > MAX_MYERS_TOKENS) { commonSubsequence(ka, a0, n, kb, b0, m, out, sameIdentifiers); return; }
   const max = n + m;
   const offset = max;
   let v = new Int32Array(2 * max + 2);
@@ -187,7 +196,7 @@ function myers(ka, a0, a1, kb, b0, b1, out) {
     for (let k = -d; k <= d; k += 2) {
       let x = (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) ? v[offset + k + 1] : v[offset + k - 1] + 1;
       let y = x - k;
-      while (x < n && y < m && sameAlignmentKey(ka[a0 + x], kb[b0 + y])) { x++; y++; }
+      while (x < n && y < m && sameAlignmentKey(ka[a0 + x], kb[b0 + y], sameIdentifiers)) { x++; y++; }
       v[offset + k] = x;
       if (x >= n && y >= m) { found = d; break; }
     }
@@ -210,22 +219,22 @@ function myers(ka, a0, a1, kb, b0, b1, out) {
   for (let i = local.length - 1; i >= 0; i--) out.push(local[i]);
 }
 
-function alignRange(ka, a0, a1, kb, b0, b1, out, depth) {
+function alignRange(ka, a0, a1, kb, b0, b1, out, depth, sameIdentifiers = false) {
   if (a0 >= a1 || b0 >= b1) return;
   const anchors = depth < 12 ? uniqueAnchors(ka, a0, a1, kb, b0, b1) : [];
   if (!anchors.length) {
-    myers(ka, a0, a1, kb, b0, b1, out);
+    myers(ka, a0, a1, kb, b0, b1, out, sameIdentifiers);
     return;
   }
   let pa = a0;
   let pb = b0;
   for (const [i, j] of anchors) {
-    alignRange(ka, pa, i, kb, pb, j, out, depth + 1);
+    alignRange(ka, pa, i, kb, pb, j, out, depth + 1, sameIdentifiers);
     out.push([i, j]);
     pa = i + 1;
     pb = j + 1;
   }
-  alignRange(ka, pa, a1, kb, pb, b1, out, depth + 1);
+  alignRange(ka, pa, a1, kb, pb, b1, out, depth + 1, sameIdentifiers);
 }
 
 /**
@@ -233,15 +242,15 @@ function alignRange(ka, a0, a1, kb, b0, b1, out, depth) {
  * pairs in increasing order. The recovered code may cover only part of the shipped code (one
  * module of a bundle): unmatched shipped regions are simply skipped.
  */
-export function alignTokens(recoveredTokens, shippedTokens) {
+export function alignTokens(recoveredTokens, shippedTokens, { sameIdentifiers = false } = {}) {
   const recIds = identifierStats(recoveredTokens);
   const shipIds = identifierStats(shippedTokens);
-  const ka = keysFor(recoveredTokens, shipIds);
-  const kb = keysFor(shippedTokens, recIds);
+  const ka = keysFor(recoveredTokens, shipIds, sameIdentifiers);
+  const kb = keysFor(shippedTokens, recIds, sameIdentifiers);
   const anchors = uniqueAnchors(ka, 0, ka.length, kb, 0, kb.length);
   const out = [];
   if (!anchors.length) {
-    alignRange(ka, 0, ka.length, kb, 0, kb.length, out, 0);
+    alignRange(ka, 0, ka.length, kb, 0, kb.length, out, 0, sameIdentifiers);
   } else {
     // Bound the unanchored head and tail so a module does not smear across the whole bundle.
     const [fa, fb] = anchors[0];
@@ -251,15 +260,16 @@ export function alignTokens(recoveredTokens, shippedTokens) {
     let pa = 0;
     let pb = headB;
     for (const [i, j] of anchors) {
-      alignRange(ka, pa, i, kb, pb, j, out, 1);
+      alignRange(ka, pa, i, kb, pb, j, out, 1, sameIdentifiers);
       out.push([i, j]);
       pa = i + 1;
       pb = j + 1;
     }
-    alignRange(ka, pa, ka.length, kb, pb, tailB, out, 1);
+    alignRange(ka, pa, ka.length, kb, pb, tailB, out, 1, sameIdentifiers);
   }
   out.sort((x, y) => x[0] - y[0]);
-  const kept = out.filter(([i, j]) => ka[i] === kb[j] || (recoveredTokens[i].kind === 'id' && shippedTokens[j].kind === 'id'));
+  const kept = out.filter(([i, j]) => ka[i] === kb[j] || (!sameIdentifiers && recoveredTokens[i].kind === 'id' && shippedTokens[j].kind === 'id'));
+  if (sameIdentifiers) return kept;
   // A renamed identifier is only trusted next to a matching non-identifier token on either side
   // (`function a(` / `function total(`); otherwise a decoded call such as `_0x12(0x1a)` could be
   // paired with an unrelated identifier.
@@ -319,12 +329,12 @@ export function pairsFromMap(map, fromTokens, toTokens) {
  * ends at an intermediate text (deobfuscated or unbundled code), it is composed with an alignment
  * of that intermediate to the shipped code. Without a map the recovered code is aligned directly.
  */
-export function pairWithShipped(recTokens, shipTokens, shipped, map, chainTarget = null) {
+export function pairWithShipped(recTokens, shipTokens, shipped, map, chainTarget = null, { sameIdentifiers = false } = {}) {
   const content = map?.sourcesContent?.length === 1 ? map.sourcesContent[0] : null;
   if (content != null) {
     if (content === shipped) {
       // Exact pairs first; tokens the map leaves out are filled by alignment between them.
-      return { pairs: mergeMonotone(pairsFromMap(map, recTokens, shipTokens), alignTokens(recTokens, shipTokens)), method: 'exact' };
+      return { pairs: mergeMonotone(pairsFromMap(map, recTokens, shipTokens), alignTokens(recTokens, shipTokens, { sameIdentifiers })), method: 'exact' };
     }
     const midTokens = lexJs(content);
     if (midTokens) {
@@ -372,7 +382,7 @@ export function pairWithShipped(recTokens, shipTokens, shipped, map, chainTarget
     }
     return { pairs: mergeMonotone(pairs, alignTokens(recTokens, shipTokens)), method: 'composed' };
   }
-  return { pairs: alignTokens(recTokens, shipTokens), method: 'aligned' };
+  return { pairs: alignTokens(recTokens, shipTokens, { sameIdentifiers }), method: 'aligned' };
 }
 
 function buildChainTarget(shipTokens, shipped, chain = []) {
@@ -381,13 +391,13 @@ function buildChainTarget(shipTokens, shipped, chain = []) {
   const last = hops[hops.length - 1];
   let curTokens = lexJs(last.code);
   if (!curTokens?.length) return null;
-  let toShip = new Map(pairWithShipped(curTokens, shipTokens, shipped, last.map || null).pairs);
+  let toShip = new Map(pairWithShipped(curTokens, shipTokens, shipped, last.map || null, null, { sameIdentifiers: Boolean(last.sameIdentifiers) }).pairs);
   for (let h = hops.length - 2; h >= 0; h--) {
     const prevTokens = lexJs(hops[h].code);
     if (!prevTokens?.length) return null;
     const prevToCur = hops[h].map
-      ? pairWithShipped(prevTokens, curTokens, hops[h + 1].code, hops[h].map).pairs
-      : alignTokens(prevTokens, curTokens);
+      ? pairWithShipped(prevTokens, curTokens, hops[h + 1].code, hops[h].map, null, { sameIdentifiers: Boolean(hops[h].sameIdentifiers) }).pairs
+      : alignTokens(prevTokens, curTokens, { sameIdentifiers: Boolean(hops[h].sameIdentifiers) });
     const next = new Map();
     for (const [pi, ci] of prevToCur) {
       const si = toShip.get(ci);

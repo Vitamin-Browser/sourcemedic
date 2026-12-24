@@ -998,6 +998,33 @@ export async function dispatch(method, params = {}) {
         }
       }
 
+      const decomposedOwnersMap = new Map();
+      for (const u of engine.units.values()) {
+        if (!u.ownerName || !looksMinifiedBinding(u.ownerName)) continue;
+        if (engine.byName.has(u.ownerName)) continue;
+        let rec = decomposedOwnersMap.get(u.ownerName);
+        if (!rec) {
+          const scopeMap = engine.enclosingBindings.get(u.scopeKey) || engine.enclosingBindings.get(`${filename}::0`);
+          let snippet = scopeMap?.get(u.ownerName)?.snippet || '';
+          if (!snippet && Number.isInteger(u.start)) {
+            const winStart = Math.max(0, u.start - 220);
+            const rawWin = liftedCode.slice(winStart, u.start + 60);
+            const rx = new RegExp(`(?:var|let|const|class)\\s+${u.ownerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[\\s\\S]{0,180}`);
+            const m = rx.exec(rawWin);
+            if (m) snippet = m[0].replace(/\s+/g, ' ').trim().slice(0, 140);
+          }
+          rec = {
+            name: u.ownerName,
+            kind: u.wrapperKind === 'class_method' ? 'class_container' : 'object_container',
+            ...(snippet ? { snippet } : {}),
+            method_uids: [],
+          };
+          decomposedOwnersMap.set(u.ownerName, rec);
+        }
+        rec.method_uids.push(u.id);
+      }
+      const decomposedOwners = [...decomposedOwnersMap.values()];
+
       return {
         ok: true,
         deobfuscated,
@@ -1023,6 +1050,7 @@ export async function dispatch(method, params = {}) {
         library_files: libraryFiles,
         export_names: prop.partition.exportNames || {},
         mangled_imports: typeof engine.getMangledImports === 'function' ? engine.getMangledImports() : [],
+        ...(decomposedOwners.length ? { decomposed_owners: decomposedOwners } : {}),
         known_stats: known.stats ? { ...known.stats, prior_units: priorUnits, nested_named: Object.keys(knownNames).length } : null,
       };
     }
@@ -1574,12 +1602,12 @@ function finishAssembly(params, prepared, propertyEdits, props) {
   const deobfCode = typeof params.deobf_code === 'string' && params.deobf_code ? params.deobf_code : null;
   const deobfMap = params.deobf_map && typeof params.deobf_map === 'object' ? params.deobf_map : null;
   if (liftedForChain && liftedForChain !== shipped && liftedForChain !== deobfCode) {
-    mapChain.push({ code: liftedForChain });
+    mapChain.push({ code: liftedForChain, sameIdentifiers: true });
   }
   if (deobfCode && deobfMap) {
     mapChain.push({ code: deobfCode, map: deobfMap });
   } else if (liftedForChain && liftedForChain !== shipped && !mapChain.length) {
-    mapChain.push({ code: liftedForChain });
+    mapChain.push({ code: liftedForChain, sameIdentifiers: true });
   }
 
   const built = buildShippedMap({
