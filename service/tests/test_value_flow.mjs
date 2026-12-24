@@ -384,40 +384,9 @@ console.log('PASS strings compiled as code protect the bindings they can see');
   console.log('PASS Harness-5: plainObject classification and Webpack 5 runtime helper site accounting');
 }
 
-// Harness-7: Self-recursive small FunctionDeclaration / named FunctionExpression cloning + Function.toString
+// Harness-7: Function.toString / Function.length / Function.name false globalCode(null) fix
 {
-  // 1. Small self-recursive FunctionDeclaration must resolve its own binding in the enclosing scope
-  // rather than an empty per-clone slot (which previously marked recursive calls unknown and escaped args).
-  const recDecl = 'function e(b,d,...a){return{tagName:b,F:d||{},children:a}}function k(b){var d=b.tagName;for(let a of b.children||[])k(a);return d}var x=e("div",null,e("span",null,"hi"));k(x)';
-  const recDeclFams = analyzeValueFlow(parse(recDecl)).keyFamilies();
-  assert.equal(recDeclFams.find((f) => f.key === 'F')?.reason, null, 'self-recursive FunctionDeclaration must not falsely escape F');
-  assert.equal(recDeclFams.find((f) => f.key === 'tagName')?.reason, null, 'tagName must stay safe');
-  assert.equal(recDeclFams.find((f) => f.key === 'children')?.reason, null, 'children must stay safe');
-
-  // Soundness: if the self-recursive FunctionDeclaration genuinely escapes its argument, F stays pinned.
-  const recDeclEsc = 'function e(b,d,...a){return{tagName:b,F:d||{},children:a}}function k(b){window.out=b;var d=b.tagName;for(let a of b.children||[])k(a);return d}var x=e("div",null,e("span",null,"hi"));k(x)';
-  assert.equal(analyzeValueFlow(parse(recDeclEsc)).keyFamilies().find((f) => f.key === 'F')?.reason, 'object_escapes');
-
-  // Nested self-recursive FunctionDeclaration inside an outer cloned helper.
-  const nestedRecDecl = 'function wrap(root){function k(b){var d=b.tagName;for(let a of b.children||[])k(a);return d}return k(root)}function e(b,d,...a){return{tagName:b,F:d||{},children:a}}wrap(e("div",null,e("span",null,"hi")));wrap(e("p",null,"ok"));';
-  assert.equal(analyzeValueFlow(parse(nestedRecDecl)).keyFamilies().find((f) => f.key === 'F')?.reason, null);
-
-  // 2. Named recursive FunctionExpression clone must bind its own id inside the clone.
-  const recExpr = 'function e(b,d,...a){return{tagName:b,F:d||{},children:a}}const k=function walk(b){var d=b.tagName;for(let a of b.children||[])walk(a);return d};var x=e("div",null,e("span",null,"hi"));k(x)';
-  const recExprFams = analyzeValueFlow(parse(recExpr)).keyFamilies();
-  assert.equal(recExprFams.find((f) => f.key === 'F')?.reason, null, 'named recursive FunctionExpression clone must not falsely escape F');
-  assert.equal(recExprFams.find((f) => f.key === 'tagName')?.reason, null);
-  assert.equal(recExprFams.find((f) => f.key === 'children')?.reason, null);
-
-  // Soundness: named recursive FunctionExpression that escapes its argument stays pinned.
-  const recExprEsc = 'function e(b,d,...a){return{tagName:b,F:d||{},children:a}}const k=function walk(b){send(b);var d=b.tagName;for(let a of b.children||[])walk(a);return d};var x=e("div",null,e("span",null,"hi"));k(x)';
-  assert.equal(analyzeValueFlow(parse(recExprEsc)).keyFamilies().find((f) => f.key === 'F')?.reason, 'object_escapes');
-
-  // Parameter shadowing a FunctionExpression's own name must not be polluted by the function binding.
-  const shadowedExpr = 'const k=function walk(walk){return walk.h};console.log(k({h:1}));';
-  assert.equal(analyzeValueFlow(parse(shadowedExpr)).keyVerdicts().get('h'), null);
-
-  // 3. Function.toString.call(r) / Function.toString / Function.length / Function.name must NOT trigger globalCode(null),
+  // Function.toString.call(r) / Function.toString / Function.length / Function.name must NOT trigger globalCode(null),
   // while properly recording stringified targets; Function.call/apply/bind and ALL eval.* MUST still set reachesGlobals=true.
   assert.equal(verdict('var r={h:1};Function.toString.call(r);console.log(r.h)'), null);
   assert.equal(verdict('var r={h:1};Function.toString.apply(r);console.log(r.h)'), null);
@@ -452,5 +421,5 @@ console.log('PASS strings compiled as code protect the bindings they can see');
     assert.equal(verdict(dangerous), 'object_escapes', `expected dangerous pattern to escape globals: ${dangerous}`);
     assert.ok(protectedNames(dangerous).names.split(',').includes('r'), `expected top-level r protected for: ${dangerous}`);
   }
-  console.log('PASS Harness-7: self-recursive clone bindings and Function.toString precision/safety');
+  console.log('PASS Harness-7: Function.toString precision/safety');
 }

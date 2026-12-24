@@ -80,23 +80,8 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   let curCtx = null;
   let clones = 0;
   const ctxOf = (n) => { for (let c = curCtx; c; c = c.parent) if (n.start >= c.root.start && n.end <= c.root.end) return c; return null; };
-  // A FunctionDeclaration or ClassDeclaration binds its name in its enclosing scope, even though
-  // its identifier lies inside `[node.start, node.end]`. Skip the function/class's own clone
-  // context so self-recursive references resolve to the enclosing binding instead of an empty
-  // per-clone slot.
-  const ctxOfBinding = (binding) => {
-    const n = binding.identifier;
-    if (n.start == null) return null;
-    const declOutside = binding.path?.isFunctionDeclaration() || binding.path?.isClassDeclaration();
-    for (let c = curCtx; c; c = c.parent) {
-      if (declOutside && c.root === binding.path.node) continue;
-      if (n.start >= c.root.start && n.end <= c.root.end) return c;
-    }
-    return null;
-  };
   const withCtx = (ctx, fn) => { const saved = curCtx; curCtx = ctx; try { return fn(); } finally { curCtx = saved; } };
   const inCtx = (n, base, field) => { const c = n.start == null ? null : ctxOf(n); return c ? c[field] : base; };
-  const inCtxBinding = (binding, base, field) => { const c = ctxOfBinding(binding); return c ? c[field] : base; };
   const bindingNode = new Map();
   const node = () => { const n = nextNode++; pts[n] = new Set(); return n; };
 
@@ -801,14 +786,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   }
 
   const varNode = (binding) => {
-    const table = inCtxBinding(binding, bindingNode, 'bindings');
+    const table = inCtx(binding.identifier, bindingNode, 'bindings');
     let n = table.get(binding);
     if (n === undefined) { n = node(); table.set(binding, n); }
     return n;
   };
   const varNodeVer = (binding, ver) => {
     if (!ver) return varNode(binding);
-    const outer = inCtxBinding(binding, slotNodeTables, 'slotBindings');
+    const outer = inCtx(binding.identifier, slotNodeTables, 'slotBindings');
     let vm = outer.get(binding);
     if (!vm) { vm = new Map(); outer.set(binding, vm); }
     let n = vm.get(ver);
@@ -1218,10 +1203,6 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const f = functionOf(fnPath);
     if (f.declared) return;
     f.declared = true;
-    if (fnPath.isFunctionExpression() && fnPath.node.id) {
-      const idB = fnPath.scope.getOwnBinding(fnPath.node.id.name);
-      if (idB && idB.path === fnPath) add(varNode(idB), f);
-    }
     fnPath.get('params').forEach((param, i) => {
       if (param.isRestElement()) {
         const rest = alloc('array', param.node);
