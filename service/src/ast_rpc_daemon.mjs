@@ -57,10 +57,47 @@ function safeParseAst(code) {
 function looksMinifiedBinding(name) {
   return typeof name === 'string' && (
     name.length <= 2
+    || /^[A-Za-z_$][A-Za-z0-9_$]{0,2}_[0-9]+$/.test(name)
     || /^_0x[0-9a-f]{3,}$/i.test(name)
     || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name)
     || /^[a-z0-9_]+_0x[0-9a-f]{3,}$/i.test(name)
   );
+}
+
+function collectStatementBindingNames(node) {
+  const names = new Set();
+  const addPattern = (p) => {
+    if (!p) return;
+    if (p.type === 'Identifier') { names.add(p.name); return; }
+    if (p.type === 'AssignmentPattern') { addPattern(p.left); return; }
+    if (p.type === 'RestElement') { addPattern(p.argument); return; }
+    if (p.type === 'ArrayPattern') { for (const el of p.elements || []) addPattern(el); return; }
+    if (p.type === 'ObjectPattern') { for (const pr of p.properties || []) addPattern(pr.type === 'RestElement' ? pr.argument : pr.value); }
+  };
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (n.type === 'VariableDeclarator') addPattern(n.id);
+    else if (n.type === 'CatchClause' && n.param) addPattern(n.param);
+    else if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
+      if (n.id?.type === 'Identifier') names.add(n.id.name);
+    } else if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration') {
+      if (n.id?.type === 'Identifier') names.add(n.id.name);
+      for (const p of n.params || []) addPattern(p);
+    }
+    for (const k of VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      if (Array.isArray(v)) { for (const c of v) walk(c); }
+      else if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(node);
+  return names;
+}
+
+function setsOverlap(a, b) {
+  if (!a || !b || !a.size || !b.size) return false;
+  for (const x of b) if (a.has(x)) return true;
+  return false;
 }
 
 function statementHasMinifiedBinding(node) {
@@ -200,27 +237,29 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
             if (overlapsCovered(d.start, d.end)) continue;
             if (d.end - d.start > maxUnitChars) continue;
             if (!statementHasMinifiedBinding(d)) continue;
-            decls.push({ start: d.start, end: d.end });
+            decls.push({ start: d.start, end: d.end, boundNames: collectStatementBindingNames(d) });
           }
           let dcur = null;
           for (const dq of decls) {
             if (dcur) {
               const gap = liftedCode.slice(dcur.end, dq.start);
               const onlyCommaWs = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*,(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
-              if (onlyCommaWs && (dq.end - dcur.start) <= maxUnitChars && !overlapsCovered(dcur.start, dq.end)) {
+              if (onlyCommaWs && (dq.end - dcur.start) <= maxUnitChars && !overlapsCovered(dcur.start, dq.end)
+                  && !setsOverlap(dcur.boundNames, dq.boundNames)) {
                 dcur.end = dq.end;
+                for (const nm of dq.boundNames) dcur.boundNames.add(nm);
                 continue;
               }
               chunks.push(dcur);
             }
-            dcur = { start: dq.start, end: dq.end, wrapperKind: 'var_declarators', varKind: stmt.kind || 'var' };
+            dcur = { start: dq.start, end: dq.end, boundNames: new Set(dq.boundNames), wrapperKind: 'var_declarators', varKind: stmt.kind || 'var' };
           }
           if (dcur) chunks.push(dcur);
         }
         continue;
       }
       if (!statementHasMinifiedBinding(stmt)) continue;
-      qualifying.push({ start: stmt.start, end: stmt.end });
+      qualifying.push({ start: stmt.start, end: stmt.end, boundNames: collectStatementBindingNames(stmt) });
     }
     if (!qualifying.length) continue;
 
@@ -229,13 +268,15 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
       if (cur) {
         const gap = liftedCode.slice(cur.end, q.start);
         const onlyWsOrComments = /^(\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*$/.test(gap);
-        if (onlyWsOrComments && (q.end - cur.start) <= maxUnitChars && !overlapsCovered(cur.start, q.end)) {
+        if (onlyWsOrComments && (q.end - cur.start) <= maxUnitChars && !overlapsCovered(cur.start, q.end)
+            && !setsOverlap(cur.boundNames, q.boundNames)) {
           cur.end = q.end;
+          for (const nm of q.boundNames) cur.boundNames.add(nm);
           continue;
         }
         chunks.push(cur);
       }
-      cur = { start: q.start, end: q.end };
+      cur = { start: q.start, end: q.end, boundNames: new Set(q.boundNames) };
     }
     if (cur) chunks.push(cur);
   }

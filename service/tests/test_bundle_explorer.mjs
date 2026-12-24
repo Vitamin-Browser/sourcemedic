@@ -252,3 +252,78 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   );
   console.log('PASS Upgrade 3.1: array iteration methods & nested callback declarators do not drop top-level event listeners');
 }
+
+// Harness-4 (Upgrades 4.2 + 4.3): top-level callback disambiguation, disjoint-binding `__top_*` chunking,
+// and `looksMinifiedBinding` recovery for disambiguated `_1` bindings.
+{
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+
+  // 1. Volunteer-style top-level data + `.map((e, t) => e.map(([e, a, n, i], o) => ...))` shadowing top-level names:
+  // must split conflicting statements and disambiguate inner `e`/`n`/`i` so EVERY binding has a unique ID.
+  const volunteerLike = [
+    'const e = ["Mon", "Tue"];',
+    'const t = ["Rider", "Sorter"];',
+    'const n = [[[0, 1, "bakery", "08:00"]]];',
+    'const i = n.map((e, t) => e.map(([e, a, n, i], o) => ({ id: `${t}-${o}`, day: e, role: a, place: n, start: i })));',
+    'const a = { bakery: "Main St" };',
+    'let o = false;',
+    'function render(x) { return i.length + x; }',
+    'console.log(e, t, render(0), a, o);',
+  ].join('\n');
+  const prepV = await dispatch('structural-prepare', { code: volunteerLike, filename: 'vol.js' });
+  const topV = Object.values(prepV.unit_spans).filter((sp) => sp.id.includes('__top_'));
+  assert.ok(topV.length >= 3, `expected volunteer-style conflicting statements split into >=3 __top_* units, got ${topV.length}`);
+  const mapUnit = topV.find((sp) => sp.code.includes('n.map('));
+  assert.ok(mapUnit, 'expected dedicated __top_* unit for n.map(...) declarator');
+  assert.ok(!mapUnit.code.includes('["Mon"'), 'n.map(...) unit must not be merged with conflicting top-level `const e = [...]`');
+  assert.ok(!mapUnit.code.includes('let o = false'), 'n.map(...) unit must not be merged with conflicting top-level `let o = false`');
+  // Every ordered binding in the n.map(...) unit must be distinct and cover all 8 bindings (i, e, t, e_1, a, n_1, i_1, o).
+  const mapPackUnit = prepV.cluster_packs.flatMap((p) => p.units || []).find((u) => u.unit_id === mapUnit.id);
+  const mapOrdIds = (mapPackUnit?.identifiers?.ordered_bindings || []).map((b) => b.id);
+  assert.equal(mapOrdIds.length, 8, `expected all 8 bindings uniquely exposed in n.map unit, got ${JSON.stringify(mapOrdIds)}`);
+  assert.equal(new Set(mapOrdIds).size, 8, `expected zero duplicate binding IDs in n.map unit: ${JSON.stringify(mapOrdIds)}`);
+
+  // 2. Timing-style semicolon-separated top-level addEventListener handlers reusing `e`/`t` with different roles
+  // must split into separate `__top_*` units so flat `rename_manifest` never forces `t` to share one name across handlers.
+  const listenersLike = [
+    'function openEdit(x) { return x; }',
+    'document.getElementById("crossings").addEventListener("click", (e) => { const t = e.target.closest("[data-edit]"); if (t) openEdit(t.dataset.edit); });',
+    'document.getElementById("edit-form").addEventListener("submit", (t) => { t.preventDefault(); const e = items.find((i) => i.id === cur); save(e); });',
+    'document.getElementById("toggle-void").addEventListener("click", () => { const t = items.find((i) => i.id === cur); t.voided = !t.voided; });',
+  ].join('\n');
+  const prepT = await dispatch('structural-prepare', { code: listenersLike, filename: 'timing.js' });
+  const topT = Object.values(prepT.unit_spans).filter((sp) => sp.id.includes('__top_'));
+  assert.equal(topT.length, 3, `expected 3 colliding addEventListener statements split into 3 __top_* units, got ${topT.length}`);
+
+  // 3. Obfuscated `_0x...` listeners with disjoint binding names MUST stay grouped in one `__top_*` chunk (preserving +11pp obfuscated wins).
+  const obfListeners = [
+    'function use(_0x999999) { return _0x999999; }',
+    'document.getElementById("a").addEventListener("click", (_0x111111) => { const _0x222222 = _0x111111.target; use(_0x222222); });',
+    'document.getElementById("b").addEventListener("click", (_0x333333) => { const _0x444444 = _0x333333.target; use(_0x444444); });',
+  ].join('\n');
+  const prepO = await dispatch('structural-prepare', { code: obfListeners, filename: 'obf.js' });
+  const topO = Object.values(prepO.unit_spans).filter((sp) => sp.id.includes('__top_'));
+  assert.equal(topO.length, 1, `expected disjoint obfuscated listeners to stay merged into 1 __top_* unit, got ${topO.length}`);
+
+  // 4. `looksMinifiedBinding` recovers top-level statements whose only local bindings were disambiguated (`e_1`, `t_1`).
+  const disambigOnly = [
+    '(() => {',
+    '  function select(k) { return k; }',
+    '  const t = document.getElementById("btn-play");',
+    '  const e = document.getElementById("btn-stop");',
+    '  t?.addEventListener("click", () => { const e = controller.toggle(); t.textContent = e ? "Stop" : "Play"; });',
+    '  for (let t = 0; t < 3; t += 1) { const e = document.getElementById("preset-" + t); e?.addEventListener("click", () => select(t)); }',
+    '})();',
+  ].join('\n');
+  const prepD = await dispatch('structural-prepare', { code: disambigOnly, filename: 'synth.js' });
+  const topD = Object.values(prepD.unit_spans).filter((sp) => sp.id.includes('__top_'));
+  assert.ok(
+    topD.some((sp) => sp.code.includes('controller.toggle()')),
+    `expected disambiguated e_1 addEventListener statement recovered into __top_*, got: ${JSON.stringify(topD.map((u) => u.code))}`,
+  );
+  assert.ok(
+    topD.some((sp) => sp.code.includes('"preset-"')),
+    `expected disambiguated t_1/e_1 for-loop statement recovered into __top_*, got: ${JSON.stringify(topD.map((u) => u.code))}`,
+  );
+  console.log('PASS Harness-4 Upgrades 4.2 + 4.3: top-level disambiguation, disjoint __top_* chunking & DISAMBIG_RE recovery');
+}

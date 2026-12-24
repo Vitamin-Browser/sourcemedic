@@ -766,8 +766,158 @@ export function disambiguateShadowedBindings(ast) {
     return false;
   };
 
+  const unwrapIifeBodyPath = (stmtPath) => {
+    if (!stmtPath?.isExpressionStatement()) return null;
+    let expr = stmtPath.get('expression');
+    while (expr && (expr.isUnaryExpression() || expr.isParenthesizedExpression())) {
+      expr = expr.isUnaryExpression() ? expr.get('argument') : expr.get('expression');
+    }
+    if (!expr?.isCallExpression()) return null;
+    let callee = expr.get('callee');
+    if (callee?.isMemberExpression() && !callee.node.computed && ['call', 'apply'].includes(callee.node.property?.name)) {
+      callee = callee.get('object');
+    }
+    while (callee?.isParenthesizedExpression()) callee = callee.get('expression');
+    if ((callee?.isFunctionExpression() || callee?.isArrowFunctionExpression()) && callee.get('body')?.isBlockStatement()) {
+      return { bodyPath: callee.get('body'), fnScope: callee.scope };
+    }
+    return null;
+  };
+
+  const hasDisambiguableCallbacksOnly = (rootPath) => {
+    const node = rootPath.node;
+    if (node.start != null && node.end != null && (node.end - node.start) > 6000) return false;
+    let hasFn = false;
+    let hasComplexUnit = false;
+    rootPath.traverse({
+      FunctionDeclaration(p) { hasComplexUnit = true; p.stop(); },
+      ClassDeclaration(p) { hasComplexUnit = true; p.stop(); },
+      ObjectExpression(p) {
+        let modCount = 0;
+        for (const pr of p.node.properties || []) {
+          const isModKey = pr.key && (pr.key.type === 'NumericLiteral' || pr.key.type === 'StringLiteral');
+          if (!isModKey) continue;
+          if (pr.type === 'ObjectMethod' && pr.params?.length >= 2 && pr.params.length <= 3) modCount++;
+          else if (pr.type === 'ObjectProperty'
+              && (pr.value?.type === 'FunctionExpression' || pr.value?.type === 'ArrowFunctionExpression')
+              && pr.value.params?.length >= 2 && pr.value.params.length <= 3) modCount++;
+        }
+        if (modCount > 0 && modCount >= (p.node.properties?.length || 0) / 2) {
+          hasComplexUnit = true;
+          p.stop();
+        }
+      },
+      Function() { hasFn = true; },
+    });
+    return hasFn && !hasComplexUnit;
+  };
+
+  const visitedFns = new Set();
+
+  const disambiguateContainerRoot = (rootPath, ownerNames, containerScope) => {
+    const usedNames = new Set();
+    const outerReferenced = new Set();
+    const ownerSet = new Set(ownerNames);
+    for (const nm of ownerNames) {
+      usedNames.add(nm);
+      outerReferenced.add(nm);
+    }
+
+    const scopesToVisit = new Set();
+    if (rootPath.isScopable() && rootPath.scope && rootPath.scope !== containerScope && !rootPath.scope.path.isProgram()) {
+      scopesToVisit.add(rootPath.scope);
+    }
+
+    rootPath.traverse({
+      Function(fp) { visitedFns.add(fp.node); },
+      Scopable(sp) {
+        if (sp.scope && sp.scope !== containerScope && !sp.scope.path.isProgram()) {
+          scopesToVisit.add(sp.scope);
+        }
+      },
+      Identifier(p) {
+        usedNames.add(p.node.name);
+        if (p.isReferencedIdentifier()) {
+          const b = p.scope.getBinding(p.node.name);
+          if (!b || (!b.scope.path.isDescendant(rootPath) && b.scope.path !== rootPath)) {
+            outerReferenced.add(p.node.name);
+          }
+        }
+      },
+    });
+
+    if (!scopesToVisit.size) return;
+
+    const isUsed = (name) => usedNames.has(name) || Boolean(containerScope?.hasBinding(name, true));
+    const freshName = (base) => {
+      let idx = 1;
+      while (isUsed(`${base}_${idx}`)) idx++;
+      const next = `${base}_${idx}`;
+      usedNames.add(next);
+      return next;
+    };
+
+    const seen = new Set(outerReferenced);
+    for (const sc of scopesToVisit) {
+      for (const [name, b] of Object.entries(sc.bindings || {})) {
+        if (b.scope !== sc) continue;
+        const isShortOrHex = name.length <= 2 || /^_0x[0-9a-f]+$/i.test(name);
+        if (seen.has(name) && (isShortOrHex || ownerSet.has(name))) {
+          const next = freshName(name);
+          sc.rename(name, next);
+          seen.add(next);
+          renamed++;
+        } else {
+          seen.add(name);
+        }
+      }
+    }
+  };
+
+  // First disambiguate nested callbacks inside top-level (and IIFE-body) non-function statements
+  // and variable declarators (e.g. `const i = n.map((e, t) => e.map(([e, ..., i], o) => ...))`
+  // or comma-chained `addEventListener` callbacks) so every binding inside a single statement has
+  // a unique name that never shadows its own declarator or sibling callback params.
+  traverse(ast, {
+    Program(programPath) {
+      const expandStmts = (stmtPaths, containerScope, depth) => {
+        if (depth > 2) return;
+        for (const stmtPath of stmtPaths) {
+          const iife = unwrapIifeBodyPath(stmtPath);
+          if (iife) {
+            expandStmts(iife.bodyPath.get('body'), iife.fnScope, depth + 1);
+            continue;
+          }
+          if (stmtPath.isFunctionDeclaration() || stmtPath.isClassDeclaration()
+              || stmtPath.isImportDeclaration() || stmtPath.isExportNamedDeclaration()
+              || stmtPath.isExportDefaultDeclaration() || stmtPath.isExportAllDeclaration()) {
+            continue;
+          }
+          if (stmtPath.isVariableDeclaration()) {
+            for (const declPath of stmtPath.get('declarations')) {
+              const init = declPath.node.init;
+              if (!init) continue;
+              if (init.type === 'FunctionExpression' || init.type === 'ArrowFunctionExpression'
+                  || init.type === 'ClassExpression'
+                  || (init.type === 'NewExpression' && init.callee?.type === 'ClassExpression')) {
+                continue;
+              }
+              if (!hasDisambiguableCallbacksOnly(declPath)) continue;
+              const ownerNames = Object.keys(t.getBindingIdentifiers(declPath.node.id));
+              disambiguateContainerRoot(declPath, ownerNames, containerScope);
+            }
+          } else if (hasDisambiguableCallbacksOnly(stmtPath)) {
+            disambiguateContainerRoot(stmtPath, [], containerScope);
+          }
+        }
+      };
+      expandStmts(programPath.get('body'), programPath.scope, 0);
+    },
+  });
+
   traverse(ast, {
     Function(fnPath) {
+      if (visitedFns.has(fnPath.node)) return;
       if (!isUnitRoot(fnPath)) return;
       // Skip top-level IIFE wrappers themselves so their inner named functions are processed as unit roots.
       if (!fnPath.getFunctionParent() && fnPath.parentPath?.isCallExpression() && fnPath.parentPath.node.callee === fnPath.node) {

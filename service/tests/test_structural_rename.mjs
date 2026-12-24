@@ -915,3 +915,60 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(rEsc.code, escapedCollide);
   console.log('PASS Upgrade 2.2: safe property name_in_use suffix fallback (soundly blocked on escaped objects)');
 }
+
+// Harness-4 (Upgrade 4.1): `applyUnitRenameManifest` targets program `top_binding`s before shadowed inner callback params
+// in multi-declaration and non-function top-level units, ignores synthetic `__top_*`/`__entry__` restored_name echoes,
+// and still preserves parameter renames on single-binding function units (`function e(e, t)`).
+{
+  const { applyUnitRenameManifest } = await import('../src/structural_rename.mjs');
+
+  // 1. Multi-declaration `__top_*` chunk where nested `.map((e, t) => ...)` shadows top-level `const e, t, n`.
+  const multiTop = [
+    'const e = ["Mon", "Tue"];',
+    'const t = ["Rider", "Sorter"];',
+    'const n = [[0, 1]];',
+    'const i = n.map((e, t) => ({ day: e, idx: t }));',
+  ].join('\n');
+  const mMulti = applyUnitRenameManifest(multiTop, {
+    restored_name: '__top_0',
+    renames: { e: 'DAYS', t: 'ROLES', n: 'RAW_SHIFTS', i: 'SHIFTS' },
+  });
+  assert.equal(mMulti.own_renames.e, 'DAYS', `top_binding e must map to own_renames, got ${JSON.stringify(mMulti)}`);
+  assert.equal(mMulti.own_renames.t, 'ROLES');
+  assert.equal(mMulti.own_renames.n, 'RAW_SHIFTS');
+  assert.equal(mMulti.own_renames.i, 'SHIFTS');
+  assert.equal(mMulti.local_renames.e, undefined, 'top_binding rename must never hijack shadowed inner callback param e');
+  assert.equal(mMulti.local_renames.t, undefined, 'top_binding rename must never hijack shadowed inner callback param t');
+  assert.match(mMulti.code, /n\.map\(\(e, t\) =>/, 'shadowed inner callback params must stay untouched when manifest targets top_bindings');
+
+  // 2. Single-declaration non-function top-level chunk echoing synthetic `restored_name: "__top_1"` must NOT rename `const i` to `__top_1`.
+  const singleTop = 'const i = n.map((e, t) => ({ idx: t, val: e }));';
+  const mEcho = applyUnitRenameManifest(singleTop, {
+    restored_name: '__top_1',
+    renames: { e: 'item', t: 'index' },
+  });
+  assert.equal(mEcho.own_renames.i, undefined, `must not apply synthetic __top_1 as own_renames.i: ${JSON.stringify(mEcho.own_renames)}`);
+  assert.equal(mEcho.local_renames.e, 'item');
+  assert.equal(mEcho.local_renames.t, 'index');
+
+  // 3. Single-declaration non-function top-level chunk where inner callback shadows declarator `i`.
+  const singleShadow = 'const i = n.map((i) => i + 1);';
+  const mSingleShadow = applyUnitRenameManifest(singleShadow, {
+    restored_name: '__top_1',
+    renames: { i: 'doubled' },
+  });
+  assert.equal(mSingleShadow.own_renames.i, 'doubled', `expected own_renames.i=doubled: ${JSON.stringify(mSingleShadow)}`);
+  assert.equal(mSingleShadow.local_renames.i, undefined, 'must not hijack shadowed inner param i');
+
+  // 4. Single-binding function unit `function e(e, t)` MUST still map `restored_name` -> own_renames.e and `renames.e` -> param `e`.
+  const singleFn = 'function e(e, t) { return e + t; }';
+  const mFn = applyUnitRenameManifest(singleFn, {
+    restored_name: 'addNumbers',
+    renames: { e: 'left', t: 'right' },
+  });
+  assert.equal(mFn.own_renames.e, 'addNumbers');
+  assert.equal(mFn.local_renames.e, 'left');
+  assert.equal(mFn.local_renames.t, 'right');
+  assert.match(mFn.code, /function e\(left, right\)/);
+  console.log('PASS Harness-4 Upgrade 4.1: top_binding priority & synthetic restored_name guard in applyUnitRenameManifest');
+}

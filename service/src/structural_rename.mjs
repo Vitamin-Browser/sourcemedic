@@ -2243,16 +2243,22 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     firstStmt.declarations?.length === 1 &&
     (firstStmt.declarations[0].init?.type === 'ArrowFunctionExpression' || firstStmt.declarations[0].init?.type === 'FunctionExpression')
   );
+  // Matches `extractUnitIdentifiers`'s `top_binding` emission condition: multi-declaration chunks or
+  // non-function top-level variable units present program bindings in `ordered_bindings`, so entries
+  // in `manifest.renames` for `progBindingNames` must target those program bindings rather than
+  // letting a shadowed inner callback parameter hijack the top-level name.
+  const isTopBindingManifest = progBindingNames.size > 1 || (progBindingNames.size === 1 && isNonFnTopVar);
   const isReadableGlobalVar = (n) => Boolean(
     isNonFnTopVar && typeof n === 'string' && n.length >= 4 && !/_0x[0-9a-f]{3,}/i.test(n) && !/^[$_][A-Za-z0-9]{0,2}\$?$/.test(n)
   );
   const restoredName = typeof manifest.restored_name === 'string' ? manifest.restored_name.trim() : '';
+  const isSyntheticUnitName = /^__(?:top_\d+|entry__)$/.test(restoredName);
   const rawRenames = manifest.renames && typeof manifest.renames === 'object' ? manifest.renames : {};
-  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && isUsableName(restoredName) && !isReadableGlobalVar(ownName)) {
+  if (ownName && progBindingNames.size === 1 && restoredName && restoredName !== ownName && !isSyntheticUnitName && isUsableName(restoredName) && !isReadableGlobalVar(ownName)) {
     // Map single-binding unit's `restored_name` -> `ownRenames[ownName]` unless `renames` explicitly
     // targets `ownName` as a program binding (not a shadowed local), and never clobber readable
-    // cross-script top-level data globals (e.g. `const ARCHIVE = [...]`).
-    if (!rawRenames[ownName] || localBindingsByName.has(ownName)) ownRenames[ownName] = restoredName;
+    // cross-script top-level data globals (e.g. `const ARCHIVE = [...]`) or apply synthetic unit IDs.
+    if (!rawRenames[ownName] || (localBindingsByName.has(ownName) && !isTopBindingManifest)) ownRenames[ownName] = restoredName;
   }
 
   for (const [k, v] of Object.entries(manifest.prop_renames || {})) {
@@ -2276,6 +2282,14 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     const to = typeof rawTo === 'string' ? rawTo.trim() : '';
     if (!orig || !to || orig === to) continue;
     if (!isUsableName(to)) { rejectedNames[orig] = { proposed: to, reason: 'unusable_name' }; continue; }
+    if (isTopBindingManifest && progBindingNames.has(orig) && !ownRenames[orig]) {
+      if (isReadableGlobalVar(orig)) {
+        rejectedNames[orig] = { proposed: to, reason: 'readable_data_global' };
+      } else {
+        ownRenames[orig] = to;
+      }
+      continue;
+    }
     const locals = localBindingsByName.get(orig);
     if (locals && locals.length) {
       if (freeRefs.has(to)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_global' }; continue; }
