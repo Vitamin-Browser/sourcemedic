@@ -35,10 +35,20 @@ const BUILTIN_SHORT_PROPS = new Set([
   'cb', 'db', 'io', 'js', 'ts', 're', 'v1', 'v2', 'p1', 'p2', 'm1', 'm2', 'k1', 'k2',
 ]);
 
-export const PROTO_AND_RUNTIME_PROPS = new Set([
+// Properties on Object.prototype or with special JS runtime semantics that are ALWAYS hazardous
+// as rename targets on ANY object (plain object literals, classes, functions, arrays, etc.).
+export const OBJECT_PROTO_HAZARD_PROPS = new Set([
   'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
-  'toLocaleString', '__proto__', 'prototype', 'length', 'name', 'call', 'apply', 'bind',
-  'then', 'catch', 'finally', 'next', 'return', 'throw', 'toJSON', 'default', '__esModule',
+  'toLocaleString', '__proto__', 'prototype', 'then', 'toJSON', '__esModule',
+]);
+
+// Full built-in / prototype / runtime property set: used for source filtering (`looksMangledProp`,
+// `isClosureOrMangledProp`) so readable built-in methods/properties are never treated as mangled,
+// and as the target hazard set for non-plain objects (classes, functions, arrays, collections, etc.).
+export const PROTO_AND_RUNTIME_PROPS = new Set([
+  ...OBJECT_PROTO_HAZARD_PROPS,
+  'length', 'name', 'call', 'apply', 'bind',
+  'catch', 'finally', 'next', 'return', 'throw', 'default',
   'push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'map', 'filter', 'reduce', 'forEach',
   'find', 'some', 'every', 'includes', 'indexOf', 'join', 'split', 'trim', 'replace', 'match',
   'test', 'exec', 'keys', 'values', 'entries', 'get', 'set', 'has', 'delete', 'add', 'clear', 'size',

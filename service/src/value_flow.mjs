@@ -1295,8 +1295,13 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     }
     if (t.isMemberExpression(n) || t.isOptionalMemberExpression(n)) {
       // The bundle runtime keeping its module map and cache (`r.m = modules`): modelled below.
-      if (webpack && t.isIdentifier(n.object) && reqBindings.has(bindingOf(target, n.object.name))
-          && ['m', 'c'].includes(keyOf(n.property, n.computed))) return;
+      if (webpack && t.isIdentifier(n.object) && reqBindings.has(bindingOf(target, n.object.name))) {
+        const wk = keyOf(n.property, n.computed);
+        if (wk === 'm' || wk === 'c') {
+          if (!t.isPrivateName(n.property)) site(wk, topNode, n.property, { write: true });
+          return;
+        }
+      }
       const obj = ev(target.get('object'));
       const key = keyOf(n.property, n.computed);
       if (globalObjectRef(target.get('object'))) {
@@ -2105,11 +2110,17 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     // `require.t.bind(require, id, mode)`: a lazy import's namespace loader.
     if (callee.isMemberExpression() && keyOf(callee.node.property, callee.node.computed) === 'bind' && callee.get('object').isMemberExpression()
         && isRequire(callee.get('object.object')) && keyOf(callee.node.object.property, callee.node.object.computed) === 't') {
+      site('t', topNode, callee.node.object.property);
+      site('bind', topNode, callee.node.property);
       args.forEach((a) => ev(a));
       add(out, moduleLoader(moduleIdOf(args[1]), true, path.node));
       return true;
     }
     if (!callee.isMemberExpression() || callee.node.computed || !isRequire(callee.get('object')) || !t.isIdentifier(callee.node.property)) return false;
+    // Account for webpack runtime helper calls (`n.d`, `n.o`, `n.r`, `n.e`, `n.n`, `n.t`, `n.O`,
+    // `n.bind`, etc.) on `topNode` (`external_object`, never renamed) so they do not land in
+    // `uncovered` and poison disjoint safe module exports sharing the same single-letter key.
+    site(callee.node.property.name, topNode, callee.node.property);
     // `require.bind(require, id)`: a function returning module `id`'s exports (a lazy import).
     if (callee.node.property.name === 'bind') {
       args.forEach((a) => ev(a));
@@ -2176,7 +2187,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const m = webpack.modules.get(id);
     if (!m) { add(out, TOP); return out; }
     m.required = true;
-    const ns = alloc('object', at);
+    const ns = alloc('object', at, { namespace: true });
     const ex = node(); load(m.mNode, 'exports', ex);
     copyInto(ex, ns);
     edge(ex, field(ns, 'default'));
@@ -2562,6 +2573,17 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       let first = -1;
       for (const n of [keyJoins[i], keyJoins[i + 1]]) for (const v of pts[n]) if (isObj(v)) { if (first < 0) first = v.id; else join(first, v.id); }
     }
+    // A component is provably plain-object-only when every allocation in it is a non-native plain
+    // `object` with no custom prototype (`protoNode === null`, no `__proto__` property) and not a
+    // module, exports, or namespace object.
+    const compPlain = new Map();
+    for (const v of allocs) {
+      const r = root(v.id);
+      const isPlain = v.kind === 'object' && !v.native && v.protoNode === null
+        && !v.module && !v.exportsOf && !v.namespace && !v.fields.has('__proto__');
+      if (!compPlain.has(r)) compPlain.set(r, isPlain);
+      else if (!isPlain) compPlain.set(r, false);
+    }
     // Sites of one key that may see an object of the same component are one family.
     const parent = new Map();
     const find = (x) => { while (parent.get(x) !== x) { const p = parent.get(parent.get(x)); parent.set(x, p); x = p; } return x; };
@@ -2609,7 +2631,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       f.seen.add(start);
       f.sites.push({ start, end: t.isStringLiteral(s.node) ? s.node.end - 1 : s.node.end, quoted: t.isStringLiteral(s.node), shorthand: Boolean(s.shorthand), spec: s.spec ?? null });
     });
-    const out = [...families.values()].map(({ seen, components, ...f }) => ({ ...f, components: [...components], sites: f.sites.sort((a, b) => a.start - b.start) }));
+    const out = [...families.values()].map(({ seen, components, ...f }) => {
+      const comps = [...components];
+      const plainObject = comps.length > 0 && comps.every((c) => c >= 0 && compPlain.get(c) === true);
+      return { ...f, components: comps, plainObject, sites: f.sites.sort((a, b) => a.start - b.start) };
+    });
     out.unattached = unattached.map((i) => sites[i]).filter((s) => s.node).map((s) => ({ key: s.key, start: t.isStringLiteral(s.node) ? s.node.start + 1 : s.node.start }));
     return out;
   };

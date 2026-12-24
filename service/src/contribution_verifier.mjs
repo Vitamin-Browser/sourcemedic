@@ -31,9 +31,8 @@ import { liftDeterministic } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { detectObfuscation } from './deobfuscator.mjs';
 import { lexJs, validateShippedMap } from './source_map_tools.mjs';
-import { isUsableName, looksMangledProp, propertySites, scriptGlobals } from './structural_rename.mjs';
+import { isUsablePropName, looksMangledProp, propertySites, scriptGlobals } from './structural_rename.mjs';
 import { analyzeValueFlow } from './value_flow.mjs';
-import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 
 const traverse = traverseModule.default || traverseModule;
 
@@ -455,10 +454,11 @@ function authorizeProperties(files, candNameAt, f) {
     }
     const renamedTo = [...names].filter((n) => n !== fam.key);
     if (!renamedTo.length) continue;
+    const isPlain = Boolean(fam.plainObject);
     const reason = unknown ? 'property_site_not_aligned'
       : names.size > 1 ? 'property_family_renamed_in_part'
         : !looksMangledProp(fam.key) ? 'property_not_minified'
-          : !isUsableName(renamedTo[0]) || PROTO_AND_RUNTIME_PROPS.has(renamedTo[0]) || !NEW_NAME_RE.test(renamedTo[0]) ? 'property_name_unusable'
+          : !isUsablePropName(renamedTo[0], { plainObject: isPlain }) || !NEW_NAME_RE.test(renamedTo[0]) ? 'property_name_unusable'
             : taken.has(renamedTo[0]) ? 'property_name_in_use'
               : uncovered.has(fam.key) ? 'property_site_unresolved'
                 : fam.reason ? `property_escapes:${fam.reason}`

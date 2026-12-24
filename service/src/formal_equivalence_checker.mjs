@@ -14,7 +14,7 @@ import * as csstree from 'css-tree';
 import fs from 'node:fs';
 import { sloppyAliasedBindings, protectedRenameBindings, hasUnresolvedDynamicPropertyAccess } from './rename_hazards.mjs';
 import { replaceElements, scanElements } from './html_scan.mjs';
-import { analyzeClosureShapes, PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
+import { analyzeClosureShapes, OBJECT_PROTO_HAZARD_PROPS, PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 
 const traverse = traverseMod.default || traverseMod;
 
@@ -780,7 +780,9 @@ function checkPropertyConformance(origAst, renAst, origCode, renCode, propRename
           ownerTargetToOrig.set(pairKey, os.propName);
           if (renamed) {
             totalPropChecks++;
-            if (PROTO_AND_RUNTIME_PROPS.has(rs.propName)) {
+            const isPlainObjOwner = typeof owner === 'string' && /^(?:obj|shape|anon):/.test(owner);
+            const hazardProps = isPlainObjOwner ? OBJECT_PROTO_HAZARD_PROPS : PROTO_AND_RUNTIME_PROPS;
+            if (hazardProps.has(rs.propName)) {
               unsat.push({
                 kind: 'prop_proto_shadow',
                 owner,

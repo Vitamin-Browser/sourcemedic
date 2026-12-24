@@ -315,3 +315,71 @@ console.log('PASS strings compiled as code protect the bindings they can see');
   assert.equal(fEsc.find((f) => f.key === 'a')?.reason, 'object_escapes');
   console.log('PASS constant StringLiteral.split(StringLiteral) populates exact string values soundly');
 }
+
+// Harness-5: plainObject classification + Webpack 5 runtime helper site emission on topNode
+{
+  // 1. Plain object literals vs non-plain allocations (class, function, array, collection, Object.create, __proto__, mixed)
+  const kindsCode = `
+    const plain = { a: 1, b: 2 };
+    const copied = Object.assign({}, plain);
+    console.log(plain.a, copied.b);
+
+    class Box { constructor() { this.c = 1; } d() { return this.c; } }
+    console.log(new Box().d());
+
+    function fn() {}
+    fn.e = 1;
+    console.log(fn.e);
+
+    const arr = [1];
+    arr.f = 2;
+    console.log(arr.f);
+
+    const custom = Object.create(null);
+    custom.g = 3;
+    console.log(custom.g);
+
+    const mixed = Math.random() > 0.5 ? { h: 1 } : new Box();
+    console.log(mixed.h);
+  `;
+  const kf = analyzeValueFlow(parse(kindsCode)).keyFamilies();
+  const byKey = (k) => kf.find((f) => f.key === k);
+  assert.equal(byKey('a')?.plainObject, true, 'plain object literal must be plainObject=true');
+  assert.equal(byKey('b')?.plainObject, true, 'Object.assign copy of plain literal must be plainObject=true');
+  assert.equal(byKey('c')?.plainObject, false, 'class instance field must be plainObject=false');
+  assert.equal(byKey('d')?.plainObject, false, 'class prototype method must be plainObject=false');
+  assert.equal(byKey('e')?.plainObject, false, 'function property must be plainObject=false');
+  assert.equal(byKey('f')?.plainObject, false, 'array property must be plainObject=false');
+  assert.equal(byKey('g')?.plainObject, false, 'Object.create object must be plainObject=false');
+  assert.equal(byKey('h')?.plainObject, false, 'mixed plain+class family must be plainObject=false');
+
+  // 2. Webpack 5 runtime helpers (`n.d`, `n.o`, `n.O`, `n.m = e`) emit external_object sites on topNode
+  // so disjoint safe module exports named `d`, `o`, `m`, `O` remain safe and never fall into uncovered.
+  const wp5 = `(()=>{
+    var e={
+      916(t,e,n){
+        n.d(e,{a:()=>f1,b:()=>f2,c:()=>f3,d:()=>f4,o:()=>f5,m:()=>f6});
+        function f1(){return 1}function f2(){return 2}function f3(){return 3}
+        function f4(){return 4}function f5(){return 5}function f6(){return 6}
+      },
+      100(t,e,n){
+        var r=n(916);
+        console.log(r.a(),r.b(),r.c(),r.d(),r.o(),r.m());
+      }
+    },t={};
+    function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}
+    n.m=e;
+    n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})};
+    n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);
+    n(100);
+  })();`;
+  const wpFams = analyzeValueFlow(parse(wp5)).keyFamilies();
+  const safeD = wpFams.filter((f) => f.key === 'd' && f.reason === null);
+  const extD = wpFams.filter((f) => f.key === 'd' && f.reason === 'external_object');
+  assert.equal(safeD.length, 1, 'module 916 export d must have a disjoint safe family');
+  assert.equal(safeD[0].plainObject, false, 'webpack exports object must not be marked plainObject');
+  assert.ok(extD.length >= 1, 'webpack runtime n.d must be accounted for as external_object on topNode');
+  assert.equal(wpFams.filter((f) => f.key === 'o' && f.reason === null).length, 1, 'module export o must be safe');
+  assert.equal(wpFams.filter((f) => f.key === 'm' && f.reason === null).length, 1, 'module export m must be safe');
+  console.log('PASS Harness-5: plainObject classification and Webpack 5 runtime helper site accounting');
+}

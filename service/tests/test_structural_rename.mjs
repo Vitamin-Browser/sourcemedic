@@ -972,3 +972,103 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.match(mFn.code, /function e\(left, right\)/);
   console.log('PASS Harness-4 Upgrade 4.1: top_binding priority & synthetic restored_name guard in applyUnitRenameManifest');
 }
+
+// Harness-5:
+// 1. Plain-object PROTO_AND_RUNTIME_PROPS split (`name`, `size`, `default`, `values`, `entries`, `filter`, `keys`, `match`, `length`)
+//    + `${to}_` fallback for hazard-blocked targets on non-plain objects or OBJECT_PROTO_HAZARD_PROPS (`toString`, `then`, `constructor`).
+// 2. Webpack 5 runtime helper site emission (`n.d`, `n.o`, `n.m = e`, `n.O`) does not poison disjoint module exports `d`, `o`, `m`, `O`.
+{
+  const { renameFileProperties, renameAppProperties, assessUnit, looksMangledProp } = await import('../src/structural_rename.mjs');
+  const { checkJsFormalEquivalence } = await import('../src/formal_equivalence_checker.mjs');
+
+  // Source filtering MUST still reject readable built-in/runtime property names.
+  for (const builtin of ['name', 'size', 'map', 'filter', 'keys', 'values', 'entries', 'default', 'length', 'toString']) {
+    assert.equal(looksMangledProp(builtin), false, `looksMangledProp(${builtin}) must stay false`);
+  }
+
+  // Plain-object literal families permit `name`, `size`, `default`, `values`, `entries`, `filter`, `keys`, `match`, `length`.
+  const plainCode = '(()=>{const d=1;const rec={t:"Sub Bass",i:36,d,v:[1],e:[2],f:true,k:"x",m:/a/,l:8};const {d:defVal}=rec;console.log(rec.t,rec.i,rec.d,rec.v,rec.e,rec.f,rec.k,rec.m,rec.l,defVal);})();';
+  const rPlain = renameFileProperties(plainCode, [
+    { from: 't', to: 'name', rank: 3 },
+    { from: 'i', to: 'size', rank: 3 },
+    { from: 'd', to: 'default', rank: 3 },
+    { from: 'v', to: 'values', rank: 3 },
+    { from: 'e', to: 'entries', rank: 3 },
+    { from: 'f', to: 'filter', rank: 3 },
+    { from: 'k', to: 'keys', rank: 3 },
+    { from: 'm', to: 'match', rank: 3 },
+    { from: 'l', to: 'length', rank: 3 },
+  ]);
+  assert.deepEqual(rPlain.applied, {
+    t: 'name', i: 'size', d: 'default', v: 'values', e: 'entries', f: 'filter', k: 'keys', m: 'match', l: 'length',
+  }, `plain object must allow non-Object.prototype names directly: ${JSON.stringify(rPlain)}`);
+  assert.match(rPlain.code, /name:"Sub Bass"/);
+  assert.match(rPlain.code, /default: d/);
+  assert.match(rPlain.code, /rec\.default/);
+
+  // Unit rewrite (`assessUnit` / `propertyPairs`) extracts `name`/`size`/`default` without breaking equivalence.
+  const unitOrig = 'function f(a){const o={t:a,i:1,d:2};return o.t+o.i+o.d;}';
+  const unitCand = 'function render(label){const cfg={name:label,size:1,default:2};return cfg.name+cfg.size+cfg.default;}';
+  const unitAssessed = assessUnit(unitOrig, unitCand);
+  assert.equal(unitAssessed.tier, 'proven', `unit rewrite with plain name/size/default must stay proven: ${JSON.stringify(unitAssessed)}`);
+  assert.deepEqual(unitAssessed.prop_proposals, { t: 'name', i: 'size', d: 'default' });
+
+  // OBJECT_PROTO_HAZARD_PROPS (`toString`, `then`, `constructor`) remain forbidden on plain objects and fall back to `${to}_`.
+  const hazardPlain = '(()=>{const o={a:1,b:2,c:3};console.log(o.a,o.b,o.c);})();';
+  const rHazPlain = renameFileProperties(hazardPlain, [
+    { from: 'a', to: 'toString', rank: 3 },
+    { from: 'b', to: 'then', rank: 3 },
+    { from: 'c', to: 'constructor', rank: 3 },
+  ]);
+  assert.deepEqual(rHazPlain.applied, { a: 'toString_', b: 'then_', c: 'constructor_' });
+
+  // Non-plain objects (classes, functions, arrays) still forbid `name`/`size`/`values` directly and fall back to `${to}_`.
+  const nonPlain = '(()=>{class C{constructor(){this.a=1}b(){return this.a}}const c=new C();const arr=[];arr.z=2;console.log(c.b(),arr.z);})();';
+  const rNonPlain = renameFileProperties(nonPlain, [
+    { from: 'a', to: 'size', rank: 3 },
+    { from: 'b', to: 'name', rank: 3 },
+    { from: 'z', to: 'values', rank: 3 },
+  ]);
+  assert.deepEqual(rNonPlain.applied, { a: 'size_', b: 'name_', z: 'values_' });
+
+  // Soundness: escaped object MUST NEVER fall back to `${to}_` on a hazard target name!
+  const escapedHaz = '(()=>{const o={a:1};send(o);console.log(o.a);})();';
+  const rEscHaz = renameFileProperties(escapedHaz, [{ from: 'a', to: 'toString', rank: 3 }]);
+  assert.deepEqual(rEscHaz.applied, {});
+  assert.equal(rEscHaz.code, escapedHaz);
+
+  // Formal equivalence checker lockstep (`propRenames` path): plain object allows `name`/`size`/`default`, rejects `toString`; class rejects `name`.
+  const eqPlainOk = checkJsFormalEquivalence('const o={t:"x",i:1,d:2};console.log(o.t,o.i,o.d);', 'const o={name:"x",size:1,default:2};console.log(o.name,o.size,o.default);', { propRenames: { t: 'name', i: 'size', d: 'default' } });
+  assert.equal(eqPlainOk.formally_equivalent, true, `plain object propRenames must pass formal check: ${JSON.stringify(eqPlainOk.unsat_clauses)}`);
+  const eqPlainBad = checkJsFormalEquivalence('const o={t:"x"};console.log(o.t);', 'const o={toString:"x"};console.log(o.toString);', { propRenames: { t: 'toString' } });
+  assert.equal(eqPlainBad.formally_equivalent, false);
+  assert.ok(eqPlainBad.unsat_clauses.some((c) => c.kind === 'prop_proto_shadow'));
+  const eqClassBad = checkJsFormalEquivalence('class C{m(){return 1}}console.log(new C().m());', 'class C{name(){return 1}}console.log(new C().name());', { propRenames: { m: 'name' } });
+  assert.equal(eqClassBad.formally_equivalent, false);
+  assert.ok(eqClassBad.unsat_clauses.some((c) => c.kind === 'prop_proto_shadow'));
+
+  // Bug 2: Webpack 5 4th export `d` (`nextScaleMode`) and exports `o`, `m` are NOT poisoned by runtime `n.d` / `n.o` / `n.m = e`.
+  const wp5Bundle = '(()=>{"use strict";var e={916(t,e,n){n.d(e,{a:()=>s1,b:()=>s2,c:()=>s3,d:()=>s4});function s1(){return 1}function s2(){return 2}function s3(){return 3}function s4(){return 4}}},t={};function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}n.m=e,n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);const m=n(916);console.log(m.a(),m.b(),m.c(),m.d());})();';
+  const rWp5 = renameFileProperties(wp5Bundle, [
+    { from: 'a', to: 'ScaleMode', rank: 3 },
+    { from: 'b', to: 'buildScale', rank: 3 },
+    { from: 'c', to: 'stepDuration', rank: 3 },
+    { from: 'd', to: 'nextScaleMode', rank: 3 },
+  ]);
+  assert.equal(rWp5.applied.d, 'nextScaleMode', `4th export d must rename cleanly without unresolved_site: ${JSON.stringify(rWp5)}`);
+  assert.match(rWp5.code, /nextScaleMode:\(\)=>s4/);
+  assert.match(rWp5.code, /m\.nextScaleMode\(\)/);
+  assert.match(rWp5.code, /n\.d\(e,\{/);
+
+  // Multi-chunk Webpack 5 app with `n.O` runtime helper + `n.m = e` + cross-chunk export `d`.
+  const mainChunk = '(()=>{"use strict";var e={564(t,e,n){var o=n(916);console.log(o.d())}},t={};function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}n.m=e,n.O=(t,o,a)=>a?a():t,n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);n.O(void 0,[80],()=>n(564));})();';
+  const sharedChunk = '"use strict";(self.webpackChunk=self.webpackChunk||[]).push([[80],{916(t,e,n){n.d(e,{a:()=>s1,d:()=>s4});function s1(){return 1}function s4(){return 4}}}]);';
+  const rMulti = renameAppProperties(
+    [{ code: mainChunk, path: 'main.js' }, { code: sharedChunk, path: 'shared.js' }],
+    [{ file: 1, from: 'd', to: 'nextScaleMode', rank: 3 }],
+  );
+  assert.equal(rMulti.applied.d, 'nextScaleMode', `multi-chunk webpack 5 export d must rename cleanly: ${JSON.stringify(rMulti)}`);
+  assert.match(rMulti.files[0].code, /o\.nextScaleMode\(\)/);
+  assert.match(rMulti.files[1].code, /nextScaleMode:\(\)=>s4/);
+  console.log('PASS Harness-5: plain-object target names, hazard `${to}_` fallback, and Webpack 5 runtime site accounting');
+}

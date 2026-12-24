@@ -199,4 +199,29 @@ assert.deepEqual(await verifyContributionRpc({ request, response: {}, extra: 1 }
   assert.equal(v.verified, true);
 }
 
+// Harness-5: plain-object `name`/`size`/`default`, non-plain/hazard rejections, and Webpack 5 export `d`.
+{
+  const plainShipped = '(()=>{const o={t:"Sub Bass",i:36,d:1};console.log(o.t,o.i,o.d);})();';
+  const plainHealed = '(()=>{const o={name:"Sub Bass",size:36,default:1};console.log(o.name,o.size,o.default);})();';
+  const vPlain = await verifyContribution({ code: plainShipped, filename: 'app.js' }, heal(plainShipped, plainHealed, { filename: 'app.js' }));
+  assert.equal(vPlain.verified, true, `plain-object name/size/default must verify: ${JSON.stringify(vPlain.reasons)}`);
+
+  // OBJECT_PROTO_HAZARD_PROPS (`toString`, `then`) must still be rejected on plain objects; `${to}_` fallback accepted.
+  const plainBad = '(()=>{const o={toString:"Sub Bass",i:36,d:1};console.log(o.toString,o.i,o.d);})();';
+  await expectRejected('plain object toString hazard', { code: plainShipped, filename: 'app.js' }, heal(plainShipped, plainBad, { filename: 'app.js' }), 'property_name_unusable');
+
+  const classShipped = '(()=>{class C{constructor(){this.a=1}b(){return this.a}}console.log(new C().b());})();';
+  const classBad = '(()=>{class C{constructor(){this.a=1}name(){return this.a}}console.log(new C().name());})();';
+  await expectRejected('class method renamed to name', { code: classShipped, filename: 'app.js' }, heal(classShipped, classBad, { filename: 'app.js' }), 'property_name_unusable');
+  const classFallback = '(()=>{class C{constructor(){this.size_=1}name_(){return this.size_}}console.log(new C().name_());})();';
+  const vClassFallback = await verifyContribution({ code: classShipped, filename: 'app.js' }, heal(classShipped, classFallback, { filename: 'app.js' }));
+  assert.equal(vClassFallback.verified, true, `class fallback name_/size_ must verify: ${JSON.stringify(vClassFallback.reasons)}`);
+
+  // Webpack 5 export `d` -> `nextScaleMode` must verify (not rejected as `property_site_unresolved`).
+  const wpShipped = '(()=>{"use strict";var e={916(t,e,n){n.d(e,{a:()=>s1,d:()=>s4});function s1(){return 1}function s4(){return 4}}},t={};function n(r){var o=t[r];if(void 0!==o)return o.exports;var i=t[r]={exports:{}};return e[r](i,i.exports,n),i.exports}n.m=e,n.d=(e,t)=>{for(var r in t)n.o(t,r)&&!n.o(e,r)&&Object.defineProperty(e,r,{enumerable:!0,get:t[r]})},n.o=(e,t)=>Object.prototype.hasOwnProperty.call(e,t);const m=n(916);console.log(m.a(),m.d());})();';
+  const wpHealed = wpShipped.replace('d:()=>s4', 'nextScaleMode:()=>s4').replace('m.d()', 'm.nextScaleMode()');
+  const vWp = await verifyContribution({ code: wpShipped, filename: 'bundle.js' }, heal(wpShipped, wpHealed, { filename: 'bundle.js' }));
+  assert.equal(vWp.verified, true, `webpack 5 export d must verify: ${JSON.stringify(vWp.reasons)}`);
+}
+
 console.log('PASS contribution verifier');

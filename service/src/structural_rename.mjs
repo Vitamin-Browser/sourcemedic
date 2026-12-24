@@ -25,7 +25,7 @@ import { canonicalizeJs, parseJsFirst } from './js_canonicalizer.mjs';
 import { lexJs, alignTokens } from './source_map_tools.mjs';
 import { verifyUnitDifferential } from '#unit-differential';
 import { sloppyAliasedBindings, protectedRenameBindings } from './rename_hazards.mjs';
-import { PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
+import { OBJECT_PROTO_HAZARD_PROPS, PROTO_AND_RUNTIME_PROPS } from './closure_shape_analyzer.mjs';
 import { analyzeValueFlow } from './value_flow.mjs';
 import * as t from '@babel/types';
 
@@ -57,6 +57,23 @@ const print = (ast) => generate(ast, { retainLines: false, compact: false, jsesc
 /** True when `name` can replace a binding: a plain identifier that is not reserved. */
 export function isUsableName(name) {
   return typeof name === 'string' && IDENTIFIER.test(name) && !RESERVED.has(name);
+}
+
+/**
+ * True when `name` is a valid, non-hazardous target name for a renamed property key.
+ * - `OBJECT_PROTO_HAZARD_PROPS` (`toString`, `constructor`, `then`, `toJSON`, `__proto__`, etc.)
+ *   are ALWAYS forbidden on every object.
+ * - On provably plain objects (`plainObject: true`), safe domain names such as `name`, `size`,
+ *   `values`, `entries`, `filter`, `keys`, `default`, `match`, `length` are permitted (shorthand
+ *   sites expand to `default: x` when needed).
+ * - On non-plain or unknown objects (classes, functions, arrays, collections, prototypes, module
+ *   exports/namespaces), the full `PROTO_AND_RUNTIME_PROPS` set and reserved words remain blocked.
+ */
+export function isUsablePropName(name, { plainObject = false } = {}) {
+  if (typeof name !== 'string' || !IDENTIFIER.test(name)) return false;
+  if (OBJECT_PROTO_HAZARD_PROPS.has(name)) return false;
+  if (plainObject) return !RESERVED.has(name) || name === 'default';
+  return !RESERVED.has(name) && !PROTO_AND_RUNTIME_PROPS.has(name);
 }
 
 /** Binding of `Identifier`/`JSXIdentifier` `path`; declaration ids bind in their enclosing scope. */
@@ -1521,8 +1538,8 @@ function propertyPairs(origCode, candCode) {
   for (const [from, counts] of votes) {
     const total = [...counts.values()].reduce((a, b) => a + b, 0);
     const [to, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
-    if (to === from || n / total < 0.6 || !looksMangledProp(from) || !isUsableName(to)) continue;
-    if (os.names.has(to) || os.otherStrings.has(to) || taken.has(to) || PROTO_AND_RUNTIME_PROPS.has(to)) continue;
+    if (to === from || n / total < 0.6 || !looksMangledProp(from) || !isUsablePropName(to, { plainObject: true })) continue;
+    if (os.names.has(to) || os.otherStrings.has(to) || taken.has(to)) continue;
     pairs[from] = to;
     taken.add(to);
   }
@@ -1853,15 +1870,16 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
     const f = families[i];
     const from = f.key;
     const fComps = new Set(f.components || []);
+    const isPlain = Boolean(f.plainObject);
     let chosen = null;
     let firstReason = null;
-    let firstCollidingVote = null;
-    let onlyNameInUse = true;
+    let firstFallbackBase = null;
+    let canFallback = true;
     // Try candidate votes in rank/count order so a colliding #1 vote can fall back cleanly to #2.
     for (const [to] of rankedVotes(vs)) {
       let reason = null;
       if (!looksMangledProp(from)) reason = 'not_minified';
-      else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
+      else if (!isUsablePropName(to, { plainObject: isPlain })) reason = 'unusable_name';
       else if (uncovered.has(from)) reason = 'unresolved_site';
       else if (f.reason) reason = f.reason;
       else if (!f.sites.length) reason = 'no_site';
@@ -1869,17 +1887,23 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
       else if (taken.has(to) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
       if (!reason) { chosen = to; break; }
       firstReason ||= reason;
-      if (reason === 'name_in_use') firstCollidingVote ||= to;
-      else onlyNameInUse = false;
+      if (reason === 'name_in_use') {
+        firstFallbackBase ||= to;
+      } else if (reason === 'unusable_name') {
+        if (typeof to === 'string' && IDENTIFIER.test(to)) firstFallbackBase ||= to;
+      } else {
+        canFallback = false;
+      }
       if (reason !== 'name_in_use' && reason !== 'unusable_name') break;
     }
-    // When all votes for a SAFE property family fail only because `name_in_use`, fall back to the
-    // first unused `${to}_` (or `${to}_2`, etc.) so sound internal properties are never left mangled.
-    if (!chosen && onlyNameInUse && firstCollidingVote && !f.reason && !uncovered.has(from)
+    // When all votes for a SAFE property family fail only because `name_in_use` or a target
+    // hazard (`unusable_name` on a valid identifier), fall back to the first unused `${to}_`
+    // (or `${to}_2`, etc.) so sound internal properties are never left mangled.
+    if (!chosen && canFallback && firstFallbackBase && !f.reason && !uncovered.has(from)
         && looksMangledProp(from) && f.sites.length && !f.sites.some((x) => !editable(x.file))) {
       for (let suffix = 0; suffix < 32; suffix++) {
-        const cand = suffix === 0 ? `${firstCollidingVote}_` : `${firstCollidingVote}_${suffix + 1}`;
-        if (isUsableName(cand) && !PROTO_AND_RUNTIME_PROPS.has(cand)
+        const cand = suffix === 0 ? `${firstFallbackBase}_` : `${firstFallbackBase}_${suffix + 1}`;
+        if (isUsablePropName(cand, { plainObject: isPlain })
             && !taken.has(cand) && !reserved.has(cand) && !overlapsTarget(cand, from, fComps)) {
           chosen = cand;
           break;
