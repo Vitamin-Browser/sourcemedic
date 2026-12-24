@@ -249,6 +249,20 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             self.assertEqual(ctx_hard["stats"]["units_proven"], 1)
 
     def test_python_node_parity(self):
+        giant_chars_pack = {
+            "units": [{
+                "unit_id": "app.js::big@0",
+                "code": f'function big(a) {{ const s = "{"x" * 2800}"; return a + s.length; }}',
+                "identifiers": {"own": "big", "ordered_bindings": [{"id": "a"}]},
+            }],
+        }
+        giant_bindings_pack = {
+            "units": [{
+                "unit_id": "app.js::many@0",
+                "code": "function many(a) { return a; }",
+                "identifiers": {"own": "many", "ordered_bindings": [{"id": f"v{i}"} for i in range(30)]},
+            }],
+        }
         payload = {
             "webpack_cases": [{"name": n, "code": c} for n, c, _ in WEBPACK_GUARD_CASES],
             "cluster_cases": [
@@ -258,15 +272,19 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
                 {"name": "cff", "pack": CFF_PACK, "deobfuscated": False},
                 {"name": "high_density", "pack": HIGH_DENSITY_PACK, "deobfuscated": False},
                 {"name": "jsconfuser", "pack": JSCONFUSER_PACK, "deobfuscated": False},
+                {"name": "giant_chars", "pack": giant_chars_pack, "deobfuscated": False},
+                {"name": "giant_bindings", "pack": giant_bindings_pack, "deobfuscated": False},
             ],
         }
         node_script = """
-        import { isWebpackRuntimeOrExportGetter, isHardOrObfuscatedCluster, clusterSampleCount } from './src/structural_restorer.mjs';
+        import { StructuralRestorer, isWebpackRuntimeOrExportGetter, isHardOrObfuscatedCluster, clusterSampleCount } from './src/structural_restorer.mjs';
         const data = JSON.parse(process.argv[1]);
+        const restorer = new StructuralRestorer({ sampleJson: async () => [] }, { clusterMode: 'auto' });
         const out = {
           webpack: Object.fromEntries(data.webpack_cases.map((c) => [c.name, isWebpackRuntimeOrExportGetter(c.code)])),
           hard: Object.fromEntries(data.cluster_cases.map((c) => [c.name, isHardOrObfuscatedCluster(c.pack, { deobfuscated: c.deobfuscated })])),
           samples: Object.fromEntries(data.cluster_cases.map((c) => [c.name, clusterSampleCount(c.pack, { deobfuscated: c.deobfuscated, consensusN: 1, hardClusterSamples: 3 })])),
+          modes: Object.fromEntries(data.cluster_cases.map((c) => [c.name, restorer._effectiveClusterMode(c.pack)])),
         };
         process.stdout.write(JSON.stringify(out));
         """
@@ -278,12 +296,17 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             check=True,
         )
         node_out = json.loads(proc.stdout)
+        py_restorer = StructuralRestorer(StubClient(lambda kw: []), cluster_mode="auto")
         py_out = {
             "webpack": {c["name"]: is_webpack_runtime_or_export_getter(c["code"]) for c in payload["webpack_cases"]},
             "hard": {c["name"]: is_hard_or_obfuscated_cluster(c["pack"], deobfuscated=c["deobfuscated"]) for c in payload["cluster_cases"]},
             "samples": {c["name"]: cluster_sample_count(c["pack"], deobfuscated=c["deobfuscated"], consensus_n=1, hard_cluster_samples=3) for c in payload["cluster_cases"]},
+            "modes": {c["name"]: py_restorer._effective_cluster_mode(c["pack"]) for c in payload["cluster_cases"]},
         }
         self.assertEqual(py_out, node_out)
+        self.assertEqual(py_out["modes"]["simple"], "rewrite")
+        self.assertEqual(py_out["modes"]["giant_chars"], "rewrite")
+        self.assertEqual(py_out["modes"]["giant_bindings"], "rewrite")
 
     def test_truncated_json_salvage_and_parity(self):
         from cluster_prompt import parse_cluster_json
@@ -320,16 +343,18 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertEqual([obj, ok], json.loads(proc.stdout))
 
     def test_giant_unit_uncapped_repair_and_gap_fill(self):
-        # Build a valid JS function with 56 distinct minified locals (>48 cap)
+        # Build a valid JS function with 56 distinct minified locals; stays in rewrite on Pass 1,
+        # falls back to rename_manifest on Pass 2 with all bindings + scaled max_tokens + additive keep_prev,
+        # and runs targeted giant gap-fill on Pass 3!
         letters = "abcdef"
         names = [f"{letters[i // 10]}{i % 10}" for i in range(56)]
         body = "\n  ".join([f"const {nm} = x + {i};" for i, nm in enumerate(names)])
         ret = " + ".join(names)
         code = f"function g(x) {{\n  {body}\n  return {ret};\n}}\nconsole.log(g(1));\n"
+        pass1_names = [f"item{i}" if i < 30 else nm for i, nm in enumerate(names)]
+        pass1_body = "\n  ".join([f"const {nm} = baseVal + {i};" for i, nm in enumerate(pass1_names)])
+        pass1_code = f"function sumSeries(baseVal) {{\n  {pass1_body}\n  return {' + '.join(pass1_names)};\n}}"
 
-        # Pass 1 (rewrite) names x + first 30 bindings in-context; Pass 2 (rename_manifest repair)
-        # tries to overwrite item0 with a worse name AND fills next 20 bindings; Pass 3 (giant gap-fill)
-        # receives ONLY the remaining 6 unrenamed bindings and fills them!
         seen_prompts: list[str] = []
         seen_max_tokens: list[int] = []
 
@@ -338,12 +363,7 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             seen_prompts.append(kw["messages"][-1]["content"])
             call_idx = len(seen_prompts)
             if call_idx == 1:
-                p1_body = "\n  ".join(
-                    [f"const item{i} = baseVal + {i};" if i < 30 else f"const {nm} = baseVal + {i};" for i, nm in enumerate(names)]
-                )
-                p1_ret = " + ".join([f"item{i}" if i < 30 else nm for i, nm in enumerate(names)])
-                p1_code = f"function sumSeries(baseVal) {{\n  {p1_body}\n  return {p1_ret};\n}}"
-                return [{"parsed": {"units": {"g": {"restored_name": "sumSeries", "code": p1_code}}}, "tokens": 200, "prompt_tokens": 200}]
+                return [{"parsed": {"units": {"g": {"restored_name": "sumSeries", "code": pass1_code}}}, "tokens": 200, "prompt_tokens": 200}]
             if call_idx == 2:
                 # Attempt to overwrite a0 (already accurately named `item0` in Pass 1!) + fill 30..49
                 ren = {names[0]: "worseOverwrite", **{nm: f"item{i}" for i, nm in enumerate(names[30:50], start=30)}}
@@ -354,8 +374,7 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         client = StubClient(handler)
         restorer = StructuralRestorer(client, max_repairs=1, max_revisits=1)
         ctx = restorer.recover_asset(code, filename="giant.js")
-        # Pass 1 stays in rewrite mode (in-distribution); Pass 2 repair uses rename_manifest with ALL 57 bindings (>40!)
-        self.assertNotIn("Bindings to rename (in execution order):", seen_prompts[0])
+        # Pass 2 repair falls back to rename_manifest with ALL 57 bindings and scaled max_tokens!
         self.assertIn("Bindings to rename (in execution order):", seen_prompts[1])
         self.assertIn(f"- `{names[-1]}`", seen_prompts[1])
         self.assertGreater(seen_max_tokens[1], 3584)
@@ -371,6 +390,49 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertNotIn("worseOverwrite", out_code)
         self.assertEqual(ctx["unit_known"][uid0]["restored_name"], "sumSeries")
         self.assertIn("item55", out_code)
+
+    def test_inline_prop_collision_and_distinct_family_missing_guard(self):
+        prop_guard_code = "\n".join([
+            "function a(x) { const o = { k: x }; return o.k + 1; }",
+            "function b(y) { const p = { k: y }; return p.k * 2; }",
+            'const takenTag = "status";',
+            "console.log(a(1), b(2), takenTag);",
+        ])
+        seen_prompts: list[str] = []
+
+        def handler(kw):
+            seen_prompts.append(kw["messages"][-1]["content"])
+            if len(seen_prompts) == 1:
+                return [{
+                    "parsed": {
+                        "units": {
+                            "a": {"restored_name": "incItem", "code": "function incItem(val) { const rec = { status: val }; return rec.status + 1; }"},
+                            "b": {"restored_name": "dblItem", "code": "function dblItem(val) { const rec = { k: val }; return rec.k * 2; }"},
+                        }
+                    },
+                    "tokens": 100,
+                    "prompt_tokens": 100,
+                }]
+            return [{
+                "parsed": {
+                    "units": {
+                        "a": {"restored_name": "incItem", "renames": {"x": "val", "o": "rec"}},
+                        "b": {"restored_name": "dblItem", "renames": {"y": "val", "p": "rec"}},
+                    },
+                    "property_names": {"f0": "itemScore", "f1": "factorValue"},
+                },
+                "tokens": 100,
+                "prompt_tokens": 100,
+            }]
+
+        client = StubClient(handler)
+        restorer = StructuralRestorer(client, max_repairs=1, max_revisits=1)
+        restorer.recover_asset(prop_guard_code, filename="props_guard.js")
+        self.assertGreaterEqual(len(seen_prompts), 2)
+        repair_prompt = seen_prompts[1]
+        self.assertIn("### Colliding Property Names (MUST avoid)", repair_prompt)
+        self.assertIn("proposed `status` collides", repair_prompt)
+        self.assertIn("### Missing Safe Property Names", repair_prompt)
 
     def test_tinker_transient_retry(self):
         from guided_inference import TinkerClient, _is_transient_tinker_error

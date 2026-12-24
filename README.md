@@ -30,10 +30,10 @@ Evaluated on **Wide Bench**: 20 web apps compiled across 14 minifier, bundler, a
 | **Repair Turns Required** | **90** *(1.8× fewer)* | 164 | — | — | 0 |
 | **Mean Wall Time / Timeouts** | **32.2s** *(2.1× faster, 0 timeouts)* | 68.8s *(0 timeouts)* | 144.9s *(3 timeouts)* | 71.1s *(0 timeouts)* | **1.0s** *(0 timeouts)* |
 
-- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets, `SAMPLES=1`):** **51 / 51 (100.0%)** strict-valid, rename-check & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **`55.71%` vF1 / `58.11%` vF1|ren** (all-time record, `+0.64 pp` vs `v54`), **`41.27%` exact (`+0.43 pp`)**, **`31.29%` propF1 (`+0.69 pp`, `66.81%` propF1|ren)**, `0` timeouts.
-- **24-app headless Chrome `/v1/map` parity (`SAMPLES=1`):** **24 / 24 (100.0%, 0 errors)** runtime parity, **`97.54%`** renamed, **`49.83%`** micro exact match, **`56.12%`** strict micro subtoken F1 (`54.63%` family macro F1 — minified **`56.57%`**, obfuscated **`57.65%`**, compiled `54.42%`).
+- **Bench-v2 (51 zero-contamination held-out production SPA, multi-chunk & hard-compiler assets, `SAMPLES=1`):** **51 / 51 (100.0%)** strict-valid, rename-check & runtime load parity, **32 / 32 (100.0%) Headless Chromium behavioral parity**, **`56.89%` vF1 / `59.34%` vF1|ren** (all-time record, `+1.19 pp` from Harness-3b), **`42.26%` exact (`+0.99 pp`)**, **`37.24%` propF1 (`+5.95 pp`, `69.86%` propF1|ren, `45.98%` uPropF1 `+9.18 pp`, `53.30%` propCov `+6.47 pp`)**, `0` timeouts.
+- **24-app headless Chrome `/v1/map` parity (`SAMPLES=1`):** **24 / 24 (100.0%, 0 errors)** runtime parity, **`97.80%`** renamed (`2,308 / 2,360`), **`50.04%`** micro exact match, **`56.70%`** strict micro subtoken F1 (`55.09%` family macro F1 — obfuscated **`62.51%` (`+4.87 pp`)**, minified `55.46%`, compiled `53.11%`).
 - **Module Architect (80 unseen cases across held-out repos, incl. Stage-A subsystem grouping):** **`0.5563` mean reward (all-time record, `+0.0118` vs `v54`)**, `0.4870` ARI, `0.4774` pathF1, **`0.955s` mean latency (`2.26×` faster)**.
-- **Wide Bench (42 assets, 100% strict, 0 timeouts, `SAMPLES=1`):** **`54.19%` vF1**, **`56.21%` vF1|ren**, **`44.90%` propF1 (`+5.12 pp` vs `v54`, `50.02%` propF1|ren)**, **`29.27%` uPropF1 (`+1.67 pp`)**, `42.84%` exact.
+- **Wide Bench (42 assets, 100% strict, 0 timeouts, `SAMPLES=1`):** **`55.35%` vF1 (`+1.15 pp`)**, **`57.05%` vF1|ren (`+0.83 pp`)**, **`43.53%` exact (`+0.70 pp`)**, **`97.03%` renamed (`+0.62 pp`)**, **`91.63%` propCov (`+1.86 pp`, `39.32%` propF1)**, `89` repairs (`-7`).
 
 ![Wide Bench Harness Comparison: SourceMedic vs tooled opencode and pi on Base Inkling-2-Mini](docs/assets/harness-comparison.png)
 

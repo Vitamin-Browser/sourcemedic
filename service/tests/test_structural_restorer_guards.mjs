@@ -238,12 +238,42 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.equal(badOk, false);
   assert.deepEqual(badObj, {});
 
-  // Giant unit (>48 bindings) stays in rewrite Pass-1, exposes all >48 bindings in Pass-2 repair
-  // with scaled maxTokens + strictly additive keep_prev, and runs targeted giant gap-fill pass!
+  // Auto mode keeps regular functions in rewrite mode on Pass 1 (even if long/many bindings) and routes
+  // __top_* / whole-class / elided units directly to rename_manifest; Pass-2 repair falls back to rename_manifest.
+  {
+    const rAuto = new StructuralRestorer({ sampleJson: async () => [] }, { clusterMode: 'auto' });
+    assert.equal(rAuto._effectiveClusterMode(SIMPLE_PACK), 'rewrite');
+    assert.equal(
+      rAuto._effectiveClusterMode({
+        units: [{
+          unit_id: 'app.js::big@0',
+          code: `function big(a) { const s = "${'x'.repeat(2800)}"; return a + s.length; }`,
+          identifiers: { own: 'big', ordered_bindings: [{ id: 'a' }] },
+        }],
+      }),
+      'rewrite',
+    );
+    assert.equal(
+      rAuto._effectiveClusterMode({
+        units: [{
+          unit_id: 'app.js::__top_0@0',
+          code: 'const a = 1;',
+          identifiers: { own: '__top_0', ordered_bindings: [{ id: 'a' }] },
+        }],
+      }),
+      'rename_manifest',
+    );
+  }
+
+  // Giant unit (>30 bindings) stays in rewrite on Pass 1, falls back to rename_manifest on Pass 2 with all
+  // bindings + scaled maxTokens + strictly additive keep_prev, and runs targeted giant gap-fill on Pass 3!
   const letters = 'abcdef';
   const names = Array.from({ length: 56 }, (_, i) => `${letters[Math.floor(i / 10)]}${i % 10}`);
   const body = names.map((nm, i) => `const ${nm} = x + ${i};`).join('\n  ');
   const giantCode = `function g(x) {\n  ${body}\n  return ${names.join(' + ')};\n}\nconsole.log(g(1));\n`;
+  const pass1Names = names.map((nm, i) => (i < 30 ? `item${i}` : nm));
+  const pass1Body = pass1Names.map((nm, i) => `const ${nm} = baseVal + ${i};`).join('\n  ');
+  const pass1Code = `function sumSeries(baseVal) {\n  ${pass1Body}\n  return ${pass1Names.join(' + ')};\n}`;
   const prompts = [];
   const maxTokensSeen = [];
   const giantClient = {
@@ -253,10 +283,7 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
       maxTokensSeen.push(opts.maxTokens);
       const idx = prompts.length;
       if (idx === 1) {
-        const p1Body = names.map((nm, i) => (i < 30 ? `const item${i} = baseVal + ${i};` : `const ${nm} = baseVal + ${i};`)).join('\n  ');
-        const p1Ret = names.map((nm, i) => (i < 30 ? `item${i}` : nm)).join(' + ');
-        const p1Code = `function sumSeries(baseVal) {\n  ${p1Body}\n  return ${p1Ret};\n}`;
-        return [{ parsed: { units: { g: { restored_name: 'sumSeries', code: p1Code } } }, tokens: 200, prompt_tokens: 200 }];
+        return [{ parsed: { units: { g: { restored_name: 'sumSeries', code: pass1Code } } }, tokens: 200, prompt_tokens: 200 }];
       }
       const ren = {};
       if (idx === 2) {
@@ -271,7 +298,6 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   const rGiant = new StructuralRestorer(giantClient, { maxRepairs: 1, maxRevisits: 1 });
   const ctxGiant = await rGiant.recoverAsset(giantCode, { filename: 'giant.js' });
   assert.equal(prompts.length, 3);
-  assert.ok(!prompts[0].includes('Bindings to rename (in execution order):'));
   assert.ok(prompts[1].includes('Bindings to rename (in execution order):'));
   assert.ok(prompts[1].includes(`- \`${names[55]}\``));
   assert.ok(maxTokensSeen[1] > 3584);
@@ -282,6 +308,56 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.ok(giantOut.includes('item55') && giantOut.includes('item0'));
   assert.equal(ctxGiant.unit_known[uid0].restored_name, 'sumSeries');
   assert.ok(!giantOut.includes('worseOverwrite'));
+
+  // Upgrade 2.3: Inline prop_proposals checked against taken_props AND distinct families sharing a mangled key
+  // do not suppress missing_props for one another.
+  {
+    const propGuardCode = [
+      'function a(x) { const o = { k: x }; return o.k + 1; }',
+      'function b(y) { const p = { k: y }; return p.k * 2; }',
+      'const takenTag = "status";',
+      'console.log(a(1), b(2), takenTag);',
+    ].join('\n');
+    const propPrompts = [];
+    const propClient = {
+      guidedDecoding: false,
+      async sampleJson(opts) {
+        const text = opts.messages[opts.messages.length - 1].content;
+        propPrompts.push(text);
+        if (propPrompts.length === 1) {
+          // Pass 1 (rewrite): rename `a`'s `.k` inline to colliding `"status"`, leave `b`'s `.k` unrenamed!
+          return [{
+            parsed: {
+              units: {
+                a: { restored_name: 'incItem', code: 'function incItem(val) { const rec = { status: val }; return rec.status + 1; }' },
+                b: { restored_name: 'dblItem', code: 'function dblItem(val) { const rec = { k: val }; return rec.k * 2; }' },
+              },
+            },
+            tokens: 100,
+            prompt_tokens: 100,
+          }];
+        }
+        return [{
+          parsed: {
+            units: {
+              a: { restored_name: 'incItem', renames: { x: 'val', o: 'rec' } },
+              b: { restored_name: 'dblItem', renames: { y: 'val', p: 'rec' } },
+            },
+            property_names: { f0: 'itemScore', f1: 'factorValue' },
+          },
+          tokens: 100,
+          prompt_tokens: 100,
+        }];
+      },
+    };
+    const rProps = new StructuralRestorer(propClient, { maxRepairs: 1, maxRevisits: 1 });
+    await rProps.recoverAsset(propGuardCode, { filename: 'props_guard.js' });
+    assert.ok(propPrompts.length >= 2, 'expected repair round for colliding inline prop + distinct missing family');
+    const repairPrompt = propPrompts[1];
+    assert.ok(repairPrompt.includes('### Colliding Property Names (MUST avoid)'), `expected colliding inline prop feedback: ${repairPrompt}`);
+    assert.ok(repairPrompt.includes('proposed `status` collides'), `expected inline status collision cited: ${repairPrompt}`);
+    assert.ok(repairPrompt.includes('### Missing Safe Property Names'), `expected distinct missing family feedback: ${repairPrompt}`);
+  }
 
   // Same-owner object/Vue methods cluster together instead of fragmenting into singletons
   const vueObjCode = `

@@ -330,11 +330,7 @@ class StructuralRestorer:
             is_whole_class = bool(
                 re.match(r"^(?:export\s+(?:default\s+)?)?(?:class\s+(?!__SM_Class__\b)|[A-Za-z_$][\w$]*\s*=\s*(?:new\s+)?class\b)", code_s)
             )
-            if (
-                u.get("elide_map")
-                or "__top_" in str(u.get("unit_id") or "")
-                or is_whole_class
-            ):
+            if u.get("elide_map") or "__top_" in str(u.get("unit_id") or "") or is_whole_class:
                 return "rename_manifest"
         return "rewrite"
 
@@ -1892,9 +1888,21 @@ class StructuralRestorer:
                             naming_gaps[uid] = missed
                 # Check for unnamed or taken-colliding safe property families in this cluster
                 cur_pnames = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
-                inline_prop_keys: set[str] = set()
-                for uid in unit_ids:
-                    inline_prop_keys.update((assessed[uid].get("prop_proposals") or {}).keys())
+                inline_by_uid = {
+                    uid: (assessed[uid].get("prop_proposals") or {})
+                    for uid in unit_ids
+                }
+                fams_per_uid_key: dict[tuple[str, str], int] = {}
+                key_fam_count: dict[str, int] = {}
+                has_any_unit_occs = False
+                for prec in pack_props:
+                    pkey0 = str(prec.get("key") or "")
+                    key_fam_count[pkey0] = key_fam_count.get(pkey0, 0) + 1
+                    u_occs0 = prec.get("unit_occs")
+                    if isinstance(u_occs0, dict) and u_occs0:
+                        has_any_unit_occs = True
+                        for occ_uid in u_occs0:
+                            fams_per_uid_key[(str(occ_uid), pkey0)] = fams_per_uid_key.get((str(occ_uid), pkey0), 0) + 1
                 missing_props: list[dict[str, Any]] = []
                 colliding_props: list[tuple[dict[str, Any], str]] = []
                 if not is_giant_gap_pass:
@@ -1904,11 +1912,40 @@ class StructuralRestorer:
                         raw_pn = cur_pnames.get(fid)
                         pn = (raw_pn.get("name") if isinstance(raw_pn, dict) else raw_pn)
                         pn = pn.strip() if isinstance(pn, str) else ""
-                        if not pn or pn == pkey:
-                            if fid not in known_prop_names and pkey not in inline_prop_keys:
-                                missing_props.append(prec)
-                        elif pn in taken_props:
-                            colliding_props.append((prec, pn))
+                        if pn and pn != pkey:
+                            if pn in taken_props:
+                                colliding_props.append((prec, pn))
+                            continue
+                        u_occs = prec.get("unit_occs") if isinstance(prec.get("unit_occs"), dict) else {}
+                        bad_inline = ""
+                        covered_inline = False
+                        if u_occs:
+                            fam_uids = [uid for uid in unit_ids if uid in u_occs]
+                            for uid in fam_uids:
+                                raw_ipn = inline_by_uid[uid].get(pkey)
+                                ipn = raw_ipn.strip() if isinstance(raw_ipn, str) else ""
+                                if not ipn or ipn == pkey:
+                                    continue
+                                if ipn in taken_props:
+                                    if not bad_inline:
+                                        bad_inline = ipn
+                                elif fams_per_uid_key.get((uid, pkey), 0) == 1:
+                                    covered_inline = True
+                        elif not has_any_unit_occs:
+                            for uid in unit_ids:
+                                raw_ipn = inline_by_uid[uid].get(pkey)
+                                ipn = raw_ipn.strip() if isinstance(raw_ipn, str) else ""
+                                if not ipn or ipn == pkey:
+                                    continue
+                                if ipn in taken_props:
+                                    if not bad_inline:
+                                        bad_inline = ipn
+                                elif key_fam_count.get(pkey, 0) == 1:
+                                    covered_inline = True
+                        if bad_inline:
+                            colliding_props.append((prec, bad_inline))
+                        elif fid not in known_prop_names and not covered_inline:
+                            missing_props.append(prec)
                 prop_gap = bool(missing_props or colliding_props)
                 if not weak and not prop_gap:
                     break

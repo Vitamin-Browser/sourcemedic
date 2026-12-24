@@ -1666,7 +1666,29 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
           textUses.push(recv);
           argNodes.forEach((a) => a !== null && textUses.push(a));
           if (m === 'join' || m === 'includes' || m === 'indexOf' || m === 'lastIndexOf') textUses.push(elementOf());
-          if (m === 'split' || m === 'match' || m === 'matchAll' || m === 'exec') { const arr = alloc('array', e); add(field(arr, '[]'), PRIM); add(out, arr); }
+          if (m === 'split') {
+            const arr = alloc('array', e);
+            const sep = args[0];
+            const limitArg = args[1];
+            const constSplit = isMember && t.isStringLiteral(callee.object) && sep?.isStringLiteral()
+              && (args.length === 1 || (args.length === 2 && limitArg?.isNumericLiteral()));
+            if (constSplit) {
+              const parts = args.length === 2
+                ? callee.object.value.split(sep.node.value, limitArg.node.value)
+                : callee.object.value.split(sep.node.value);
+              const uniq = [...new Set(parts)];
+              if (uniq.length < cap) {
+                for (const text of uniq) {
+                  add(field(arr, '[]'), { kind: 'str', prim: true, text, node: null, observed: false });
+                }
+              } else {
+                add(field(arr, '[]'), PRIM);
+              }
+            } else {
+              add(field(arr, '[]'), PRIM);
+            }
+            add(out, arr);
+          } else if (m === 'match' || m === 'matchAll' || m === 'exec') { const arr = alloc('array', e); add(field(arr, '[]'), PRIM); add(out, arr); }
           else if (NUMBER_METHODS.has(m)) add(out, NUM);
           else if (!['has', 'delete', 'clear', 'test', 'includes', 'startsWith', 'endsWith', 'preventDefault', 'stopPropagation'].includes(m)) add(out, PRIM);
         }

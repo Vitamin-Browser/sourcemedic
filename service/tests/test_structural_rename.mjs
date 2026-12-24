@@ -798,3 +798,120 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.match(r.code, /function shared\(value1499\)\{return value1499\+1499\}$/);
   console.log('PASS renames across many sibling scopes');
 }
+
+// Upgrade 1: Scope-safe trailing-digit de-duplication pass (`deduplicateDisjointNumericSuffixes`)
+{
+  const { deduplicateDisjointNumericSuffixes, checkWholeFile } = await import('../src/structural_rename.mjs');
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+
+  // (a) Disjoint sibling arrow & block scopes (`item2` -> `item`, `item_3` -> `item`, shorthand preserved)
+  const disjointCode = [
+    'function summarize(listA, listB) {',
+    '  const a = listA.map((item) => item.id);',
+    '  const b = listB.map((item2) => ({ item2, len: item2.name.length }));',
+    '  { const item_3 = listA[0]; console.log(item_3); }',
+    '  return [a, b];',
+    '}',
+  ].join('\n');
+  const rDisjoint = deduplicateDisjointNumericSuffixes(disjointCode);
+  assert.equal(rDisjoint.ok, true);
+  assert.equal(rDisjoint.applied.length, 2);
+  assert.match(rDisjoint.code, /listB\.map\(\(item\) => \(\{ item2: item, len: item\.name\.length \}\)\)/);
+  assert.match(rDisjoint.code, /\{ const item = listA\[0\]; console\.log\(item\); \}/);
+  assert.equal(checkWholeFile(disjointCode, rDisjoint.code).ok, true);
+
+  // (b) Blocked outer-scope reference (`week2` kept when outer `week` is referenced inside scope or nested closure)
+  const outerRefCode = [
+    'function compareWeeks(week, weeks) {',
+    '  const a = weeks.map((week2) => week2 - week);',
+    '  const b = weeks.map((week3) => () => week + week3);',
+    '  return [a, b];',
+    '}',
+  ].join('\n');
+  const rOuter = deduplicateDisjointNumericSuffixes(outerRefCode);
+  assert.equal(rOuter.ok, true);
+  assert.equal(rOuter.applied.length, 0);
+  assert.equal(rOuter.code, outerRefCode);
+
+  // (c) Blocked inner shadow capture (`item2` referenced inside descendant scope that binds `item`)
+  const innerShadowCode = [
+    'function combine(rows) {',
+    '  return rows.map((item2) => rows.map((item) => item + item2));',
+    '}',
+  ].join('\n');
+  const rShadow = deduplicateDisjointNumericSuffixes(innerShadowCode);
+  assert.equal(rShadow.ok, true);
+  assert.equal(rShadow.applied.length, 0);
+  assert.equal(rShadow.code, innerShadowCode);
+
+  // (d) Preserved non-duplicate numbered names (`vec2`, `sha256`, `base64`, `html5`) & original-digit provenance
+  const numberedCode = [
+    'function hashPoint(vec2, sha256, base64, html5) {',
+    '  return vec2.x + sha256.length + base64.length + html5.length;',
+    '}',
+  ].join('\n');
+  const rNum = deduplicateDisjointNumericSuffixes(numberedCode);
+  assert.equal(rNum.ok, true);
+  assert.equal(rNum.applied.length, 0);
+  assert.equal(rNum.code, numberedCode);
+
+  // When original code already ended in that digit (`vec2` or `x2`), keep it even if `<base>` exists elsewhere
+  const origHadDigit = 'function f(a, b) { const x = a.map((t) => t + 1); const y = b.map((t2) => t2 + 2); return [x, y]; }';
+  const recFromDigit = 'function f(a, b) { const x = a.map((item) => item + 1); const y = b.map((item2) => item2 + 2); return [x, y]; }';
+  const rOrigDigit = deduplicateDisjointNumericSuffixes(recFromDigit, { origCode: origHadDigit });
+  assert.equal(rOrigDigit.ok, true);
+  assert.equal(rOrigDigit.applied.length, 0);
+  assert.equal(rOrigDigit.code, recFromDigit);
+
+  // End-to-end via shared Node AST RPC daemon (`structural-assemble`)
+  const shippedDup = 'function f(a,b){return a.map(t=>t.k).concat(b.map(e=>e.k))}console.log(f([{k:1}],[{k:2}]));';
+  const prepDup = await dispatch('structural-prepare', { code: shippedDup, filename: 'dup.js' });
+  const uid = Object.keys(prepDup.unit_spans).find((k) => k.includes('::f@'));
+  const asmDup = await dispatch('structural-assemble', {
+    shipped: shippedDup,
+    lifted_code: prepDup.lifted_code,
+    filename: 'dup.js',
+    modules: prepDup.modules,
+    unit_spans: prepDup.unit_spans,
+    unit_results: {
+      [uid]: {
+        code: 'function f(listA, listB) { return listA.map((item) => item.k).concat(listB.map((item2) => item2.k)); }',
+        verified_code: 'function f(listA, listB) { return listA.map((item) => item.k).concat(listB.map((item2) => item2.k)); }',
+      },
+    },
+    property_renames: [{ from: 'k', to: 'score', rank: 3, unit: uid }],
+  });
+  assert.equal(asmDup.ok, true);
+  assert.doesNotMatch(asmDup.code, /\bitem2\b/, `expected item2 deduplicated in assembled code: ${asmDup.code}`);
+  assert.match(asmDup.code, /item\.score/, `expected property rename aligned after dedup: ${asmDup.code}`);
+  console.log('PASS Upgrade 1: deduplicateDisjointNumericSuffixes (scope-safe + AST RPC daemon)');
+}
+
+// Upgrade 2.2: Safe property `name_in_use` suffix fallback (`${to}_`, `${to}_2`, ...)
+{
+  const { renameFileProperties, checkWholeFile } = await import('../src/structural_rename.mjs');
+
+  // Safe property whose only vote collides with an existing string/property falls back to `${to}_` (and `${to}_2`)
+  const collideCode = '(()=>{const a={x:1,y:2};const other={status:1,status_:2};console.log(a.x+a.y,other.status,other.status_);})();';
+  const rFallback = renameFileProperties(collideCode, [
+    { from: 'x', to: 'status', rank: 3 },
+    { from: 'y', to: 'status', rank: 3 },
+  ]);
+  assert.equal(rFallback.applied.x, 'status_2', `expected x -> status_2 (skipping taken status and status_), got ${JSON.stringify(rFallback.applied)}`);
+  assert.equal(rFallback.applied.y, 'status_3', `expected y -> status_3 (avoiding overlap with x), got ${JSON.stringify(rFallback.applied)}`);
+  assert.match(rFallback.code, /a\.status_2\+a\.status_3/);
+
+  // Single collision with `taken` uses `${to}_`
+  const singleCollide = '(()=>{const a={x:1};const label="total";console.log(a.x,label);})();';
+  const rSingle = renameFileProperties(singleCollide, [{ from: 'x', to: 'total', rank: 3 }]);
+  assert.equal(rSingle.applied.x, 'total_');
+  assert.match(rSingle.code, /a\.total_/);
+
+  // Unsafe (escaped) property MUST NEVER fall back to `${to}_` even when its vote collides with `taken`
+  const escapedCollide = '(()=>{const a={x:1};const label="total";send(a);console.log(a.x,label);})();';
+  const rEsc = renameFileProperties(escapedCollide, [{ from: 'x', to: 'total', rank: 3 }]);
+  assert.deepEqual(rEsc.applied, {});
+  assert.equal(rEsc.skipped.x, 'object_escapes');
+  assert.equal(rEsc.code, escapedCollide);
+  console.log('PASS Upgrade 2.2: safe property name_in_use suffix fallback (soundly blocked on escaped objects)');
+}

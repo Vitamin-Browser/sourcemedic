@@ -138,6 +138,40 @@ function isWebpackModuleTable(node) {
   return modCount > 0 && modCount >= node.properties.length / 2;
 }
 
+const COLLECTION_ITERATION_METHODS = new Set([
+  'map', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex',
+  'some', 'every', 'reduce', 'reduceRight', 'flatMap', 'sort', 'toSorted', 'forEach',
+]);
+
+function isCollectionIterationCall(node) {
+  if (!node || node.type !== 'CallExpression') return false;
+  const callee = node.callee;
+  if (!callee || callee.type !== 'MemberExpression' || callee.computed) return false;
+  const prop = callee.property?.type === 'Identifier' ? callee.property.name : null;
+  if (!prop) return false;
+  if (COLLECTION_ITERATION_METHODS.has(prop)) return true;
+  if (prop === 'from' && callee.object?.type === 'Identifier' && callee.object.name === 'Array') return true;
+  return false;
+}
+
+function isInsideAnonymousCallback(path) {
+  let fn = path.getFunctionParent();
+  while (fn) {
+    const isAnon = fn.isArrowFunctionExpression() || (fn.isFunctionExpression() && !fn.node.id);
+    if (isAnon) {
+      let cur = fn;
+      let parent = fn.parentPath;
+      while (parent?.isParenthesizedExpression()) { cur = parent; parent = parent.parentPath; }
+      if (parent && (parent.isCallExpression() || parent.isOptionalCallExpression() || parent.isNewExpression())) {
+        const args = parent.node.arguments || [];
+        if (args.includes(cur.node) && !isWrapperCall(parent.node)) return true;
+      }
+    }
+    fn = fn.getFunctionParent();
+  }
+  return false;
+}
+
 function classifyDeclaratorInit(init) {
   if (!init) return { kind: 'Variable', fnNode: null, classNode: null, objNode: null };
   if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
@@ -152,7 +186,7 @@ function classifyDeclaratorInit(init) {
   if (init.type === 'ObjectExpression' && !isWebpackModuleTable(init) && hasObjectMethods(init)) {
     return { kind: 'ObjectModule', fnNode: null, classNode: null, objNode: init };
   }
-  if (init.type === 'CallExpression' && !isWrapperCall(init)) {
+  if (init.type === 'CallExpression' && !isWrapperCall(init) && !isCollectionIterationCall(init)) {
     for (const arg of init.arguments || []) {
       if (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') {
         return { kind: 'ComponentExpression', fnNode: arg, classNode: null, objNode: null };
@@ -349,6 +383,7 @@ export function discoverUnits(ast) {
       const n = p.node;
       if (n.start == null || covered(n.start)) return;
       if (n.id?.type !== 'Identifier' || !n.init || isWrapperCall(n.init)) return;
+      if (isInsideAnonymousCallback(p)) return;
       const info = classifyDeclaratorInit(n.init);
       if (info.kind === 'ComponentExpression' || info.kind === 'ObjectModule') {
         registerMaybeDecompose(n.id.name, info.kind, n, info.fnNode, info.classNode, info.objNode);

@@ -216,3 +216,39 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   assert.equal(miV.b.idiom_hint, '_createElementBlock');
   console.log('PASS v11 framework runtime idiom inference on mangled ESM imports');
 }
+
+// Upgrade 3.1: Collection iteration calls are not ComponentExpressions, and nested VariableDeclarators
+// inside anonymous callbacks (e.g. addEventListener("close", ...)) are not extracted as standalone units.
+{
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+  const listenerBundle = `
+    function render(x) { return x.name; }
+    const mapped = items.map((e) => e.id);
+    const filtered = items.filter((e) => e.active);
+    const fromSet = Array.from(set, (e) => e.label);
+    const MemoCard = React.memo((props) => render(props));
+    dialog.addEventListener("close", () => {
+      const o = items.find((e) => e.id === currentId);
+      const h = { fmt(v) { return String(v); } };
+      if (o) render(h.fmt(o));
+    });
+  `;
+  const engL = new BundleContextEngine({ 'listener.js': listenerBundle });
+  const unitByName = Object.fromEntries([...engL.units.values()].map((u) => [u.name, u]));
+  assert.equal(unitByName.mapped.kind, 'Variable');
+  assert.equal(unitByName.mapped.isFunction, false);
+  assert.equal(unitByName.filtered.kind, 'Variable');
+  assert.equal(unitByName.fromSet.kind, 'Variable');
+  assert.equal(unitByName.MemoCard.kind, 'ComponentExpression');
+  assert.equal(unitByName.MemoCard.isFunction, true);
+  assert.equal(unitByName.o, undefined, 'nested declarator inside anonymous addEventListener callback must not be extracted');
+  assert.equal(unitByName.h, undefined, 'nested ObjectModule declarator inside anonymous callback must not be extracted');
+
+  const prepL = await dispatch('structural-prepare', { code: listenerBundle, filename: 'listener.js' });
+  const topUnits = Object.values(prepL.unit_spans).filter((sp) => sp.id.includes('__top_'));
+  assert.ok(
+    topUnits.some((sp) => sp.code.includes('dialog.addEventListener("close"') && sp.code.includes('items.find')),
+    `expected extractTopLevelUnits to capture full addEventListener("close", ...) statement, got: ${JSON.stringify(topUnits.map((u) => u.code))}`,
+  );
+  console.log('PASS Upgrade 3.1: array iteration methods & nested callback declarators do not drop top-level event listeners');
+}

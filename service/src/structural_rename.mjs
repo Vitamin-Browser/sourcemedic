@@ -1168,6 +1168,230 @@ export function applyProgramRenames(code, renames = {}) {
   return result;
 }
 
+const NUMERIC_SUFFIX_RE = /^([A-Za-z_$][A-Za-z0-9_$]{1,}[A-Za-z])_?([2-9])$/;
+
+/**
+ * Scope-safe deterministic trailing-digit de-duplication pass.
+ * Targets local/param bindings whose recovered name matches `<base>_?<2-9>` (where `<base>` is
+ * >= 3 chars ending in a letter, already exists as another binding in the unit/file, and whose
+ * original minified/obfuscated name did not end in that digit) and renames `<base><digit>` -> `<base>`
+ * iff strictly AST scope-safe and verified by `checkJsFormalEquivalence`.
+ */
+export function deduplicateDisjointNumericSuffixes(code, opts = {}) {
+  const empty = { ok: true, code, edits: [], applied: [], map: (o) => o };
+  if (typeof code !== 'string' || !code.trim()) return empty;
+  const ast = parse(code);
+  if (!ast) return { ...empty, ok: false, error: 'unparseable' };
+
+  const observed = protectedRenameBindings(ast);
+  const aliased = sloppyAliasedBindings(ast);
+  const shorthandAt = new Set();
+  const freeRefScopes = new Map();
+  const allBindings = [];
+  const seenBindings = new Set();
+  const seenScopes = new Set();
+
+  const collectScopeBindings = (sc) => {
+    if (!sc || seenScopes.has(sc)) return;
+    seenScopes.add(sc);
+    for (const b of Object.values(sc.bindings || {})) {
+      if (b && !seenBindings.has(b)) {
+        seenBindings.add(b);
+        allBindings.push(b);
+      }
+    }
+  };
+
+  traverse(ast, {
+    Program(path) { collectScopeBindings(path.scope); },
+    Scopable(path) { collectScopeBindings(path.scope); },
+    ObjectProperty(path) {
+      const n = path.node;
+      if (!n.shorthand) return;
+      const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
+      if (id.type === 'Identifier') shorthandAt.add(id.start);
+    },
+    'Identifier|JSXIdentifier'(path) {
+      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+      const isAssignLhs = path.parentPath?.isAssignmentExpression() && path.parentPath.node.left === path.node;
+      const isUpdateArg = path.parentPath?.isUpdateExpression() && path.parentPath.node.argument === path.node;
+      let isPatternAssign = false;
+      if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !path.isBindingIdentifier()) {
+        const p = path.parentPath;
+        if (p && (p.isArrayPattern() || p.isObjectProperty() || p.isRestElement() || p.isAssignmentPattern())) {
+          isPatternAssign = Boolean(path.findParent((anc) => anc.isAssignmentExpression() && anc.get('left').isAncestor(path)));
+        }
+      }
+      if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !isPatternAssign) return;
+      if (!path.scope.getBinding(path.node.name)) {
+        let arr = freeRefScopes.get(path.node.name);
+        if (!arr) freeRefScopes.set(path.node.name, (arr = []));
+        arr.push(path.scope);
+      }
+    },
+  });
+
+  if (!allBindings.length) return empty;
+
+  const origBindingNames = new Set();
+  const pairedOrigName = new Map();
+  if (typeof opts.origCode === 'string' && opts.origCode.trim()) {
+    const origAst = parse(opts.origCode);
+    if (origAst) {
+      const origBindings = [];
+      const seenOrigScopes = new Set();
+      const seenOrigBindings = new Set();
+      const collectOrig = (sc) => {
+        if (!sc || seenOrigScopes.has(sc)) return;
+        seenOrigScopes.add(sc);
+        for (const b of Object.values(sc.bindings || {})) {
+          if (b && !seenOrigBindings.has(b)) {
+            seenOrigBindings.add(b);
+            origBindings.push(b);
+            if (b.identifier?.name) origBindingNames.add(b.identifier.name);
+          }
+        }
+      };
+      traverse(origAst, {
+        Program(path) { collectOrig(path.scope); },
+        Scopable(path) { collectOrig(path.scope); },
+      });
+      if (origBindings.length === allBindings.length) {
+        for (let i = 0; i < allBindings.length; i++) {
+          if (origBindings[i]?.identifier?.name) {
+            pairedOrigName.set(allBindings[i], origBindings[i].identifier.name);
+          }
+        }
+      }
+    }
+  }
+  const preservedNames = new Set(opts.preservedNames ? [...opts.preservedNames] : []);
+  const origMap = opts.originalNameMap instanceof Map
+    ? opts.originalNameMap
+    : (opts.originalNameMap && typeof opts.originalNameMap === 'object' ? new Map(Object.entries(opts.originalNameMap)) : null);
+
+  const plan = new Map();
+  const scopeNames = new Map();
+  const globalNameCounts = new Map();
+  for (const b of allBindings) {
+    const nm = b.identifier.name;
+    globalNameCounts.set(nm, (globalNameCounts.get(nm) || 0) + 1);
+    let sm = scopeNames.get(b.scope);
+    if (!sm) scopeNames.set(b.scope, (sm = new Map()));
+    let s = sm.get(nm);
+    if (!s) sm.set(nm, (s = new Set()));
+    s.add(b);
+  }
+  const hasOwnEffective = (sc, nm) => Boolean(scopeNames.get(sc)?.get(nm)?.size);
+  const isSameOrDescendantScope = (sc, ancestor) => {
+    for (let cur = sc; cur; cur = cur.parent) {
+      if (cur === ancestor) return true;
+    }
+    return false;
+  };
+  const refsOf = (b) => [...b.referencePaths, ...b.constantViolations];
+
+  for (const b of allBindings) {
+    if (!b.scope || b.scope.path.isProgram() || b.kind === 'module') continue;
+    const from = b.identifier?.name;
+    if (!from) continue;
+    const match = NUMERIC_SUFFIX_RE.exec(from);
+    if (!match) continue;
+    const base = match[1];
+    const digit = match[2];
+    if (!isUsableName(base) || RESERVED.has(base)) continue;
+    if (observed.has(b) || aliased.has(b) || observed.compiledNames?.has(base)) continue;
+    if (preservedNames.has(from) || origBindingNames.has(from)) continue;
+    const pairedOrig = pairedOrigName.get(b);
+    if (pairedOrig && pairedOrig.endsWith(digit)) continue;
+    if (origMap) {
+      const mappedOrig = origMap.get(b.identifier.start) ?? origMap.get(String(b.identifier.start)) ?? origMap.get(from);
+      if (typeof mappedOrig === 'string' && mappedOrig.endsWith(digit)) continue;
+    }
+    if ((globalNameCounts.get(base) || 0) < 1) continue;
+
+    // 1. `b.scope` has no own binding `<base>`.
+    if (hasOwnEffective(b.scope, base)) continue;
+
+    // 2. No reference inside `b.scope` resolves to an outer/free `<base>`.
+    let outerRefConflict = false;
+    for (const fsc of freeRefScopes.get(base) || []) {
+      if (isSameOrDescendantScope(fsc, b.scope)) { outerRefConflict = true; break; }
+    }
+    if (outerRefConflict) continue;
+    for (let anc = b.scope.parent; anc && !outerRefConflict; anc = anc.parent) {
+      const outerBindings = scopeNames.get(anc)?.get(base);
+      if (!outerBindings || !outerBindings.size) continue;
+      for (const ob of outerBindings) {
+        if (ob.path?.scope && isSameOrDescendantScope(ob.path.scope, b.scope)) {
+          outerRefConflict = true;
+          break;
+        }
+        for (const ref of refsOf(ob)) {
+          if (ref.scope && isSameOrDescendantScope(ref.scope, b.scope)) {
+            outerRefConflict = true;
+            break;
+          }
+        }
+        if (outerRefConflict) break;
+      }
+    }
+    if (outerRefConflict) continue;
+
+    // 3. No reference of `b` sits inside a descendant scope that binds `<base>`.
+    let innerShadowConflict = false;
+    for (const ref of refsOf(b)) {
+      for (let sc = ref.scope; sc && sc !== b.scope; sc = sc.parent) {
+        if (hasOwnEffective(sc, base)) { innerShadowConflict = true; break; }
+      }
+      if (innerShadowConflict) break;
+    }
+    if (innerShadowConflict) continue;
+
+    plan.set(b, base);
+    const sm = scopeNames.get(b.scope);
+    sm.get(from)?.delete(b);
+    let bs = sm.get(base);
+    if (!bs) sm.set(base, (bs = new Set()));
+    bs.add(b);
+    globalNameCounts.set(from, Math.max(0, (globalNameCounts.get(from) || 1) - 1));
+    globalNameCounts.set(base, (globalNameCounts.get(base) || 0) + 1);
+  }
+
+  if (!plan.size) return empty;
+
+  const edits = [];
+  const seen = new Set();
+  const editId = (node, from, to) => {
+    if (!node || node.start == null || node.end == null || seen.has(node.start)) return;
+    seen.add(node.start);
+    edits.push({ start: node.start, end: node.end, text: shorthandAt.has(node.start) ? `${from}: ${to}` : to });
+  };
+  const applied = [];
+  for (const [b, to] of plan) {
+    const from = b.identifier.name;
+    const ids = [b.identifier];
+    for (const ref of refsOf(b)) {
+      if (ref.isIdentifier() || ref.isJSXIdentifier()) ids.push(ref.node);
+      else {
+        const found = ref.getBindingIdentifiers(true)[from];
+        for (const id of [].concat(found || [])) ids.push(id);
+      }
+    }
+    for (const node of ids) editId(node, from, to);
+    applied.push({ from, to, pos: b.identifier.start });
+  }
+  if (!edits.length) return empty;
+
+  const patched = applyEdits(code, edits);
+  // 4. Verify formal equivalence via checkJsFormalEquivalence; fall back safely on any mismatch.
+  const check = checkJsFormalEquivalence(code, patched.code, { bindingsOnly: true });
+  if (!check.formally_equivalent) {
+    return { ok: false, error: firstUnsat(check), code, edits: [], applied: [], map: (o) => o };
+  }
+  return { ok: true, code: patched.code, edits, applied, map: patched.map };
+}
+
 /** Exact rename-equivalence of two whole files (program renames only). */
 export function checkWholeFile(original, candidate, options = {}) {
   // Only bindings were renamed; property keys are untouched by construction.
@@ -1631,19 +1855,36 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
     const fComps = new Set(f.components || []);
     let chosen = null;
     let firstReason = null;
+    let firstCollidingVote = null;
+    let onlyNameInUse = true;
     // Try candidate votes in rank/count order so a colliding #1 vote can fall back cleanly to #2.
     for (const [to] of rankedVotes(vs)) {
       let reason = null;
       if (!looksMangledProp(from)) reason = 'not_minified';
       else if (!isUsableName(to) || PROTO_AND_RUNTIME_PROPS.has(to)) reason = 'unusable_name';
-      else if (taken.has(to) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
       else if (uncovered.has(from)) reason = 'unresolved_site';
       else if (f.reason) reason = f.reason;
       else if (!f.sites.length) reason = 'no_site';
       else if (f.sites.some((x) => !editable(x.file))) reason = 'site_in_read_only_file';
+      else if (taken.has(to) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
       if (!reason) { chosen = to; break; }
       firstReason ||= reason;
+      if (reason === 'name_in_use') firstCollidingVote ||= to;
+      else onlyNameInUse = false;
       if (reason !== 'name_in_use' && reason !== 'unusable_name') break;
+    }
+    // When all votes for a SAFE property family fail only because `name_in_use`, fall back to the
+    // first unused `${to}_` (or `${to}_2`, etc.) so sound internal properties are never left mangled.
+    if (!chosen && onlyNameInUse && firstCollidingVote && !f.reason && !uncovered.has(from)
+        && looksMangledProp(from) && f.sites.length && !f.sites.some((x) => !editable(x.file))) {
+      for (let suffix = 0; suffix < 32; suffix++) {
+        const cand = suffix === 0 ? `${firstCollidingVote}_` : `${firstCollidingVote}_${suffix + 1}`;
+        if (isUsableName(cand) && !PROTO_AND_RUNTIME_PROPS.has(cand)
+            && !taken.has(cand) && !reserved.has(cand) && !overlapsTarget(cand, from, fComps)) {
+          chosen = cand;
+          break;
+        }
+      }
     }
     if (!chosen) { if (vs.size && [...vs.values()].some((v) => v.rank >= 0)) skipped[from] ||= firstReason; continue; }
     wanted.set(i, chosen);

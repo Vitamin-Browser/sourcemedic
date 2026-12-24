@@ -32,7 +32,7 @@ import {
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { verifyContributionRpc } from './contribution_verifier.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, deduplicateDisjointNumericSuffixes, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parseJsFirst } from './js_canonicalizer.mjs';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
@@ -1243,7 +1243,16 @@ function prepareAssembly(params) {
     rv = { ...rv, skipped: { ...(rv.skipped || {}), ...culpritSkipped } };
   }
   const renamed = renameCheck.ok && rd.ok;
-  const bindingMap = renamed ? rd.map : (o) => o;
+  let finalDisplayCode = renamed ? rd.code : display.code;
+  let bindingMap = renamed ? rd.map : (o) => o;
+  const dedup = deduplicateDisjointNumericSuffixes(finalDisplayCode, {
+    origCode: params.shipped || undefined,
+  });
+  if (dedup.ok && dedup.edits.length) {
+    finalDisplayCode = dedup.code;
+    const prevMap = bindingMap;
+    bindingMap = (o) => dedup.map(prevMap(o));
+  }
   const where = {};
   for (const [id, w] of Object.entries(display.where)) where[id] = { start: bindingMap(w.start), end: bindingMap(w.end) };
   // Property names: each proposal votes for the key families with a site in the unit that
@@ -1253,7 +1262,7 @@ function prepareAssembly(params) {
     return w ? { ...p, start: w.start, end: w.end } : p;
   });
   return {
-    display_code: renamed ? rd.code : display.code,
+    display_code: finalDisplayCode,
     where,
     chosen: chosen.map((sp) => sp.id),
     renames: renamed ? rv.applied : {},

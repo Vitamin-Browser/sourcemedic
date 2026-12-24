@@ -1830,8 +1830,23 @@ export class StructuralRestorer {
         }
         // Unnamed or taken-colliding safe property families in this cluster.
         const curPnames = isDict(own(parsed, 'property_names')) ? parsed.property_names : {};
-        const inlinePropKeys = new Set();
-        for (const uid of unitIds) for (const k of Object.keys(dictOr(own(assessed[uid], 'prop_proposals')))) inlinePropKeys.add(k);
+        const inlineByUid = D();
+        for (const uid of unitIds) put(inlineByUid, uid, dictOr(own(assessed[uid], 'prop_proposals')));
+        const famsPerUidKey = new Map();
+        const keyFamCount = new Map();
+        let hasAnyUnitOccs = false;
+        for (const prec of packProps) {
+          const pkey0 = strOrEmpty(own(prec, 'key'));
+          keyFamCount.set(pkey0, (keyFamCount.get(pkey0) || 0) + 1);
+          const uOccs0 = own(prec, 'unit_occs');
+          if (isDict(uOccs0) && truthy(uOccs0)) {
+            hasAnyUnitOccs = true;
+            for (const occUid of Object.keys(uOccs0)) {
+              const mk = `${pyStr(occUid)}\0${pkey0}`;
+              famsPerUidKey.set(mk, (famsPerUidKey.get(mk) || 0) + 1);
+            }
+          }
+        }
         const missingProps = [];
         const collidingProps = [];
         if (!isGiantGapPass) {
@@ -1841,10 +1856,41 @@ export class StructuralRestorer {
             const rawPn = own(curPnames, fid);
             let pn = isDict(rawPn) ? own(rawPn, 'name') : rawPn;
             pn = isStr(pn) ? pyStrip(pn) : '';
-            if (!pn || pn === pkey) {
-              if (!has(knownPropNames, fid) && !inlinePropKeys.has(pkey)) missingProps.push(prec);
-            } else if (takenProps.has(pn)) {
-              collidingProps.push([prec, pn]);
+            if (pn && pn !== pkey) {
+              if (takenProps.has(pn)) collidingProps.push([prec, pn]);
+              continue;
+            }
+            const uOccs = isDict(own(prec, 'unit_occs')) ? prec.unit_occs : {};
+            let badInline = '';
+            let coveredInline = false;
+            if (truthy(uOccs)) {
+              for (const uid of unitIds) {
+                if (!has(uOccs, uid)) continue;
+                const rawIpn = own(inlineByUid[uid], pkey);
+                const ipn = isStr(rawIpn) ? pyStrip(rawIpn) : '';
+                if (!ipn || ipn === pkey) continue;
+                if (takenProps.has(ipn)) {
+                  if (!badInline) badInline = ipn;
+                } else if ((famsPerUidKey.get(`${uid}\0${pkey}`) || 0) === 1) {
+                  coveredInline = true;
+                }
+              }
+            } else if (!hasAnyUnitOccs) {
+              for (const uid of unitIds) {
+                const rawIpn = own(inlineByUid[uid], pkey);
+                const ipn = isStr(rawIpn) ? pyStrip(rawIpn) : '';
+                if (!ipn || ipn === pkey) continue;
+                if (takenProps.has(ipn)) {
+                  if (!badInline) badInline = ipn;
+                } else if ((keyFamCount.get(pkey) || 0) === 1) {
+                  coveredInline = true;
+                }
+              }
+            }
+            if (badInline) {
+              collidingProps.push([prec, badInline]);
+            } else if (!has(knownPropNames, fid) && !coveredInline) {
+              missingProps.push(prec);
             }
           }
         }

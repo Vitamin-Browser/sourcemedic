@@ -250,3 +250,68 @@ console.log('PASS strings compiled as code protect the bindings they can see');
   assert.equal(famO2?.reason, 'object_escapes', 'conditional overwrite must still mark object escaped');
   console.log('PASS local live-range splitting separates Closure ADVANCED slot reuse soundly');
 }
+
+// Upgrade 2.1: Constant StringLiteral.split(StringLiteral) populates exact string keys instead of PRIM.
+{
+  // Reading `obj[k]` over `"voucherId accountName".split(" ")` must NOT mark unrelated internal `obj.a` as keys_enumerated,
+  // while keeping `"voucherId"` and `"accountName"` pinned (`key_not_editable`) and escaping objects pinned (`object_escapes`).
+  const splitSafe = `
+    function inspect() {
+      const obj = { a: 42, voucherId: "V-1", accountName: "Acme" };
+      for (const k of "voucherId accountName".split(" ")) {
+        console.log(obj[k]);
+      }
+      return obj.a;
+    }
+    inspect();
+  `;
+  const fSafe = analyzeValueFlow(parse(splitSafe)).keyFamilies();
+  assert.equal(fSafe.find((f) => f.key === 'a')?.reason, null, 'unrelated internal key a should stay safe');
+  assert.equal(fSafe.find((f) => f.key === 'voucherId')?.reason, 'key_not_editable');
+  assert.equal(fSafe.find((f) => f.key === 'accountName')?.reason, 'key_not_editable');
+
+  // Soundness: if the constant split actually includes a mangled key `a`, `obj.a` MUST stay pinned!
+  const splitHitsKey = `
+    function inspect() {
+      const obj = { a: 42, b: 99 };
+      for (const k of "a voucherId".split(" ")) {
+        console.log(obj[k]);
+      }
+      return obj.a + obj.b;
+    }
+    inspect();
+  `;
+  const fHits = analyzeValueFlow(parse(splitHitsKey)).keyFamilies();
+  assert.equal(fHits.find((f) => f.key === 'a')?.reason, 'key_not_editable', 'key present in split string must be pinned');
+  assert.equal(fHits.find((f) => f.key === 'b')?.reason, null, 'key absent from split string remains safe');
+
+  // Soundness: dynamic receiver or separator still marks the object as keys_enumerated!
+  const splitDyn = `
+    function inspect(sep) {
+      const obj = { a: 42, voucherId: "V-1" };
+      for (const k of "voucherId accountName".split(sep)) {
+        console.log(obj[k]);
+      }
+      return obj.a;
+    }
+    inspect(" ");
+  `;
+  const fDyn = analyzeValueFlow(parse(splitDyn)).keyFamilies();
+  assert.equal(fDyn.find((f) => f.key === 'a')?.reason, 'keys_enumerated');
+
+  // Soundness: escaping object with constant split still remains object_escapes!
+  const splitEsc = `
+    function inspect() {
+      const obj = { a: 42, voucherId: "V-1" };
+      for (const k of "voucherId accountName".split(" ")) {
+        console.log(obj[k]);
+      }
+      window.leaked = obj;
+      return obj.a;
+    }
+    inspect();
+  `;
+  const fEsc = analyzeValueFlow(parse(splitEsc)).keyFamilies();
+  assert.equal(fEsc.find((f) => f.key === 'a')?.reason, 'object_escapes');
+  console.log('PASS constant StringLiteral.split(StringLiteral) populates exact string values soundly');
+}
