@@ -152,7 +152,8 @@ function computeProtectedBindings(ast) {
       if (t.isIdentifier(p.node) && (p.node.name === 'Function' || p.node.name === 'eval') && t.isReferenced(p.node, p.parent)
           && !p.scope.getBinding(p.node.name)) {
         const called = (p.parentPath.isCallExpression() || p.parentPath.isNewExpression()) && p.parent.callee === p.node;
-        const harmless = (p.parentPath.isMemberExpression({ object: p.node }) && !p.parent.computed && p.parent.property.name === 'prototype')
+        const propName = p.parentPath.isMemberExpression({ object: p.node }) && !p.parent.computed ? p.parent.property.name : null;
+        const harmless = (p.node.name === 'Function' && (propName === 'prototype' || propName === 'toString' || propName === 'length' || propName === 'name'))
           || p.parentPath.isBinaryExpression({ operator: 'instanceof', right: p.node }) || p.parentPath.isUnaryExpression({ operator: 'typeof' });
         if (called && p.node.name === 'eval' && t.isCallExpression(p.parent)) {
           const reach = compiledText(p.parentPath, 'eval', compiledNames).reach;

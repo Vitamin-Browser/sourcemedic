@@ -80,8 +80,23 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   let curCtx = null;
   let clones = 0;
   const ctxOf = (n) => { for (let c = curCtx; c; c = c.parent) if (n.start >= c.root.start && n.end <= c.root.end) return c; return null; };
+  // A FunctionDeclaration or ClassDeclaration binds its name in its enclosing scope, even though
+  // its identifier lies inside `[node.start, node.end]`. Skip the function/class's own clone
+  // context so self-recursive references resolve to the enclosing binding instead of an empty
+  // per-clone slot.
+  const ctxOfBinding = (binding) => {
+    const n = binding.identifier;
+    if (n.start == null) return null;
+    const declOutside = binding.path?.isFunctionDeclaration() || binding.path?.isClassDeclaration();
+    for (let c = curCtx; c; c = c.parent) {
+      if (declOutside && c.root === binding.path.node) continue;
+      if (n.start >= c.root.start && n.end <= c.root.end) return c;
+    }
+    return null;
+  };
   const withCtx = (ctx, fn) => { const saved = curCtx; curCtx = ctx; try { return fn(); } finally { curCtx = saved; } };
   const inCtx = (n, base, field) => { const c = n.start == null ? null : ctxOf(n); return c ? c[field] : base; };
+  const inCtxBinding = (binding, base, field) => { const c = ctxOfBinding(binding); return c ? c[field] : base; };
   const bindingNode = new Map();
   const node = () => { const n = nextNode++; pts[n] = new Set(); return n; };
 
@@ -786,14 +801,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   }
 
   const varNode = (binding) => {
-    const table = inCtx(binding.identifier, bindingNode, 'bindings');
+    const table = inCtxBinding(binding, bindingNode, 'bindings');
     let n = table.get(binding);
     if (n === undefined) { n = node(); table.set(binding, n); }
     return n;
   };
   const varNodeVer = (binding, ver) => {
     if (!ver) return varNode(binding);
-    const outer = inCtx(binding.identifier, slotNodeTables, 'slotBindings');
+    const outer = inCtxBinding(binding, slotNodeTables, 'slotBindings');
     let vm = outer.get(binding);
     if (!vm) { vm = new Map(); outer.set(binding, vm); }
     let n = vm.get(ver);
@@ -922,10 +937,13 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       const b = bindingOf(path, e.name);
       if (b) edge(varNodeAt(b, e), out);
       else if (e.name === 'eval' || e.name === 'Function') {
-        // Reading `Function.prototype`, `x instanceof Function` or `typeof eval` compiles nothing;
-        // any other use may hand the compiler to code the analysis cannot see.
+        // Reading `Function.prototype`, `Function.toString`, `Function.length`, `Function.name`,
+        // `x instanceof Function` or `typeof eval` compiles nothing; any other use (including
+        // `Function.call`/`apply`/`bind` and all `eval.*`) may hand the compiler to code the
+        // analysis cannot see.
         const parent = path.parentPath;
-        const harmless = (parent.isMemberExpression({ object: e }) && !parent.node.computed && parent.node.property.name === 'prototype')
+        const propName = parent.isMemberExpression({ object: e }) && !parent.node.computed ? parent.node.property.name : null;
+        const harmless = (e.name === 'Function' && (propName === 'prototype' || propName === 'toString' || propName === 'length' || propName === 'name'))
           || (parent.isBinaryExpression({ operator: 'instanceof', right: e })) || parent.isUnaryExpression({ operator: 'typeof' })
           || ((parent.isCallExpression() || parent.isNewExpression()) && parent.node.callee === e);
         if (!harmless) globalCode(null);
@@ -968,7 +986,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       return;
     }
     if (t.isMemberExpression(e) || t.isOptionalMemberExpression(e)) {
-      if (t.isIdentifier(e.object, { name: 'Function' }) && !bindingOf(path, 'Function') && keyOf(e.property, e.computed) === 'prototype') { add(out, functionProto); return; }
+      if (t.isIdentifier(e.object, { name: 'Function' }) && !bindingOf(path, 'Function')) {
+        const k = keyOf(e.property, e.computed);
+        if (k === 'prototype') { add(out, functionProto); return; }
+        if (k === 'toString') { add(out, functionToString); return; }
+      }
       const obj = ev(path.get('object'));
       const key = keyOf(e.property, e.computed);
       if (globalObjectRef(path.get('object'))) {
@@ -1196,6 +1218,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const f = functionOf(fnPath);
     if (f.declared) return;
     f.declared = true;
+    if (fnPath.isFunctionExpression() && fnPath.node.id) {
+      const idB = fnPath.scope.getOwnBinding(fnPath.node.id.name);
+      if (idB && idB.path === fnPath) add(varNode(idB), f);
+    }
     fnPath.get('params').forEach((param, i) => {
       if (param.isRestElement()) {
         const rest = alloc('array', param.node);
@@ -1591,7 +1617,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       const builtin = builtinMethod(calleePath.get('object'));
       if (builtin) {
         const self = argNodes[0] ?? null;
-        if (builtin === 'toString' && t.isIdentifier(calleePath.node.object.object.object, { name: 'Function' })) { if (self !== null) stringified.push(self); return; }
+        const isFnToString = builtin === 'toString'
+          && (t.isIdentifier(calleePath.node.object.object, { name: 'Function' })
+            || t.isIdentifier(calleePath.node.object.object?.object, { name: 'Function' }));
+        if (isFnToString) { if (self !== null) stringified.push(self); return; }
         if (builtin === 'hasOwnProperty' || builtin === 'propertyIsEnumerable') { testsKey(memberName === 'call' ? args[1] : null, self); return; }
         if (PURE_METHODS.has(builtin) || builtin === 'isPrototypeOf') return;
         if (self !== null && (ARRAY_COPY.has(builtin) || builtin === 'map' || builtin === 'forEach' || builtin === 'filter')) {
@@ -1768,6 +1797,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const o = n.object;
     if (t.isObjectExpression(o) && !o.properties.length) return n.property.name;
     if (t.isArrayExpression(o) && !o.elements.length) return n.property.name;
+    if (t.isIdentifier(o, { name: 'Function' }) && n.property.name === 'toString' && !bindingOf(path, 'Function')) return 'toString';
     if (t.isMemberExpression(o) && !o.computed && t.isIdentifier(o.property, { name: 'prototype' }) && t.isIdentifier(o.object)
         && ['Object', 'Array', 'String', 'Function'].includes(o.object.name) && !bindingOf(path, o.object.name)) return n.property.name;
     return null;
