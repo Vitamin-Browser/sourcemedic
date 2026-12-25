@@ -292,11 +292,13 @@ function isValidNewIdent(name) {
 // ===================== Zero-Overlap Pre-Filter via r64_seen_ledger.py =====================
 // NEVER opens or inspects Blind Lockbox files directly — delegates strictly to `r64_seen_ledger.py`!
 // Persistent single-load Python helper loads the ledger & prior wave tokens ONCE per discovery run.
-function createLedgerFilterWorker() {
+function createLedgerFilterWorker({ excludeDirName = '', wavePrefix = 'w89' } = {}) {
   const pyCode = `
 import json, sys
 from pathlib import Path
 repo_root = Path(sys.argv[1])
+exclude_dir_name = (sys.argv[2] if len(sys.argv) > 2 else "").strip().lower()
+wave_prefix = (sys.argv[3] if len(sys.argv) > 3 else "w89").strip().lower()
 sys.path.insert(0, str(repo_root / "research" / "scripts"))
 import r64_seen_ledger as r64
 
@@ -323,7 +325,7 @@ local_dir = repo_root / ".local"
 for pat in ("sourcemedic-*", "wave*"):
     for wdir in sorted(local_dir.glob(pat)):
         low_name = wdir.name.lower()
-        if not wdir.is_dir() or "blind" in low_name or "lockbox" in low_name or "wave89" in low_name:
+        if not wdir.is_dir() or "blind" in low_name or "lockbox" in low_name or (exclude_dir_name and low_name == exclude_dir_name):
             continue
         for fp in wdir.glob("*.jsonl"):
             if fp.name.startswith("raw_") or "blind" in fp.name.lower() or "lockbox" in fp.name.lower():
@@ -376,8 +378,8 @@ for line in sys.stdin:
         ok = True
         for probe in (
             {"repo": fn, "source_repo": fn, "repo_url": f"https://github.com/{fn}"},
-            {"repo": f"w89arch__{owner}__{name}", "source_repo": fn},
-            {"repo": f"w89prop__{owner}__{name}", "source_repo": fn},
+            {"repo": f"{wave_prefix}arch__{owner}__{name}", "source_repo": fn},
+            {"repo": f"{wave_prefix}prop__{owner}__{name}", "source_repo": fn},
         ):
             contam, _ = r64.is_eval_contaminated(probe, eval_forb)
             if contam:
@@ -395,7 +397,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"fresh": fresh}) + "\\n")
     sys.stdout.flush()
 `;
-  const proc = spawn('python3', ['-c', pyCode, REPO_ROOT], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const proc = spawn('python3', ['-c', pyCode, REPO_ROOT, String(excludeDirName || ''), String(wavePrefix || 'w89')], { stdio: ['pipe', 'pipe', 'pipe'] });
   let buf = '';
   const waiters = [];
   proc.stdout.setEncoding('utf8');
@@ -471,9 +473,9 @@ async function ghApi(endpoint) {
   return null;
 }
 
-async function searchGithubRepos(query, { perPage = 80, pages = 1, sort = 'stars' } = {}) {
+async function searchGithubRepos(query, { perPage = 80, startPage = 1, pages = 1, sort = 'stars' } = {}) {
   const out = [];
-  for (let page = 1; page <= pages; page++) {
+  for (let page = startPage; page < startPage + pages; page++) {
     const q = encodeURIComponent(query);
     const data = await ghApi(`search/repositories?q=${q}&sort=${sort}&order=desc&per_page=${perPage}&page=${page}`);
     if (!data || !Array.isArray(data.items)) break;
@@ -599,6 +601,11 @@ async function discoverWave89Repos({
   outPath,
   targetTotal = 180,
   smokeMode = false,
+  excludeDirName = '',
+  wavePrefix = 'w89',
+  searchStartPage = 1,
+  searchPages = 1,
+  searchSort = 'stars',
 } = {}) {
   const existing = fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : { repos: [] };
   const selected = Array.isArray(existing.repos) ? [...existing.repos] : [];
@@ -672,11 +679,16 @@ async function discoverWave89Repos({
     }, null, 2) + '\n', 'utf8');
   };
 
-  const ledgerWorker = createLedgerFilterWorker();
+  const ledgerWorker = createLedgerFilterWorker({ excludeDirName, wavePrefix });
   try {
     for (const [domain, query, bucket] of queries) {
       if ((bucketCounts.get(bucket) || 0) >= (bucketTargets[bucket] || 0)) continue;
-      const rawItems = await searchGithubRepos(query, { perPage: smokeMode ? 25 : 80, pages: 1, sort: 'stars' });
+      const rawItems = await searchGithubRepos(query, {
+        perPage: smokeMode ? 25 : 80,
+        startPage: searchStartPage,
+        pages: searchPages,
+        sort: searchSort,
+      });
       const preFiltered = [];
       for (const it of rawItems) {
         if (!it || it.fork || it.archived || it.disabled || it.is_template) continue;
@@ -2615,17 +2627,31 @@ async function main() {
   const sftAnchorFrac = Number(getArg('--sft-anchor-frac', '0.20'));
   const minPropShare = Number(getArg('--min-prop-share', '0.65'));
   const repoLimit = Number(getArg('--limit', smokeMode ? '2' : '0'));
+  const waveTag = String(getArg('--wave-tag', path.basename(outDir).replace(/^sourcemedic-/, '') || 'wave89-h10'));
+  const wavePrefix = String(getArg('--wave-prefix', waveTag.replace(/^wave/i, 'w').replace(/[^a-z0-9]/gi, '').slice(0, 6) || 'w89'));
+  const searchStartPage = Math.max(1, Number(getArg('--search-start-page', '1')));
+  const searchPages = Math.max(1, Number(getArg('--search-pages', '1')));
+  const searchSort = String(getArg('--search-sort', 'stars'));
 
   fs.mkdirSync(outDir, { recursive: true });
-  console.log(`[w89-h10] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, concurrency=1)`);
+  console.log(`[${waveTag}] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, searchPage=${searchStartPage}+${searchPages}, sort=${searchSort}, concurrency=1)`);
 
   // Step 1: Discover strictly unseen real-world GitHub OSS repos (or load existing)
   let allRepos;
   if (!skipDiscover && (!fs.existsSync(reposFile) || discoverOnly)) {
     const wantDiscover = smokeMode ? 4 : Math.max(180, targetArchRepos * 3);
-    allRepos = await discoverWave89Repos({ outPath: reposFile, targetTotal: wantDiscover, smokeMode });
+    allRepos = await discoverWave89Repos({
+      outPath: reposFile,
+      targetTotal: wantDiscover,
+      smokeMode,
+      excludeDirName: path.basename(outDir),
+      wavePrefix,
+      searchStartPage,
+      searchPages,
+      searchSort,
+    });
     if (discoverOnly) {
-      console.log(`[w89-h10] --discover-only complete: ${allRepos.length} repos saved to ${reposFile}`);
+      console.log(`[${waveTag}] --discover-only complete: ${allRepos.length} repos saved to ${reposFile}`);
       return;
     }
   } else {
@@ -2922,7 +2948,7 @@ async function main() {
 
   const diskBytes = getDirBytes(outDir);
   const manifest = {
-    wave: 'wave89-h10',
+    wave: waveTag,
     harness_rev: HARNESS_REV,
     created_at: new Date().toISOString(),
     smoke_mode: smokeMode,
