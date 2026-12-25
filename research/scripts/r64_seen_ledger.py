@@ -40,6 +40,7 @@ from typing import Any, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LEDGER_PATH = REPO_ROOT / ".local" / "seen_r64_ledger.json"
+BLIND_LOCKBOX_FORBIDDEN_PATH = REPO_ROOT / "research" / "benchmarks" / "blind_lockbox_v1_forbidden.json"
 SCHEMA_VERSION = "sourcemedic.r64_seen_ledger.v1"
 
 # Default Rank-64 wave directories on disk (ingested by `init`)
@@ -86,7 +87,7 @@ STATIC_EVAL_FORBIDDEN: frozenset[str] = frozenset({
     "v2-scheduler-nurse-shifts", "v2-table-pharmacy-dispensary", "v2-wizard-cloud-sizing",
 })
 
-_PREFIX_RE = re.compile(r"^(?:npm__|spa__|oss__|webapp__|w\d+(?:app|spa)__|v\d+app__|oss-)", re.I)
+_PREFIX_RE = re.compile(r"^(?:npm__|spa__|oss__|webapp__|w\d+(?:app|spa|arch)__|v\d+app__|oss-|lockbox__|lb-)", re.I)
 _VARIANT_TAIL_RE = re.compile(
     r"(?:--|\.)(?:esbuild|terser|webpack|rollup|vite|closure|swc|babel|obf|js[-_]confuser|iife|esm|cjs|min|bundle|compiled|minified|obfuscated).*$",
     re.I,
@@ -157,13 +158,45 @@ def canonical_repo_token(raw: str) -> str:
     return s
 
 
+def _normalize_repo_url(raw: str) -> str:
+    """Normalize a GitHub/git URL for exact comparison (lowercase, no scheme/.git/trailing slash)."""
+    s = str(raw or "").strip().lower()
+    if not s:
+        return ""
+    s = re.sub(r"^https?://", "", s)
+    s = re.sub(r"^git@", "", s).replace("github.com:", "github.com/")
+    s = re.sub(r"^www\.", "", s)
+    s = s.rstrip("/")
+    if s.endswith(".git"):
+        s = s[:-4]
+    return s
+
+
+def _github_repo_from_url(raw: str) -> str:
+    """Extract `owner/repo` from a GitHub URL if present."""
+    norm = _normalize_repo_url(raw)
+    m = re.match(r"^github\.com/([^/]+/[^/]+?)(?:/.*)?$", norm)
+    return m.group(1) if m else ""
+
+
 def _expand_token_variants(raw: str) -> set[str]:
     """Generate canonical variants (with/without owner prefix, __ vs -) for repo matching."""
     out: set[str] = set()
     s = str(raw or "").strip().lower()
     if not s:
         return out
+    gh_repo = _github_repo_from_url(s)
+    if gh_repo:
+        s = gh_repo
     out.add(s)
+    if "/" in s and not s.startswith("@"):
+        parts = [p for p in s.replace("\\", "/").split("/") if p]
+        if len(parts) == 2 and parts[0] not in ("dist", "src", "variants"):
+            owner, repo = parts
+            out.add(f"{owner}/{repo}")
+            out.add(f"{owner}__{repo}")
+            out.add(f"{owner}-{repo}")
+            out.add(repo)
     c = canonical_repo_token(s)
     if c:
         out.add(c)
@@ -244,18 +277,33 @@ def save_ledger(ledger: dict[str, Any], path: Path | str = DEFAULT_LEDGER_PATH) 
     tmp.replace(p)
 
 
-def load_eval_forbidden(repo_root: Path | str = REPO_ROOT) -> dict[str, Any]:
-    """Collect forbidden repo/slug tokens and exact prompt hashes from ALL 4 held-out eval corpora."""
+def load_eval_forbidden(
+    repo_root: Path | str = REPO_ROOT,
+    *,
+    include_blind_lockbox: bool = True,
+    blind_lockbox_forbidden_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Collect forbidden repo/slug tokens, URLs, and exact hashes from ALL held-out eval corpora + Blind Lockbox."""
     root = Path(repo_root)
     exact_tokens: set[str] = set()
     substring_tokens: set[str] = set()
     eval_prompt_hashes: set[str] = set()
+    eval_composite_hashes: set[str] = set()
+    eval_urls: set[str] = set()
 
     def _add_token(raw: str) -> None:
         for tok in _expand_token_variants(raw):
             exact_tokens.add(tok)
             if len(tok) >= 5:
                 substring_tokens.add(tok)
+
+    def _add_url(raw: str) -> None:
+        norm = _normalize_repo_url(raw)
+        if norm:
+            eval_urls.add(norm)
+        gh = _github_repo_from_url(raw)
+        if gh:
+            _add_token(gh)
 
     for s in STATIC_EVAL_FORBIDDEN:
         _add_token(s)
@@ -320,15 +368,86 @@ def load_eval_forbidden(repo_root: Path | str = REPO_ROOT) -> dict[str, Any]:
                     if ch.is_dir():
                         _add_token(ch.name)
 
+    # 3. Permanent Blind Lockbox Contamination Guard (tracked JSON + local corpus if present)
+    if include_blind_lockbox:
+        lb_forb_path = (
+            Path(blind_lockbox_forbidden_path)
+            if blind_lockbox_forbidden_path is not None
+            else (root / "research" / "benchmarks" / "blind_lockbox_v1_forbidden.json")
+        )
+        if lb_forb_path.is_file():
+            try:
+                lb_data = json.loads(lb_forb_path.read_text(encoding="utf-8"))
+            except Exception:
+                lb_data = {}
+            for tok in lb_data.get("repo_tokens") or []:
+                _add_token(str(tok))
+            for u in lb_data.get("repo_urls") or []:
+                _add_url(str(u))
+            for rec in lb_data.get("repos") or []:
+                if isinstance(rec, dict):
+                    for k in ("full_name", "slug", "repo_name", "case_id"):
+                        if rec.get(k):
+                            _add_token(str(rec[k]))
+                    if rec.get("url"):
+                        _add_url(str(rec["url"]))
+            for ph in lb_data.get("prompt_hashes") or []:
+                if ph:
+                    eval_prompt_hashes.add(str(ph))
+            for ch in lb_data.get("composite_hashes") or []:
+                if ch:
+                    eval_composite_hashes.add(str(ch))
+
+        # Defense-in-depth: also read local blind-lockbox-v1 artifacts if present
+        lb_local_arch = root / ".local" / "blind-lockbox-v1" / "blind_lockbox_arch.jsonl"
+        if lb_local_arch.is_file():
+            with lb_local_arch.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    if not line.strip():
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except Exception:
+                        continue
+                    ph = compute_prompt_hash(r)
+                    ch = compute_composite_hash(r)
+                    if ph:
+                        eval_prompt_hashes.add(ph)
+                    if ch:
+                        eval_composite_hashes.add(ch)
+                    for k in ("repo", "source_repo"):
+                        if r.get(k):
+                            _add_token(str(r[k]))
+                    if r.get("repo_url"):
+                        _add_url(str(r["repo_url"]))
+
+        lb_local_deobf_man = root / ".local" / "blind-lockbox-v1" / "deobf-corpus" / "manifest.json"
+        if lb_local_deobf_man.is_file():
+            try:
+                dman = json.loads(lb_local_deobf_man.read_text(encoding="utf-8"))
+                for s in dman.get("forbidden_train_repos") or []:
+                    _add_token(str(s))
+                for c in dman.get("cases") or []:
+                    if isinstance(c, dict):
+                        for k in ("sourceRepo", "family", "domain", "id"):
+                            if c.get(k):
+                                _add_token(str(c[k]))
+                        if c.get("repoUrl"):
+                            _add_url(str(c["repoUrl"]))
+            except Exception:
+                pass
+
     return {
         "exact_tokens": frozenset(exact_tokens),
         "substring_tokens": frozenset(substring_tokens),
         "eval_prompt_hashes": frozenset(eval_prompt_hashes),
+        "eval_composite_hashes": frozenset(eval_composite_hashes),
+        "eval_urls": frozenset(eval_urls),
     }
 
 
 def is_eval_contaminated(row: dict[str, Any], eval_forbidden: dict[str, Any] | Iterable[str] | None) -> tuple[bool, str]:
-    """Return `(True, reason)` if `row` overlaps any held-out eval corpus."""
+    """Return `(True, reason)` if `row` overlaps any held-out eval corpus or Blind Lockbox."""
     if eval_forbidden is None:
         return False, ""
 
@@ -336,6 +455,8 @@ def is_eval_contaminated(row: dict[str, Any], eval_forbidden: dict[str, Any] | I
         exact_tokens = eval_forbidden.get("exact_tokens") or set()
         substring_tokens = eval_forbidden.get("substring_tokens") or set()
         eval_prompt_hashes = eval_forbidden.get("eval_prompt_hashes") or set()
+        eval_composite_hashes = eval_forbidden.get("eval_composite_hashes") or set()
+        eval_urls = eval_forbidden.get("eval_urls") or set()
     else:
         exact_tokens = set()
         substring_tokens = set()
@@ -345,13 +466,30 @@ def is_eval_contaminated(row: dict[str, Any], eval_forbidden: dict[str, Any] | I
                 if len(tok) >= 5:
                     substring_tokens.add(tok)
         eval_prompt_hashes = set()
+        eval_composite_hashes = set()
+        eval_urls = set()
 
     ph = compute_prompt_hash(row)
     if ph in eval_prompt_hashes:
         return True, f"eval_prompt_hash:{ph[:12]}"
 
-    # Check repo / asset / bundle_stem / filename metadata
+    ch = compute_composite_hash(row)
+    if ch in eval_composite_hashes:
+        return True, f"eval_composite_hash:{ch[:12]}"
+
+    # Check URL fields explicitly against forbidden repo URLs
     fields_to_check: list[tuple[str, str]] = []
+    for k in ("repo_url", "repoUrl", "url", "source_url", "github_url", "homepage"):
+        if row.get(k):
+            raw_u = str(row[k])
+            norm_u = _normalize_repo_url(raw_u)
+            if norm_u and norm_u in eval_urls:
+                return True, f"eval_url:{k}={norm_u}"
+            gh = _github_repo_from_url(raw_u)
+            if gh:
+                fields_to_check.append((k, gh))
+
+    # Check repo / asset / bundle_stem / filename metadata
     for k in ("repo", "source_repo", "sourceRepo", "slug"):
         if row.get(k):
             fields_to_check.append((k, str(row[k])))
@@ -617,7 +755,10 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 
 def _cmd_audit(args: argparse.Namespace) -> int:
     ledger = load_ledger(args.ledger)
-    eval_forbidden = load_eval_forbidden(REPO_ROOT)
+    eval_forbidden = load_eval_forbidden(
+        REPO_ROOT,
+        include_blind_lockbox=not getattr(args, "exclude_blind_lockbox", False),
+    )
     any_fail = False
     reports = []
     for fpath_str in args.files:
@@ -678,9 +819,14 @@ def main(argv: list[str] | None = None) -> int:
     p_stats = sub.add_parser("stats", help="Print ledger statistics")
     p_stats.set_defaults(func=_cmd_stats)
 
-    p_audit = sub.add_parser("audit", help="Audit JSONL files against ledger + all 4 held-out eval corpora")
+    p_audit = sub.add_parser("audit", help="Audit JSONL files against ledger + all held-out eval corpora + Blind Lockbox")
     p_audit.add_argument("files", nargs="+", help="JSONL files to audit")
     p_audit.add_argument("--fail-on-overlap", action="store_true", help="Exit 1 if any seen/eval/dupe rows exist")
+    p_audit.add_argument(
+        "--exclude-blind-lockbox",
+        action="store_true",
+        help="Exclude blind_lockbox_v1_forbidden.json (ONLY for auditing the lockbox itself against prior waves/evals)",
+    )
     p_audit.set_defaults(func=_cmd_audit)
 
     p_rec = sub.add_parser("record", help="Record newly trained JSONL files into the ledger")
