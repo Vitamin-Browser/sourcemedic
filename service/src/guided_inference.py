@@ -141,22 +141,16 @@ def build_cluster_restoration_schema(
                 "required": list(callee_props.keys()),
                 "additionalProperties": False,
             },
-            **(
-                {
-                    "property_names": {
-                        "type": "object",
-                        "properties": {
-                            str(fid): {"type": "string", "pattern": JS_ID_PATTERN}
-                            for fid in property_families
-                        },
-                        "additionalProperties": False,
-                    }
-                }
-                if property_families
-                else {}
-            ),
+            "property_names": {
+                "type": "object",
+                "properties": {
+                    str(fid): {"type": "string", "pattern": JS_ID_PATTERN}
+                    for fid in (property_families or [])
+                },
+                "additionalProperties": False,
+            },
         },
-        "required": ["module_path", "module_summary", "units", "type_names", "callee_hints"],
+        "required": ["module_path", "module_summary", "units", "type_names", "callee_hints", "property_names"],
         "additionalProperties": False,
     }
 

@@ -794,9 +794,11 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
           }
         } else {
           const salv = salvageNames(origCode, candCode);
-          if (salv?.locals) {
-            for (const [k, v] of Object.entries(salv.locals)) {
-              if (k && v && k !== v) provenLocals[k] = v;
+          if (salv?.local) {
+            for (const item of salv.local) {
+              if (item?.from && item?.to && item.from !== item.to && !provenLocals[item.from]) {
+                provenLocals[item.from] = item.to;
+              }
             }
           }
         }
@@ -1443,6 +1445,7 @@ export function propertySites(ast) {
   const sites = [];
   const jsxAttributes = new Set();
   const otherStrings = new Set();
+  const dynamicKeyStrings = new Set();
   const keyAt = new Set();
   const add = (node, shorthand = false, meta = null) => {
     if (!node || node.start == null) return;
@@ -1456,6 +1459,30 @@ export function propertySites(ast) {
       const n = path.node;
       if (!n.computed) add(n.property);
       else if (t.isStringLiteral(n.property)) add(n.property);
+      else {
+        path.get('property').traverse({
+          StringLiteral(sp) { dynamicKeyStrings.add(sp.node.value); },
+        });
+      }
+    },
+    BinaryExpression(path) {
+      if (path.node.operator === 'in' && t.isStringLiteral(path.node.left)) {
+        dynamicKeyStrings.add(path.node.left.value);
+      }
+    },
+    CallExpression(path) {
+      const c = path.node.callee;
+      const args = path.node.arguments || [];
+      if (t.isMemberExpression(c) && !c.computed && t.isIdentifier(c.property)) {
+        const m = c.property.name;
+        if ((m === 'hasOwnProperty' || m === 'propertyIsEnumerable') && t.isStringLiteral(args[0])) {
+          dynamicKeyStrings.add(args[0].value);
+        } else if (t.isIdentifier(c.object) && (c.object.name === 'Object' || c.object.name === 'Reflect')
+            && ['hasOwn', 'has', 'get', 'set', 'deleteProperty', 'defineProperty', 'getOwnPropertyDescriptor'].includes(m)
+            && t.isStringLiteral(args[1])) {
+          dynamicKeyStrings.add(args[1].value);
+        }
+      }
     },
     'ObjectProperty|ObjectMethod|ClassMethod|ClassProperty'(path) {
       const n = path.node;
@@ -1487,7 +1514,7 @@ export function propertySites(ast) {
     StringLiteral(path) { if (!keyAt.has(path.node.start)) otherStrings.add(path.node.value); },
     TemplateElement(path) { otherStrings.add(path.node.value.cooked ?? path.node.value.raw); },
   });
-  return { sites, jsxAttributes, otherStrings, names: new Set(sites.map((s) => s.name)) };
+  return { sites, jsxAttributes, otherStrings, dynamicKeyStrings, names: new Set(sites.map((s) => s.name)) };
 }
 
 /**
@@ -1539,7 +1566,7 @@ function propertyPairs(origCode, candCode) {
     const total = [...counts.values()].reduce((a, b) => a + b, 0);
     const [to, n] = [...counts].sort((a, b) => b[1] - a[1])[0];
     if (to === from || n / total < 0.6 || !looksMangledProp(from) || !isUsablePropName(to, { plainObject: true })) continue;
-    if (os.names.has(to) || os.otherStrings.has(to) || taken.has(to)) continue;
+    if (os.names.has(to) || os.dynamicKeyStrings.has(to) || taken.has(to)) continue;
     pairs[from] = to;
     taken.add(to);
   }
@@ -1691,10 +1718,12 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
   };
 
+  const renamableComps = new Set();
   const families = [];
   const byUnit = {};
   found.forEach((f, i) => {
     if (f.reason || !f.sites.length || !looksMangledProp(f.key) || uncovered.has(f.key)) return;
+    for (const c of (f.components || [])) renamableComps.add(c);
     let aliasHint = null;
     const av = aliasVotes.get(i);
     if (av && av.size) {
@@ -1750,7 +1779,13 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     byUnit[uid].sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
     if (byUnit[uid].length > maxPerCluster) byUnit[uid] = byUnit[uid].slice(0, maxPerCluster);
   }
-  const takenNames = [...new Set([...info.names, ...info.otherStrings, ...info.jsxAttributes])]
+  const takenOnComps = new Set(info.dynamicKeyStrings || []);
+  for (const g of found) {
+    if ((g.components || []).some((c) => renamableComps.has(c))) {
+      takenOnComps.add(g.key);
+    }
+  }
+  const takenNames = [...takenOnComps]
     .filter((n) => typeof n === 'string' && /^[A-Za-z_$][\w$]{2,40}$/.test(n) && !looksMangledProp(n))
     .sort();
   return { families, byUnit, takenNames };
@@ -1799,16 +1834,38 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
   const editable = (i) => files[i].editable !== false && asts[i];
   const found = flow.keyFamilies();
   const families = found.map((f) => ({ ...f, sites: f.sites.map((x) => { const i = fileAt(x.start); return { ...x, file: i, start: x.start - bases[i], end: x.end - bases[i] }; }) }));
-  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), jsxAttributes: new Set() }));
+  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), dynamicKeyStrings: new Set(), jsxAttributes: new Set() }));
   // A key written somewhere the value flow did not attribute to objects keeps its name everywhere.
   const covered = new Set([...families.flatMap((f) => f.sites.map((x) => `${x.file}:${x.start}`)),
     ...found.unattached.map((x) => { const i = fileAt(x.start); return `${i}:${x.start - bases[i]}`; })]);
   const uncovered = new Set();
-  const taken = new Set();
+  const existingByComp = new Map(); // componentId -> Set<string>
+  const allExistingProps = new Set();
+  for (const g of families) {
+    allExistingProps.add(g.key);
+    for (const c of (g.components || [])) {
+      let set = existingByComp.get(c);
+      if (!set) { set = new Set(); existingByComp.set(c, set); }
+      set.add(g.key);
+    }
+  }
+  for (const u of (found.unattached || [])) {
+    if (u?.key) allExistingProps.add(u.key);
+  }
   infos.forEach((info, i) => {
-    for (const x of info.sites) if (!covered.has(`${i}:${x.start}`)) uncovered.add(x.name);
-    for (const set of [info.names, info.otherStrings, info.jsxAttributes]) for (const n of set) taken.add(n);
+    for (const x of info.sites) {
+      if (!covered.has(`${i}:${x.start}`)) uncovered.add(x.name);
+      allExistingProps.add(x.name);
+    }
+    for (const n of (info.dynamicKeyStrings || [])) allExistingProps.add(n);
   });
+  const existsOnComp = (to, fComps) => {
+    if (!fComps.size) return allExistingProps.has(to);
+    for (const c of fComps) {
+      if (existingByComp.get(c)?.has(to)) return true;
+    }
+    return false;
+  };
   const byKey = new Map();
   const bySite = new Map(); // `${file}:${start}` -> family index
   families.forEach((f, i) => {
@@ -1884,7 +1941,7 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
       else if (f.reason) reason = f.reason;
       else if (!f.sites.length) reason = 'no_site';
       else if (f.sites.some((x) => !editable(x.file))) reason = 'site_in_read_only_file';
-      else if (taken.has(to) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
+      else if (existsOnComp(to, fComps) || reserved.has(to) || overlapsTarget(to, from, fComps)) reason = 'name_in_use';
       if (!reason) { chosen = to; break; }
       firstReason ||= reason;
       if (reason === 'name_in_use') {
@@ -1904,7 +1961,7 @@ export function renameAppProperties(files, proposals = [], { rounds = 4, reserve
       for (let suffix = 0; suffix < 32; suffix++) {
         const cand = suffix === 0 ? `${firstFallbackBase}_` : `${firstFallbackBase}_${suffix + 1}`;
         if (isUsablePropName(cand, { plainObject: isPlain })
-            && !taken.has(cand) && !reserved.has(cand) && !overlapsTarget(cand, from, fComps)) {
+            && !existsOnComp(cand, fComps) && !reserved.has(cand) && !overlapsTarget(cand, from, fComps)) {
           chosen = cand;
           break;
         }
@@ -2442,6 +2499,34 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     }
     return s;
   };
+  const isScopeDescendantOrEqual = (childSc, ancSc) => {
+    let cur = childSc;
+    while (cur) {
+      if (cur === ancSc) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+  const shadowsReferencedOuter = (sc, targetName, selfBinding) => {
+    for (let anc = sc.parent; anc; anc = anc.parent) {
+      for (const otherB of Object.values(anc.bindings || {})) {
+        if (!otherB || otherB === selfBinding) continue;
+        const origOuter = otherB.identifier?.name;
+        const renamedOuter = chosenByBinding.get(otherB);
+        const ownOuter = otherB.scope?.path?.isProgram() ? ownRenames[origOuter] : null;
+        // Block if `targetName` matches the outer binding's live name inside this unit
+        // (either its unrenamed name, its chosen local rename, or its pending own rename).
+        const matchesLive = renamedOuter ? (renamedOuter === targetName) : (origOuter === targetName || ownOuter === targetName);
+        if (!matchesLive) continue;
+        const outerPaths = refsByBinding.get(otherB) || [];
+        for (const op of outerPaths) {
+          if (op.isBindingIdentifier() && op.node === otherB.identifier) continue;
+          if (isScopeDescendantOrEqual(op.scope, sc)) return true;
+        }
+      }
+    }
+    return false;
+  };
 
   for (const [orig, rawTo] of Object.entries(rawRenames)) {
     const to = typeof rawTo === 'string' ? rawTo.trim() : '';
@@ -2469,9 +2554,11 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
           continue;
         }
         const sc = b.scope;
-        // Check no reference of `b` sits inside a child scope that already binds `to`, and `sc` doesn't already use `to`.
+        // Check no reference of `b` sits inside a child scope that already binds `to`, `sc` doesn't
+        // already use `to`, and `to` does not shadow a referenced outer binding from an ancestor scope.
         const scSet = scopeNames(sc);
         if (scSet.has(to) && to !== orig) { rejectedNames[orig] = { proposed: to, reason: 'scope_collision' }; continue; }
+        if (shadowsReferencedOuter(sc, to, b)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_outer_binding' }; continue; }
         const paths = refsByBinding.get(b) || [];
         let blocked = false;
         for (const p of paths) {
@@ -2499,24 +2586,29 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     }
   }
 
-  const edits = [];
-  const seenStarts = new Set();
-  for (const [b, to] of chosenByBinding.entries()) {
-    for (const p of refsByBinding.get(b) || []) {
-      const n = p.node;
-      if (n.start == null || n.end == null || seenStarts.has(n.start)) continue;
-      seenStarts.add(n.start);
-      const parent = p.parent;
-      const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === n) ||
-        (t.isObjectProperty(p.parentPath?.parent) && p.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === n);
-      edits.push({
-        start: n.start - offset,
-        end: n.end - offset,
-        text: shorthand ? `${n.name}: ${to}` : to,
-      });
+  const buildEditsForEntries = (entries) => {
+    const out = [];
+    const seenStarts = new Set();
+    for (const [b, to] of entries) {
+      for (const p of refsByBinding.get(b) || []) {
+        const n = p.node;
+        if (n.start == null || n.end == null || seenStarts.has(n.start)) continue;
+        seenStarts.add(n.start);
+        const parent = p.parent;
+        const shorthand = (t.isObjectProperty(parent) && parent.shorthand && parent.value === n) ||
+          (t.isObjectProperty(p.parentPath?.parent) && p.parentPath.parent.shorthand && t.isAssignmentPattern(parent) && parent.left === n);
+        out.push({
+          start: n.start - offset,
+          end: n.end - offset,
+          text: shorthand ? `${n.name}: ${to}` : to,
+        });
+      }
     }
-  }
+    return out;
+  };
 
+  const chosenEntries = [...chosenByBinding.entries()];
+  let edits = buildEditsForEntries(chosenEntries);
   let outCode = origCode;
   if (edits.length) {
     const applied = applyEdits(origCode, edits);
@@ -2527,15 +2619,44 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     if (eq.ok) {
       outCode = applied.code;
     } else {
-      return {
-        ...result,
-        tier: Object.keys(ownRenames).length || Object.keys(calleeProposals).length ? 'names_only' : 'original',
-        own_renames: ownRenames,
-        callee_proposals: calleeProposals,
-        prop_proposals: propProposals,
-        rejected_names: rejectedNames,
-        issues: [{ kind: 'equivalence', message: 'Manifest local rename failed equivalence check; kept outer names only.' }],
-      };
+      // Fallback: retry bindings incrementally so a single colliding rename never discards all valid local renames.
+      const keptEntries = [];
+      let bestCode = origCode;
+      for (const entry of chosenEntries) {
+        const [b, to] = entry;
+        const candEntries = [...keptEntries, entry];
+        const candEdits = buildEditsForEntries(candEntries);
+        if (!candEdits.length) continue;
+        const candApplied = applyEdits(origCode, candEdits);
+        const candEq = renameEquivalence(
+          wrapped ? `var ${origCode}` : origCode,
+          wrapped ? `var ${candApplied.code}` : candApplied.code,
+        );
+        if (candEq.ok) {
+          keptEntries.push(entry);
+          bestCode = candApplied.code;
+        } else if (b.identifier?.name) {
+          rejectedNames[b.identifier.name] = { proposed: to, reason: 'equivalence_failed' };
+        }
+      }
+      for (const k of Object.keys(localRenames)) delete localRenames[k];
+      for (const [b, to] of keptEntries) {
+        if (b.identifier?.name) localRenames[b.identifier.name] = to;
+      }
+      edits = buildEditsForEntries(keptEntries);
+      if (keptEntries.length) {
+        outCode = bestCode;
+      } else {
+        return {
+          ...result,
+          tier: Object.keys(ownRenames).length || Object.keys(calleeProposals).length ? 'names_only' : 'original',
+          own_renames: ownRenames,
+          callee_proposals: calleeProposals,
+          prop_proposals: propProposals,
+          rejected_names: rejectedNames,
+          issues: [{ kind: 'equivalence', message: 'Manifest local rename failed equivalence check; kept outer names only.' }],
+        };
+      }
     }
   }
 

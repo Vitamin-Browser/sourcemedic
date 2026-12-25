@@ -24,7 +24,7 @@ import tempfile
 import time
 from typing import Any, Callable, Iterable, Iterator
 
-from structural_restorer import StructuralRestorer
+from structural_restorer import StructuralRestorer, run_architect_via_rpc
 
 HERE = Path(__file__).resolve().parent
 MAP_SCHEMA_VERSION = "sourcemedic.map.v1"
@@ -603,40 +603,29 @@ class MapService:
                 site_used_paths = list(carried.get("used_paths") or site_used_paths)
             architect_applied = False
             unmatched = [m for m in modules if not m.get("library") and not m.get("_carriedForward")]
+            ext_m = re.search(r"\.(m?js|cjs|jsx|ts|tsx)$", filename, re.IGNORECASE)
+            target_ext = f".{ext_m.group(1).lower()}" if ext_m else ".js"
             if client is not None and unmatched and (len(modules) > 1 or carried_forward > 0):
-                arch_req = rpc.call("architect-messages", {
-                    "modules": unmatched,
-                    "filename": filename,
-                    "page_url": str((page or {}).get("url") or ""),
-                    "dom_summary": str((page or {}).get("html") or "")[:1200],
-                    "sibling_bundles": sibling_bundles,
-                })
-                if arch_req.get("ok") and arch_req.get("messages"):
-                    try:
-                        samples = client.sample_json(
-                            messages=arch_req["messages"],
-                            json_schema=arch_req.get("schema"),
-                            temperature=0.0,
-                            max_tokens=2400,
-                            num_samples=1,
-                        )
-                        first = samples[0] if samples else {}
-                        plan = first.get("parsed") if isinstance(first, dict) else None
-                        if isinstance(plan, dict) and isinstance(plan.get("rename"), dict):
-                            applied = rpc.call("architect-apply", {
-                                "modules": unmatched,
-                                "plan": plan,
-                                "filename": filename,
-                                "used_paths": site_used_paths,
-                                "unit_snippets": skel.get("unit_snippets"),
-                            })
-                            if applied.get("applied") and applied.get("modules"):
-                                carried_mods = [m for m in modules if m.get("library") or m.get("_carriedForward")]
-                                modules = [{**m, "id": f"mod_{i}"} for i, m in enumerate([*carried_mods, *applied["modules"]])]
-                                site_used_paths = list(applied.get("used_paths") or site_used_paths)
-                                architect_applied = True
-                    except Exception:
-                        pass
+                arch_ok, arch_mods, next_used = run_architect_via_rpc(
+                    rpc,
+                    client,
+                    unmatched,
+                    filename=filename,
+                    page_url=str((page or {}).get("url") or ""),
+                    dom_summary=str((page or {}).get("html") or "")[:1200],
+                    target_ext=target_ext,
+                    sibling_bundles=sibling_bundles,
+                    used_paths=site_used_paths,
+                    unit_snippets=skel.get("unit_snippets"),
+                    temperature=0.0,
+                )
+                if arch_ok and arch_mods:
+                    carried_mods = [m for m in modules if m.get("library") or m.get("_carriedForward")]
+                    combined = [*carried_mods, *arch_mods]
+                    reidx = rpc.call("architect-reindex", {"modules": combined})
+                    modules = list(reidx.get("modules") or combined) if isinstance(reidx, dict) else combined
+                    site_used_paths = list(next_used)
+                    architect_applied = True
             for m in modules:
                 m.pop("_carriedForward", None)
                 m.pop("_planMutated", None)

@@ -54,6 +54,31 @@ const PURE_METHODS = new Set(['includes', 'indexOf', 'lastIndexOf', 'join', 'has
 const PURE_FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent',
   'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape', 'clearTimeout', 'clearInterval', 'Symbol', 'BigInt', 'Object']);
 const PURE_STATICS = new Set(['Math', 'Number', 'Date', 'String', 'Array.isArray', 'Object.is']);
+const REACT_PKG_RE = /^(?:react|preact(?:\/hooks|\/compat)?)$/;
+const VUE_PKG_RE = /^(?:vue|@vue\/reactivity|@vue\/runtime-core)$/;
+const SOLID_PKG_RE = /^(?:solid-js(?:\/store)?)$/;
+const HOOK_KIND_BY_PKG = {
+  react: { useState: 'react_useState', useRef: 'react_useRef', useMemo: 'react_useMemo' },
+  vue: {
+    reactive: 'vue_reactive',
+    shallowReactive: 'vue_reactive',
+    readonly: 'vue_reactive',
+    ref: 'vue_ref',
+    shallowRef: 'vue_ref',
+    computed: 'vue_computed',
+  },
+  solid: { createSignal: 'solid_createSignal', createStore: 'solid_createStore' },
+};
+const DISTINCTIVE_HOOK_KINDS = {
+  useState: 'react_useState',
+  useRef: 'react_useRef',
+  useMemo: 'react_useMemo',
+  createSignal: 'solid_createSignal',
+  createStore: 'solid_createStore',
+  reactive: 'vue_reactive',
+  shallowReactive: 'vue_reactive',
+  computed: 'vue_computed',
+};
 // `input`: one file's AST, or the scripts of one app, `[{ast, path, editable}]`, parsed with
 // offsets that do not overlap (positions in the results are those offsets). In an app, classic
 // scripts share their globals, ES modules import each other by path and webpack chunks share one
@@ -333,6 +358,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (v.prim) { observeText(v); return; }
     v.escaped = true;
     for (const n of v.fields.values()) escapeNode(n);
+    if (v.tupleNodes) for (const tn of v.tupleNodes) escapeNode(tn);
     for (const src of v.copiedFrom) escapeValue(src);
     if (v.protoNode !== null) escapeNode(v.protoNode);
     if (v.paramNodes) {
@@ -1002,6 +1028,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         if (names) for (const k of names) { const b = topLevelBinding(k); if (b) edge(varNode(b), out); }
         else reachesGlobals = true;
       }
+      if (e.computed && t.isNumericLiteral(e.property) && Number.isInteger(e.property.value) && e.property.value >= 0) {
+        const idx = e.property.value;
+        whenValue(obj, (v) => {
+          if (isObj(v) && v.tupleNodes && idx < v.tupleNodes.length) edge(v.tupleNodes[idx], out);
+          else applyLoad(v, '[]', out);
+        });
+        return;
+      }
       if (key === null) { computedAccess('load', obj, ev(path.get('property')), out); return; }
       if (!t.isPrivateName(e.property)) site(key, obj, e.property);
       if (key === 'name') nameReads.push(obj);
@@ -1328,8 +1362,236 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         escapeValue(tv);
       } else escapeNode(pNode);
     });
+    if ((t.isMemberExpression(c) || t.isOptionalMemberExpression(c)) && !c.computed && t.isIdentifier(c.property)) {
+      site(c.property.name, topNode, c.property, { pin: 'builtin_method' });
+    }
     add(out, TOP);
     return true;
+  }
+
+  // Framework state hooks (React/Preact/Vue/Solid): model as container-preserving primitives
+  // when high-confidence recognized by import/namespace/shape, so internal object state stays
+  // non-escaped until the returned state/ref/getter/setter itself actually escapes.
+  const externalHookBindings = new Map(); // Babel Binding -> hookKind
+  const externalHookNamespaces = new Map(); // Babel Binding -> 'react' | 'vue' | 'solid'
+  const unresolvedImportNamespaces = new Set(); // Babel Binding for external default/ns imports
+  let hasVueImport = false;
+  const pkgKindOf = (src) => (
+    REACT_PKG_RE.test(src) ? 'react'
+      : VUE_PKG_RE.test(src) ? 'vue'
+        : SOLID_PKG_RE.test(src) ? 'solid'
+          : null
+  );
+  const globalNamespacePkg = (name) => (
+    name === 'React' || name === 'Preact' ? 'react'
+      : name === 'Vue' ? 'vue'
+        : name === 'Solid' ? 'solid'
+          : null
+  );
+  const detectFrameworkHook = (calleePath, args) => {
+    let c = calleePath.node;
+    if (t.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
+    if (t.isIdentifier(c)) {
+      const b = bindingOf(calleePath, c.name);
+      if (b) {
+        const direct = externalHookBindings.get(b);
+        if (direct) return { kind: direct, memberNode: null };
+        // Recognize destructured or aliased hooks from a known framework namespace (`const { useState } = React;`).
+        const declPath = b.path;
+        if (declPath?.isVariableDeclarator()) {
+          const init = declPath.node.init;
+          if (t.isIdentifier(init)) {
+            const initB = declPath.scope.getBinding(init.name);
+            const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(init.name);
+            if (pkg && t.isObjectPattern(declPath.node.id)) {
+              for (const prop of declPath.node.id.properties || []) {
+                if (t.isObjectProperty(prop) && !prop.computed && t.isIdentifier(prop.key)) {
+                  const valId = t.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
+                  if (t.isIdentifier(valId) && valId === b.identifier) {
+                    const k = HOOK_KIND_BY_PKG[pkg]?.[prop.key.name];
+                    if (k) return { kind: k, memberNode: null };
+                  }
+                }
+              }
+            }
+          } else if (t.isMemberExpression(init) && !init.computed && t.isIdentifier(init.object) && t.isIdentifier(init.property)) {
+            const initB = declPath.scope.getBinding(init.object.name);
+            const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(init.object.name);
+            const k = pkg ? HOOK_KIND_BY_PKG[pkg]?.[init.property.name] : null;
+            if (k) return { kind: k, memberNode: null };
+          }
+        }
+        return null;
+      }
+      // Unbound free identifier: only match distinctive hook names with valid call shape.
+      const k = DISTINCTIVE_HOOK_KINDS[c.name] || (c.name === 'ref' && hasVueImport ? 'vue_ref' : null);
+      if (!k) return null;
+      if (k === 'react_useMemo' && args.length < 1) return null;
+      if ((k === 'vue_reactive' || k === 'vue_computed' || k === 'solid_createStore') && args.length !== 1) return null;
+      if ((k === 'react_useState' || k === 'react_useRef' || k === 'vue_ref') && args.length > 1) return null;
+      if (k === 'solid_createSignal' && args.length > 2) return null;
+      return { kind: k, memberNode: null };
+    }
+    if ((t.isMemberExpression(c) || t.isOptionalMemberExpression(c)) && !c.computed && t.isIdentifier(c.property) && t.isIdentifier(c.object)) {
+      const prop = c.property.name;
+      const ob = bindingOf(calleePath, c.object.name);
+      const pkg = ob ? externalHookNamespaces.get(ob) : globalNamespacePkg(c.object.name);
+      if (pkg) {
+        const k = HOOK_KIND_BY_PKG[pkg]?.[prop];
+        if (k) return { kind: k, memberNode: c.property };
+      }
+      if ((!ob || unresolvedImportNamespaces.has(ob)) && ['useState', 'useRef', 'useMemo', 'createSignal', 'createStore'].includes(prop)) {
+        return { kind: DISTINCTIVE_HOOK_KINDS[prop], memberNode: c.property };
+      }
+    }
+    return null;
+  };
+
+  function frameworkStateHook(path, calleePath, args, argNodes, spreads, out) {
+    if (t.isNewExpression(path.node) || spreads.some((sp) => sp !== null)) return false;
+    const hit = detectFrameworkHook(calleePath, args);
+    if (!hit) return false;
+    const e = path.node;
+    if (hit.memberNode) site(hit.memberNode.name, topNode, hit.memberNode, { pin: 'builtin_method' });
+
+    const wireStateSetter = (stateNode, { supportsPathWrite = false } = {}) => {
+      const p0 = node();
+      const p1 = supportsPathWrite ? node() : null;
+      whenValue(p0, (v) => {
+        if (v === TOP) {
+          escapeNode(stateNode);
+          add(stateNode, TOP);
+          return;
+        }
+        if (supportsPathWrite && (v.prim || (isObj(v) && v.kind === 'array'))) {
+          // Solid `setStore("key", val)` / `setStore(0, val)` path update addresses keys by value -> escape soundly.
+          reflected.push(stateNode);
+          escapeNode(stateNode);
+          return;
+        }
+        if (isObj(v) && v.fn && !v.native && !v.builtin) {
+          declareFn(v);
+          if (v.paramNodes[0] !== undefined) edge(stateNode, v.paramNodes[0]);
+          edge(v.retNode, stateNode);
+        } else {
+          add(stateNode, v);
+        }
+      });
+      if (p1 !== null) {
+        // Ignore `PRIM` injected by `wireOne` for an omitted trailing parameter; any actual 2nd arg escapes soundly.
+        whenValue(p1, (v) => {
+          if (v === PRIM) return;
+          reflected.push(stateNode);
+          escapeNode(stateNode);
+        });
+      }
+      const setter = alloc('function', e, {
+        fn: null,
+        paramNodes: p1 !== null ? [p0, p1] : [p0],
+        thisNode: node(),
+        retNode: node(),
+        argumentsNode: node(),
+        builtin: true,
+      });
+      const setterNode = node();
+      add(setterNode, setter);
+      return setterNode;
+    };
+
+    switch (hit.kind) {
+      case 'react_useState': {
+        const stateNode = node();
+        if (argNodes[0] != null) {
+          whenValue(argNodes[0], (v) => {
+            if (isObj(v) && v.fn && !v.native && !v.builtin) {
+              declareFn(v);
+              edge(v.retNode, stateNode);
+            } else {
+              add(stateNode, v);
+            }
+          });
+        }
+        const setterNode = wireStateSetter(stateNode);
+        const tuple = alloc('array', e, { tupleNodes: [stateNode, setterNode] });
+        edge(stateNode, field(tuple, '[]'));
+        edge(setterNode, field(tuple, '[]'));
+        add(out, tuple);
+        return true;
+      }
+      case 'react_useRef':
+      case 'vue_ref': {
+        const propKey = hit.kind === 'react_useRef' ? 'current' : 'value';
+        const refObj = alloc('object', e);
+        if (argNodes[0] != null) edge(argNodes[0], field(refObj, propKey));
+        add(out, refObj);
+        return true;
+      }
+      case 'react_useMemo': {
+        if (argNodes[0] != null) callbackOf(argNodes[0], [], out);
+        return true;
+      }
+      case 'vue_reactive': {
+        if (argNodes[0] != null) edge(argNodes[0], out);
+        else add(out, alloc('object', e));
+        return true;
+      }
+      case 'vue_computed': {
+        const refObj = alloc('object', e);
+        const valField = field(refObj, 'value');
+        if (argNodes[0] != null) {
+          whenValue(argNodes[0], (v) => {
+            if (v === TOP) { add(valField, TOP); return; }
+            if (isObj(v) && (v.fn || v.builtin)) {
+              const fnN = node();
+              add(fnN, v);
+              callbackOf(fnN, [], valField);
+            } else if (isObj(v)) {
+              const g = node();
+              load(argNodes[0], 'get', g);
+              callbackOf(g, [], valField);
+              const st = node();
+              load(argNodes[0], 'set', st);
+              callbackOf(st, [() => valField], node());
+            }
+          });
+        }
+        add(out, refObj);
+        return true;
+      }
+      case 'solid_createSignal': {
+        const stateNode = node();
+        if (argNodes[0] != null) edge(argNodes[0], stateNode);
+        const getter = alloc('function', e, {
+          fn: null,
+          paramNodes: [],
+          thisNode: node(),
+          retNode: stateNode,
+          argumentsNode: node(),
+          builtin: true,
+        });
+        const getterNode = node();
+        add(getterNode, getter);
+        const setterNode = wireStateSetter(stateNode);
+        const tuple = alloc('array', e, { tupleNodes: [getterNode, setterNode] });
+        edge(getterNode, field(tuple, '[]'));
+        edge(setterNode, field(tuple, '[]'));
+        add(out, tuple);
+        return true;
+      }
+      case 'solid_createStore': {
+        const stateNode = node();
+        if (argNodes[0] != null) edge(argNodes[0], stateNode);
+        else add(stateNode, alloc('object', e));
+        const setterNode = wireStateSetter(stateNode, { supportsPathWrite: true });
+        const tuple = alloc('array', e, { tupleNodes: [stateNode, setterNode] });
+        edge(stateNode, field(tuple, '[]'));
+        edge(setterNode, field(tuple, '[]'));
+        add(out, tuple);
+        return true;
+      }
+      default:
+        return false;
+    }
   }
 
   const escapeAll = (paths) => { for (const p of paths) escapeNode(ev(p)); };
@@ -1395,16 +1657,24 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       return;
     }
     if (t.isArrayPattern(n)) {
-      for (const el of target.get('elements')) {
+      const elements = target.get('elements');
+      for (let i = 0; i < elements.length; i++) {
+        const el = elements[i];
         if (!el.node) continue;
         const v = node();
-        load(from, '[]', v);
         if (el.isRestElement()) {
+          load(from, '[]', v);
           const rest = alloc('array', el.node);
           edge(v, field(rest, '[]'));
           const r = node(); add(r, rest);
           assign(el.get('argument'), r);
-        } else assign(el, v);
+        } else {
+          whenValue(from, (val) => {
+            if (isObj(val) && val.tupleNodes && i < val.tupleNodes.length) edge(val.tupleNodes[i], v);
+            else applyLoad(val, '[]', v);
+          });
+          assign(el, v);
+        }
       }
       return;
     }
@@ -1431,7 +1701,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
 
     if (t.isImport(callee)) { dynamicImport(path, args[0], args.slice(1), out); return; }
     // The runtime running a factory, and chunks pushing theirs, are modelled by `linkWebpackModules`.
-    if (webpack && (path.node === webpack.call || webpack.pushCalls.has(path.node))) { add(out, TOP); return; }
+    if (webpack && (path.node === webpack.call || webpack.pushCalls.has(path.node))) {
+      if ((t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) && !t.isPrivateName(callee.property)) {
+        const wk = keyOf(callee.property, callee.computed);
+        if (wk !== null) site(wk, topNode, callee.property, { pin: 'builtin_method' });
+      }
+      add(out, TOP);
+      return;
+    }
     if (webpack && webpackCall(path, out)) return;
     // Compiled code. `Function` (and an indirect eval) compiles global code; a direct `eval` runs in
     // this scope and reaches the bindings it names (all of them when its text is unknown).
@@ -1443,10 +1720,12 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (t.isIdentifier(callee, { name: 'eval' }) && !bindingOf(calleePath, 'eval')) { directEval(path, argNodes, out); return; }
     if ((t.isIdentifier(callee, { name: 'Function' }) && !bindingOf(calleePath, 'Function'))
         || (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'Function' }) && globalObject(callee.object))) {
+      if (t.isMemberExpression(callee)) site('Function', topNode, callee.property, { pin: 'builtin_method' });
       compileGlobal('function');
       return;
     }
     if (t.isMemberExpression(callee) && !callee.computed && t.isIdentifier(callee.property, { name: 'eval' }) && globalObject(callee.object) && !isNew) {
+      site('eval', topNode, callee.property, { pin: 'builtin_method' });
       compileGlobal('script');
       return;
     }
@@ -1456,19 +1735,27 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     const isMember = t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee);
     // The receiver is passed whether or not the method's key can be read (`o[Symbol.iterator]()`).
     const recv = isMember ? ev(calleePath.get('object')) : null;
+    // Record callee property site on early-return built-ins so method names like `.at`, `.of`, `.is`,
+    // `.log`, `.then` are covered and pinned instead of poisoning unrelated plain objects via `uncovered`.
+    const recordBuiltinMemberSite = (recvNode = staticOf ? topNode : recv) => {
+      if (isMember && memberName !== null && !t.isPrivateName(callee.property)) {
+        site(memberName, recvNode ?? topNode, callee.property, { pin: 'builtin_method' });
+      }
+    };
     // `x.constructor('code')` is the Function constructor for any function `x`.
-    if (memberName === 'constructor' && !isNew && args.length) { compileGlobal('function'); escapeAll(args); return; }
+    if (memberName === 'constructor' && !isNew && args.length) { recordBuiltinMemberSite(); compileGlobal('function'); escapeAll(args); return; }
     if (t.isSuper(callee)) { superCall(path, argNodes, spreads); return; }
 
     // Static built-ins.
     if (staticOf && !isNew) {
       const qualified = `${staticOf}.${memberName}`;
       const statics = staticOf === 'Reflect' ? 'Reflect' : staticOf === 'Object' ? 'Object' : null;
-      if (statics && (memberName === 'hasOwn' || memberName === 'has')) { testsKey(args[1], argNodes[0]); return; }
-      if (statics && memberName === 'deleteProperty') { testsKey(args[1], argNodes[0]); return; }
+      if (statics && (memberName === 'hasOwn' || memberName === 'has')) { recordBuiltinMemberSite(topNode); testsKey(args[1], argNodes[0]); return; }
+      if (statics && memberName === 'deleteProperty') { recordBuiltinMemberSite(topNode); testsKey(args[1], argNodes[0]); return; }
       // Enumerations yield the object's keys, not text: a key is read as text only where it is
       // compared, measured, sent out or used on an object from outside (see `keysOf`).
       if (statics && ['keys', 'getOwnPropertyNames', 'ownKeys', 'values', 'entries', 'getOwnPropertySymbols'].includes(memberName)) {
+        recordBuiltinMemberSite(topNode);
         const arr = alloc('array', e);
         const of = argNodes[0] ?? topNode;
         if (memberName === 'getOwnPropertySymbols') add(field(arr, '[]'), SYM);
@@ -1479,28 +1766,34 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (statics && (memberName === 'get' || memberName === 'set') && argNodes[0] != null && args[1]) {
+        recordBuiltinMemberSite(topNode);
         if (memberName === 'get') { if (args[1].isStringLiteral()) { site(args[1].node.value, argNodes[0], args[1].node); load(argNodes[0], args[1].node.value, out); } else computedAccess('load', argNodes[0], argNodes[1], out); }
         else if (argNodes[2] != null) { if (args[1].isStringLiteral()) { site(args[1].node.value, argNodes[0], args[1].node, { write: true }); store(argNodes[0], args[1].node.value, argNodes[2]); } else computedAccess('store', argNodes[0], argNodes[1], argNodes[2]); }
         return;
       }
       if (statics && memberName === 'getPrototypeOf' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         whenValue(argNodes[0], (v) => { if (v === TOP) add(out, TOP); else if (isObj(v)) { if (v.protoNode !== null) edge(v.protoNode, out); else add(out, TOP); } });
         return;
       }
       if (statics && memberName === 'setPrototypeOf' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         if (argNodes[1] != null) whenValue(argNodes[0], (v) => { if (isObj(v)) setProto(v, argNodes[1]); else if (v === TOP) escapeNode(argNodes[1]); });
         edge(argNodes[0], out);
         return;
       }
       if (staticOf === 'Reflect' && memberName === 'apply' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         wireCall(argNodes[0], { isNew: false, argNodes: [], spreads: [argNodes[2] ?? topNode], recv: argNodes[1] ?? null, out, path });
         return;
       }
       if (staticOf === 'Reflect' && memberName === 'construct' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         wireCall(argNodes[0], { isNew: true, argNodes: [], spreads: [argNodes[1] ?? topNode], recv: null, out, path });
         return;
       }
       if (statics && memberName === 'defineProperty' && argNodes[0] != null && argNodes[2] != null) {
+        recordBuiltinMemberSite(topNode);
         // The descriptor's value, or its getter's result, is what the key then holds; a setter
         // receives what is stored there.
         const literal = args[1]?.isStringLiteral() ? args[1].node.value : null;
@@ -1517,6 +1810,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (statics && memberName === 'defineProperties' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         // The descriptors' keys become the target's: `getOwnPropertyDescriptors(s)` copies `s`.
         const descs = argNodes[1] ?? topNode;
         whenValue(descs, (d) => {
@@ -1533,12 +1827,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (statics && memberName === 'getOwnPropertyDescriptors' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         const d = alloc('object', e, { descriptorsOf: argNodes[0] });
         copyInto(argNodes[0], d); // its keys (the values under them are descriptors)
         add(out, d);
         return;
       }
       if (statics && memberName === 'getOwnPropertyDescriptor' && argNodes[0] != null) {
+        recordBuiltinMemberSite(topNode);
         const d = alloc('object', e);
         if (args[1]?.isStringLiteral()) { site(args[1].node.value, argNodes[0], args[1].node); load(argNodes[0], args[1].node.value, field(d, 'value')); }
         else computedAccess('load', argNodes[0], argNodes[1] ?? topNode, field(d, 'value'));
@@ -1546,6 +1842,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (staticOf === 'Object' && (memberName === 'fromEntries' || memberName === 'groupBy')) {
+        recordBuiltinMemberSite(topNode);
         const o = alloc('object', e);
         if (argNodes[0] != null) {
           if (memberName === 'fromEntries') {
@@ -1561,6 +1858,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (staticOf === 'Object' && memberName === 'assign') {
+        recordBuiltinMemberSite(topNode);
         const target = argNodes[0];
         if (target !== null && target !== undefined) {
           // The sources meet in one summary per call, which is copied into each target (copying
@@ -1573,9 +1871,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         }
         return;
       }
-      if (staticOf === 'Object' && (memberName === 'freeze' || memberName === 'seal' || memberName === 'preventExtensions')) { if (argNodes[0] != null) edge(argNodes[0], out); return; }
-      if (staticOf === 'Object' && memberName === 'create') { const o = alloc('object', e); if (argNodes[0] != null) { const p = node(); edge(argNodes[0], p); o.protoNode = p; } if (args[1]) escapeNode(argNodes[1]); add(out, o); return; }
+      if (staticOf === 'Object' && (memberName === 'freeze' || memberName === 'seal' || memberName === 'preventExtensions')) { recordBuiltinMemberSite(topNode); if (argNodes[0] != null) edge(argNodes[0], out); return; }
+      if (staticOf === 'Object' && memberName === 'create') { recordBuiltinMemberSite(topNode); const o = alloc('object', e); if (argNodes[0] != null) { const p = node(); edge(argNodes[0], p); o.protoNode = p; } if (args[1]) escapeNode(argNodes[1]); add(out, o); return; }
       if (staticOf === 'Array' && (memberName === 'from' || memberName === 'of')) {
+        recordBuiltinMemberSite(topNode);
         const arr = alloc('array', e);
         if (memberName === 'of') argNodes.forEach((a) => a !== null && edge(a, field(arr, '[]')));
         else if (argNodes[0] != null) {
@@ -1587,6 +1886,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (staticOf === 'Promise' && ['resolve', 'all', 'allSettled', 'race', 'any'].includes(memberName)) {
+        recordBuiltinMemberSite(topNode);
         if (memberName === 'resolve') { if (argNodes[0] != null) edge(argNodes[0], out); return; }
         const arr = alloc('array', e);
         if (argNodes[0] != null) load(argNodes[0], '[]', field(arr, '[]'));
@@ -1594,18 +1894,19 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         if (memberName !== 'all') add(field(arr, '[]'), TOP);
         return;
       }
-      if (staticOf === 'JSON' && memberName === 'parse') { if (argNodes[1] != null) escapeNode(argNodes[1]); add(out, TOP); return; }
+      if (staticOf === 'JSON' && memberName === 'parse') { recordBuiltinMemberSite(topNode); if (argNodes[1] != null) escapeNode(argNodes[1]); add(out, TOP); return; }
       if (staticOf === 'Symbol' && memberName === 'for') {
+        recordBuiltinMemberSite(topNode);
         if (argNodes[0] != null) { stringified.push(argNodes[0]); textUses.push(argNodes[0]); }
         add(out, SYM);
         return;
       }
-      if (staticOf === 'Symbol' && memberName === 'keyFor') { add(out, PRIM); return; }
-      if (staticOf === 'Math' || staticOf === 'Number' || qualified === 'Date.now') { add(out, NUM); return; }
-      if (PURE_STATICS.has(staticOf) || PURE_STATICS.has(qualified)) { add(out, PRIM); return; }
+      if (staticOf === 'Symbol' && memberName === 'keyFor') { recordBuiltinMemberSite(topNode); add(out, PRIM); return; }
+      if (staticOf === 'Math' || staticOf === 'Number' || qualified === 'Date.now') { recordBuiltinMemberSite(topNode); add(out, NUM); return; }
+      if (PURE_STATICS.has(staticOf) || PURE_STATICS.has(qualified)) { recordBuiltinMemberSite(topNode); add(out, PRIM); return; }
     }
     // Logging shows values to a person; renamed keys there change what is printed, nothing else.
-    if (staticOf === 'console' && !isNew) return;
+    if (staticOf === 'console' && !isNew) { recordBuiltinMemberSite(topNode); return; }
     if (t.isIdentifier(callee) && !bindingOf(calleePath, callee.name) && !scriptGlobals.has(callee.name) && PURE_FUNCTIONS.has(callee.name)) { pureCall(callee.name, { argNodes, out, isNew, path }); return; }
     // A deep copy carries the keys (and is never anyone else's).
     if (!isNew && t.isIdentifier(callee, { name: 'structuredClone' }) && !bindingOf(calleePath, 'structuredClone')) {
@@ -1649,6 +1950,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (!isNew && (memberName === 'call' || memberName === 'apply')) {
       const builtin = builtinMethod(calleePath.get('object'));
       if (builtin) {
+        recordBuiltinMemberSite();
         const self = argNodes[0] ?? null;
         const isFnToString = builtin === 'toString'
           && (t.isIdentifier(calleePath.node.object.object, { name: 'Function' })
@@ -1669,6 +1971,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     }
 
     if (recv !== null && !isNew && (memberName === 'hasOwnProperty' || memberName === 'propertyIsEnumerable')) {
+      recordBuiltinMemberSite();
       testsKey(args[0], recv);
       bindUserMethod();
       return;
@@ -1679,6 +1982,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       const m = memberName;
       const elementOf = () => { const n = node(); load(recv, '[]', n); return n; };
       if (m === 'then' || m === 'catch' || m === 'finally') {
+        recordBuiltinMemberSite();
         // Promises are transparent: the callback sees the settled value.
         const cb = argNodes[0];
         if (cb != null) callbackOf(cb, [() => (m === 'then' ? recv : topNode)], out);
@@ -1689,6 +1993,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       }
       if (ARRAY_CALLBACK.has(m) || ARRAY_REDUCE.has(m) || ARRAY_COPY.has(m) || ARRAY_ELEMENT.has(m) || ARRAY_ADD.has(m)
           || COLLECTION_ADD.has(m) || COLLECTION_GET.has(m) || PURE_METHODS.has(m) || m === 'forEach' || m === 'call' || m === 'apply' || m === 'bind') {
+        recordBuiltinMemberSite();
         if (m === 'call' || m === 'apply' || m === 'bind') { callThrough(m); return; }
         // On an object from outside the name means nothing (`axios.get(url, {params})`).
         whenValue(recv, (v) => {
@@ -1768,6 +2073,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     }
 
     if (jsxFactory(path, calleePath, argNodes, out)) return;
+    if (frameworkStateHook(path, calleePath, args, argNodes, spreads, out)) return;
     // General call: resolve the callee's functions; anything external makes it an unknown call.
     const calleeNode = ev(calleePath);
     // `this.m(...)`: whatever object `this` turns out to be, the `m` found where this function is
@@ -2501,6 +2807,31 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     // Parameters, bodies and nested expressions are reached through the statements above.
     Function(path) { functionOf(path); declareParams(path); },
   };
+  // Pre-index external framework imports (React/Preact/Vue/Solid) before evaluating statements so
+  // hoisted functions calling hooks see their exact import bindings regardless of declaration order.
+  for (const prog of programs) {
+    traverse(prog.ast, {
+      ImportDeclaration(path) {
+        const from = resolveModule(prog, path.node.source.value);
+        if (from) return;
+        const pkg = pkgKindOf(String(path.node.source.value || ''));
+        if (pkg === 'vue') hasVueImport = true;
+        for (const sp of path.get('specifiers')) {
+          const b = path.scope.getBinding(sp.node.local.name);
+          if (!b) continue;
+          if (sp.isImportNamespaceSpecifier() || sp.isImportDefaultSpecifier()) {
+            if (pkg) externalHookNamespaces.set(b, pkg);
+            else unresolvedImportNamespaces.add(b);
+          } else if (pkg) {
+            const imp = sp.node.imported;
+            const impName = imp?.name ?? imp?.value;
+            const kind = HOOK_KIND_BY_PKG[pkg]?.[impName];
+            if (kind) externalHookBindings.set(b, kind);
+          }
+        }
+      },
+    });
+  }
   for (const prog of programs) traverse(prog.ast, statementVisitor);
   // Bindings never assigned in a way the analysis saw (e.g. `var x;` then `x = ...` handled by
   // assign) are fine; hoisted function declarations were added above.

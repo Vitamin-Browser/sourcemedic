@@ -24,10 +24,93 @@ export type MapInput = {
   allowTested?: boolean;
   /** A previous build of this asset and the map returned for it: unchanged units reuse their recovery. */
   prior?: { code: string; source_map: SourceMapV3 | string };
+  /** Hosted index namespaces (`--serve-index`) to read and optionally publish recovered units to. */
+  index?: { namespaces?: string[]; publish?: string };
   /** Locked Phase-1 module plan (from `/v1/skeleton`) pinning target `src/` paths, summaries, and unit groupings. */
   modulePlan?: Data[] | { modules: Data[] };
   /** Module ID whose clusters should be prioritized first during Phase-2 semantic recovery. */
   priorityModuleId?: string;
+};
+export type MapModuleSlot = {
+  unitId: string;
+  name?: string;
+  start?: number;
+  end?: number;
+  displayStart?: number;
+  displayEnd?: number;
+};
+export type MapModule = Data & {
+  id: string;
+  virtualPath: string;
+  summary?: string | null;
+  parentAsset?: string;
+  lineCount?: number | null;
+  charCount?: number | null;
+  code?: string;
+  slots?: MapModuleSlot[];
+};
+export type SkeletonModule = Data & {
+  id: string;
+  path: string;
+  parentAsset?: string;
+  layer?: string;
+  summary?: string | null;
+  status?: 'skeleton' | string;
+  library?: boolean;
+  unitIds: string[];
+  unitCount?: number;
+  lineCount?: number;
+  charCount?: number;
+  inDegree?: number;
+  outDegree?: number;
+  callsModules?: { id: string; weight: number }[];
+  calledByModules?: { id: string; weight: number }[];
+  exports?: string[];
+  strings?: string[];
+  latentTypes?: string[];
+  domTriggers?: Data[];
+  slots?: MapModuleSlot[];
+  code?: string;
+};
+export type SkeletonAssetInput = {
+  code: string;
+  filename?: string;
+  priorModulePlan?: Data[];
+  prior_module_plan?: Data[];
+};
+export type SkeletonOptions = {
+  page?: PageContext;
+  architect?: boolean;
+  rebalance?: boolean;
+  maxUnitsPerModule?: number;
+  max_units_per_module?: number;
+  maxCharsPerModule?: number;
+  max_chars_per_module?: number;
+  priorModulePlan?: Data[];
+  prior_module_plan?: Data[];
+};
+export type SkeletonSingleInput = SkeletonOptions & {
+  code: string;
+  filename?: string;
+};
+export type SkeletonAppInput = SkeletonOptions & {
+  assets: SkeletonAssetInput[];
+};
+export type SkeletonInput = SkeletonSingleInput | SkeletonAppInput;
+export type SkeletonResult = Data & {
+  ok: true;
+  filename: string;
+  bundle_stem: string;
+  architect_applied: boolean;
+  carried_forward: number;
+  modules: SkeletonModule[];
+  stats: Data & { module_count?: number; unit_count?: number; lifted_chars?: number };
+  latency_ms?: number;
+};
+export type SkeletonAppResult = Data & {
+  ok: boolean;
+  results: SkeletonResult[];
+  latency_ms?: number;
 };
 export type SourceMapV3 = Data & {
   version: 3;
@@ -47,6 +130,7 @@ export type MapResult = Data & {
   /** Generated file: the shipped asset, byte for byte. */
   source_map: SourceMapV3;
   report: Data & { coverage?: number; identifier_coverage?: number };
+  modules?: MapModule[];
   attempts: Data[];
 };
 export class SourceMedicError extends Error {
@@ -84,7 +168,9 @@ export function createClient(options?: {
    */
   mapApp(input: AppMapInput, options?: RequestOptions): Promise<(MapResult | AppMapFailure)[]>;
   /** Fast Phase-1 structural skeleton (`POST /v1/skeleton`): partitions, balances, and names modules before full recovery. */
-  skeleton(input: Data & ({ code: string; filename?: string } | { assets: Data[] }), options?: RequestOptions): Promise<Data & { ok: true }>;
+  skeleton(input: SkeletonSingleInput, options?: RequestOptions): Promise<SkeletonResult>;
+  skeleton(input: SkeletonAppInput, options?: RequestOptions): Promise<SkeletonAppResult>;
+  skeleton(input: SkeletonInput, options?: RequestOptions): Promise<SkeletonResult | SkeletonAppResult>;
 };
 type AssetField = 'code' | 'filename' | 'sourcemap' | 'prior' | 'modulePlan' | 'priorityModuleId' | 'verifyParity' | 'parityHarness' | 'functionProbes';
 export type AppMapInput = Omit<MapInput, AssetField> & { assets: Pick<MapInput, AssetField>[] };

@@ -45,6 +45,284 @@ def _default_virtual_path(filename: str) -> str:
     return "src/" + stem
 
 
+def sanitize_module_path_via_rpc(
+    rpc: Any,
+    raw_path: str,
+    *,
+    ext: str = ".js",
+    bundle_stem: str = "",
+    fallback_name: str = "module",
+    used_paths: list[str] | None = None,
+) -> tuple[str, list[str] | None]:
+    """Delegate module path sanitization to canonical Node `sanitizeModulePath` via RPC."""
+    req: dict[str, Any] = {
+        "raw_path": str(raw_path or ""),
+        "ext": ext,
+        "bundle_stem": bundle_stem,
+        "fallback_name": fallback_name,
+    }
+    if used_paths is not None:
+        req["used_paths"] = list(used_paths)
+    try:
+        res = rpc.call("architect-sanitize-path", req)
+        if isinstance(res, dict) and res.get("ok") and isinstance(res.get("path"), str):
+            next_used = list(res["used_paths"]) if isinstance(res.get("used_paths"), list) else used_paths
+            return res["path"], next_used
+    except Exception:
+        pass
+    clean = str(raw_path or "").strip() or f"src/{fallback_name}{ext}"
+    if used_paths is not None and clean not in used_paths:
+        used_paths.append(clean)
+    return clean, used_paths
+
+
+def _run_architect_group_via_rpc(
+    rpc: Any,
+    client: Any,
+    target_mods: list[dict[str, Any]],
+    *,
+    filename: str,
+    page_url: str,
+    dom_summary: str,
+    target_ext: str,
+    subsystem_dir: str = "",
+    sibling_bundles: list[str] | None = None,
+    temperature: float = 0.0,
+    min_tokens: int = 2400,
+) -> dict[str, Any] | None:
+    """Run one Architect prompt + canonical Node salvage/coverage/validation retries."""
+    non_lib = [m for m in target_mods if not m.get("library")]
+    if not non_lib:
+        return None
+    arch_req = rpc.call("architect-messages", {
+        "modules": target_mods,
+        "filename": filename,
+        "page_url": page_url,
+        "dom_summary": dom_summary,
+        "ext": target_ext,
+        **({"subsystem_dir": subsystem_dir} if subsystem_dir else {}),
+        **({"sibling_bundles": sibling_bundles} if sibling_bundles else {}),
+    })
+    if not arch_req.get("ok") or not arch_req.get("messages"):
+        return None
+    messages = list(arch_req["messages"])
+    schema = arch_req.get("schema")
+    eff_max_tokens = min(4096, max(min_tokens, len(non_lib) * 95 + 600))
+
+    def _sample_once(msgs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+        samples = client.sample_json(
+            messages=msgs,
+            json_schema=schema,
+            temperature=temperature,
+            max_tokens=eff_max_tokens,
+            num_samples=1,
+        )
+        first = samples[0] if samples else {}
+        if not isinstance(first, dict):
+            return None, ""
+        parsed = first.get("parsed") if isinstance(first.get("parsed"), dict) else None
+        raw_text = str(first.get("raw") or (json.dumps(parsed) if parsed else ""))
+        return parsed, raw_text
+
+    parsed0, raw0 = _sample_once(messages)
+    pv = rpc.call("architect-parse-validate", {
+        "modules": target_mods,
+        "parsed": parsed0,
+        "raw_text": raw0,
+        "filename": filename,
+        "ext": target_ext,
+    })
+    plan = pv.get("plan") if pv.get("usable") else None
+    raw_text = raw0
+    cov0 = float(pv.get("coverage") or 0.0)
+    salvaged0 = bool(pv.get("salvaged"))
+
+    if pv.get("needs_retry"):
+        reason_hint = (
+            "Your previous reply was truncated mid-JSON."
+            if salvaged0
+            else (
+                "Your previous reply was truncated or invalid JSON."
+                if plan is None
+                else f"Your previous reply only covered {round(cov0 * 100)}% of non-library modules."
+            )
+        )
+        retry_msgs = [
+            *messages,
+            {"role": "assistant", "content": (raw_text or "{}")[:400]},
+            {
+                "role": "user",
+                "content": (
+                    f"{reason_hint} Return ONLY valid compact JSON matching "
+                    '{"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]} '
+                    "covering ALL non-library modules with concise 1-sentence summaries."
+                ),
+            },
+        ]
+        parsed1, raw1 = _sample_once(retry_msgs)
+        pv1 = rpc.call("architect-parse-validate", {
+            "modules": target_mods,
+            "parsed": parsed1,
+            "raw_text": raw1,
+            "filename": filename,
+            "ext": target_ext,
+        })
+        if pv1.get("usable"):
+            cov1 = float(pv1.get("coverage") or 0.0)
+            if plan is None or (not pv1.get("salvaged") and salvaged0) or cov1 > cov0:
+                plan = pv1.get("plan")
+                raw_text = raw1
+                pv = pv1
+
+    if not isinstance(plan, dict) or not isinstance(plan.get("rename"), dict):
+        return None
+
+    # Always run 1-shot corrective retry if Node's `validateArchitectPlan` reports any violations.
+    violations = list(pv.get("violations") or [])
+    if violations:
+        corr_msgs = [
+            *messages,
+            {"role": "assistant", "content": (raw_text or json.dumps(plan))[:1200]},
+            {
+                "role": "user",
+                "content": (
+                    "Your previous Architect plan has validation violation(s):\n- "
+                    + "\n- ".join(violations[:6])
+                    + '\nFix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} '
+                    + f'(every path must end with "{target_ext}", every split entry must have >= 2 distinct groups, and every mod_id/unit_id must exist in the input).'
+                ),
+            },
+        ]
+        parsed_c, raw_c = _sample_once(corr_msgs)
+        pv_c = rpc.call("architect-parse-validate", {
+            "modules": target_mods,
+            "parsed": parsed_c,
+            "raw_text": raw_c,
+            "filename": filename,
+            "ext": target_ext,
+        })
+        if pv_c.get("usable") and len(pv_c.get("violations") or []) < len(violations):
+            plan = pv_c.get("plan")
+    return plan
+
+
+def run_architect_via_rpc(
+    rpc: Any,
+    client: Any,
+    modules: list[dict[str, Any]],
+    *,
+    filename: str = "app.js",
+    page_url: str = "",
+    dom_summary: str = "",
+    target_ext: str = ".js",
+    sibling_bundles: list[str] | None = None,
+    used_paths: list[str] | None = None,
+    unit_snippets: dict[str, str] | None = None,
+    temperature: float = 0.0,
+) -> tuple[bool, list[dict[str, Any]], list[str]]:
+    """Run Phase-1 Module Architect delegating all prompt/salvage/validation/apply/reindex logic to Node RPCs."""
+    used = list(used_paths or [])
+    non_lib = [m for m in modules if not m.get("library")]
+    if not non_lib or client is None:
+        return False, modules, used
+    try:
+        if len(non_lib) <= 48:
+            plan = _run_architect_group_via_rpc(
+                rpc,
+                client,
+                modules,
+                filename=filename,
+                page_url=page_url,
+                dom_summary=dom_summary,
+                target_ext=target_ext,
+                sibling_bundles=sibling_bundles,
+                temperature=temperature,
+                min_tokens=2400,
+            )
+            if not plan:
+                return False, modules, used
+            applied = rpc.call("architect-apply", {
+                "modules": modules,
+                "plan": plan,
+                "filename": filename,
+                "ext": target_ext,
+                "used_paths": used,
+                **({"unit_snippets": unit_snippets} if unit_snippets else {}),
+            })
+            if applied.get("applied") and applied.get("modules"):
+                return True, list(applied["modules"]), list(applied.get("used_paths") or used)
+            return False, modules, used
+
+        # Hierarchical > 48 modules: delegate Stage-A subsystem clustering/messages & Stage-B apply/reindex to Node.
+        sub_req = rpc.call("architect-subsystem-messages", {
+            "modules": modules,
+            "filename": filename,
+            "page_url": page_url,
+        })
+        if not sub_req.get("ok") or not sub_req.get("subsystems"):
+            return False, modules, used
+        sub_dirs: dict[str, Any] = {}
+        try:
+            stage_a_samples = client.sample_json(
+                messages=sub_req["messages"],
+                json_schema=sub_req.get("schema"),
+                temperature=temperature,
+                max_tokens=1200,
+                num_samples=1,
+            )
+            sa_first = stage_a_samples[0] if stage_a_samples else {}
+            sa_parsed = sa_first.get("parsed") if isinstance(sa_first, dict) else None
+            if isinstance(sa_parsed, dict) and isinstance(sa_parsed.get("subsystems"), dict):
+                sub_dirs = sa_parsed["subsystems"]
+        except Exception:
+            sub_dirs = {}
+
+        mod_lookup = {str(m["id"]): m for m in modules}
+        resolved_mods: list[dict[str, Any]] = [m for m in modules if m.get("library")]
+        any_applied = False
+        for sub in sub_req["subsystems"]:
+            sub_mods = [mod_lookup[mid] for mid in (sub.get("module_ids") or []) if mid in mod_lookup]
+            if not sub_mods:
+                continue
+            assigned_dir = str((sub_dirs.get(sub["id"]) or {}).get("dir") or f"src/app/{sub.get('layer') or 'core'}").rstrip("/")
+            plan = _run_architect_group_via_rpc(
+                rpc,
+                client,
+                sub_mods,
+                filename=filename,
+                page_url=page_url,
+                dom_summary="",
+                target_ext=target_ext,
+                subsystem_dir=assigned_dir,
+                sibling_bundles=sibling_bundles,
+                temperature=temperature,
+                min_tokens=1800,
+            )
+            if plan:
+                sub_applied = rpc.call("architect-apply", {
+                    "modules": sub_mods,
+                    "plan": plan,
+                    "filename": filename,
+                    "ext": target_ext,
+                    "bundle_stem": assigned_dir.removeprefix("src/"),
+                    "used_paths": used,
+                    **({"unit_snippets": unit_snippets} if unit_snippets else {}),
+                })
+                if sub_applied.get("applied") and sub_applied.get("modules"):
+                    resolved_mods.extend(sub_applied["modules"])
+                    used = list(sub_applied.get("used_paths") or used)
+                    any_applied = True
+                    continue
+            resolved_mods.extend(sub_mods)
+        if not any_applied:
+            return False, modules, used
+        reindexed = rpc.call("architect-reindex", {"modules": resolved_mods})
+        out_mods = list(reindexed.get("modules") or resolved_mods) if isinstance(reindexed, dict) else resolved_mods
+        return True, out_mods, used
+    except Exception:
+        return False, modules, used
+
+
 TIER_RANK = {"original": 0, "names_only": 1, "partial": 2, "tested": 3, "proven": 4}
 
 
@@ -1250,6 +1528,7 @@ class StructuralRestorer:
         )
         has_locked_plan = False
         if locked_entries:
+            used_locked: list[str] = []
             locked_with_units = [
                 e for e in locked_entries
                 if isinstance(e, dict) and isinstance(e.get("path"), str) and e["path"].strip()
@@ -1268,9 +1547,14 @@ class StructuralRestorer:
                         continue
                     mid = str(entry.get("id") or f"mod_{idx}").strip() or f"mod_{idx}"
                     locked_sum = entry["summary"].strip() if isinstance(entry.get("summary"), str) and entry["summary"].strip() else None
+                    clean_path, used_locked_next = sanitize_module_path_via_rpc(
+                        self.rpc, entry["path"].strip(), ext=target_ext, fallback_name=mid, used_paths=used_locked
+                    )
+                    if used_locked_next is not None:
+                        used_locked = used_locked_next
                     rebuilt.append({
                         "id": mid,
-                        "path": entry["path"].strip(),
+                        "path": clean_path,
                         "summary": locked_sum,
                         "library": bool(entry.get("library")),
                         "unitIds": uids,
@@ -1307,9 +1591,14 @@ class StructuralRestorer:
                     hit = by_locked_id.get(str(m.get("id")))
                     if hit and isinstance(hit.get("path"), str) and hit["path"].strip():
                         has_locked_plan = True
+                        clean_path, used_locked_next = sanitize_module_path_via_rpc(
+                            self.rpc, hit["path"].strip(), ext=target_ext, fallback_name=str(m.get("id") or "module"), used_paths=used_locked
+                        )
+                        if used_locked_next is not None:
+                            used_locked = used_locked_next
                         new_mods.append({
                             **m,
-                            "path": hit["path"].strip(),
+                            "path": clean_path,
                             "summary": hit["summary"].strip() if isinstance(hit.get("summary"), str) and hit["summary"].strip() else m.get("summary"),
                             "_lockedPath": True,
                         })
@@ -1317,42 +1606,29 @@ class StructuralRestorer:
                         new_mods.append(m)
                 modules = new_mods
 
-        # Phase-1 Module Architect (mirroring Node StructuralRestorer.recoverAsset).
+        # Phase-1 Module Architect (delegated to canonical Node `module_architect.mjs` via RPC).
         architect_applied = False
         if not has_locked_plan and len(modules) > 1 and self.client is not None and getattr(self, "enable_architect", True) is not False:
-            non_lib = [m for m in modules if not m.get("library")]
-            if non_lib and len(non_lib) <= 48:
-                arch_req = self.rpc.call("architect-messages", {
-                    "modules": modules,
-                    "filename": filename,
-                    "page_url": str((page or {}).get("url") or ""),
-                    "dom_summary": str((page or {}).get("html") or "")[:1200],
-                    "ext": target_ext,
-                })
-                if arch_req.get("ok") and arch_req.get("messages"):
-                    try:
-                        eff_max_tokens = min(4096, max(2400, len(non_lib) * 95 + 600))
-                        samples = self.client.sample_json(
-                            messages=arch_req["messages"],
-                            json_schema=arch_req.get("schema"),
-                            temperature=self.temperature,
-                            max_tokens=eff_max_tokens,
-                            num_samples=1,
-                        )
-                        first = samples[0] if samples else {}
-                        plan = first.get("parsed") if isinstance(first, dict) else None
-                        if isinstance(plan, dict) and isinstance(plan.get("rename"), dict):
-                            applied = self.rpc.call("architect-apply", {
-                                "modules": modules,
-                                "plan": plan,
-                                "filename": filename,
-                                "ext": target_ext,
-                            })
-                            if applied.get("applied") and applied.get("modules"):
-                                modules = list(applied["modules"])
-                                architect_applied = True
-                    except Exception:
-                        pass
+            applied_ok, arch_mods, _ = run_architect_via_rpc(
+                self.rpc,
+                self.client,
+                modules,
+                filename=filename,
+                page_url=str((page or {}).get("url") or ""),
+                dom_summary=str((page or {}).get("html") or "")[:1200],
+                target_ext=target_ext,
+                temperature=self.temperature,
+            )
+            if applied_ok and arch_mods:
+                modules = [
+                    {
+                        **m,
+                        "_lockedPath": True,
+                        **({"_lockedSummary": True} if isinstance(m.get("summary"), str) and m["summary"].strip() else {}),
+                    }
+                    for m in arch_mods
+                ]
+                architect_applied = True
 
         mod_by_id = {str(m["id"]): m for m in modules}
         unit_to_mod: dict[str, dict[str, Any]] = {}
@@ -2359,7 +2635,13 @@ class StructuralRestorer:
                     if field == "summary" and mod_rec and mod_rec.get("_lockedSummary"):
                         continue
                     if mod_rec and isinstance(parsed.get(key), str) and parsed[key].strip():
-                        mod_rec[field] = parsed[key].strip()
+                        if field == "path":
+                            clean_p, _ = sanitize_module_path_via_rpc(
+                                self.rpc, parsed[key].strip(), ext=target_ext, fallback_name=str(mod_rec.get("id") or "module")
+                            )
+                            mod_rec[field] = clean_p
+                        else:
+                            mod_rec[field] = parsed[key].strip()
 
                 newly_named_types: list[str] = []
                 for tid, tinfo in (parsed.get("type_names") or {}).items():

@@ -20,7 +20,7 @@ import { getRpcPool } from './local_rpc.mjs';
 import { DEFAULT_MAX_IMAGE_PIXELS, DecompressionBombError, checkDecompressionBomb, probeImage, reduceFactors, reduceRgb, thumbnailSize } from './image_header.mjs';
 import { decodePngRgb, encodePngRgb, resizeBicubicRgb } from './screenshot_image.mjs';
 import { StructuralRestorer } from './structural_restorer.mjs';
-import { applyPriorModulePlan, deriveBundleStem, rebuildSkeletonModule, runModuleArchitect } from './module_architect.mjs';
+import { applyPriorModulePlan, deriveBundleStem, rebuildSkeletonModule, reindexAndRemapModuleGraph, runModuleArchitect } from './module_architect.mjs';
 import {
   has, isDict, own, or, pyFloat, pyFloatOf, pyInt, pyJsonLoads, pyRound, pySorted, pyStr, pyStrip, truthy,
 } from './py_semantics.mjs';
@@ -665,8 +665,9 @@ export class MapService {
         });
         if (arch.applied && arch.modules.length) {
           const carriedMods = modules.filter((m) => m.library || m._carriedForward);
-          // Re-index combined modules sequentially so carried/library IDs never collide with Architect's mod_0..N.
-          modules = [...carriedMods, ...arch.modules].map((m, i) => ({ ...m, id: `mod_${i}` }));
+          // Re-index combined modules sequentially and remap/deduplicate call-graph edges so
+          // carried/library IDs never collide with Architect's mod_0..N.
+          modules = reindexAndRemapModuleGraph([...carriedMods, ...arch.modules]);
           architectApplied = true;
         }
       }

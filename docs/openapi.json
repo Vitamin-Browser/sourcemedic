@@ -87,6 +87,92 @@
         ]
       }
     },
+    "/v1/skeleton": {
+      "post": {
+        "summary": "Fast Phase-1 structural skeleton and Module Architect tree",
+        "description": "Deterministically lifts, partitions, size-balances, and optionally runs 1 fast Module Architect pass to return the target `src/` directory tree, inter-module call graph, summaries, and readable skeleton modules with byte slots before full Phase-2 semantic restoration (`/v1/map`). Supports a single asset (`{code, filename}`) or multi-asset site (`{assets: [...]}`).",
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkeletonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Structural skeleton and module plan for one asset or a multi-asset site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/SkeletonResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SkeletonAppResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON or missing code/assets",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Body over SOURCEMEDIC_MAX_BODY_BYTES",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Busy (server_busy) or shutting down (server_draining). Safe to retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ]
+      }
+    },
     "/v1/map": {
       "post": {
         "security": [
@@ -799,16 +885,6 @@
             ],
             "description": "The Source Map v3 the asset shipped with (object or JSON text)."
           },
-          "cluster_mode": {
-            "type": "string",
-            "enum": [
-              "auto",
-              "rewrite",
-              "rename_manifest"
-            ],
-            "default": "auto",
-            "description": "Cluster decoding mode: unified auto (default), rewrite, or rename_manifest."
-          },
           "native_min_coverage": {
             "type": "number"
           },
@@ -920,6 +996,27 @@
                 "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$"
               }
             }
+          },
+          "module_plan": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Locked Phase-1 module plan (from /v1/skeleton) pinning target src/ paths, summaries, and unit groupings."
+          },
+          "priority_module_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Module ID whose clusters are prioritized first during Phase-2 semantic recovery."
           }
         },
         "required": [
@@ -1006,6 +1103,36 @@
                 },
                 "virtualPath": {
                   "type": "string"
+                },
+                "summary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "parentAsset": {
+                  "type": "string"
+                },
+                "lineCount": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "charCount": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "code": {
+                  "type": "string"
+                },
+                "slots": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
                 }
               }
             }
@@ -1018,6 +1145,236 @@
           "source_map",
           "report",
           "attempts"
+        ]
+      },
+      "SkeletonModule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "parentAsset": {
+            "type": "string"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "library": {
+            "type": "boolean"
+          },
+          "unitIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unitCount": {
+            "type": "integer"
+          },
+          "lineCount": {
+            "type": "integer"
+          },
+          "charCount": {
+            "type": "integer"
+          },
+          "inDegree": {
+            "type": "integer"
+          },
+          "outDegree": {
+            "type": "integer"
+          },
+          "callsModules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "calledByModules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "weight": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "exports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "unitIds"
+        ]
+      },
+      "SkeletonRequest": {
+        "type": "object",
+        "description": "Single-asset (`code`) or multi-asset (`assets`) Phase-1 structural skeleton request.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "assets": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "filename": {
+                  "type": "string"
+                },
+                "prior_module_plan": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "code"
+              ]
+            }
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "html": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "ref_dom": {
+                "type": "object"
+              }
+            }
+          },
+          "architect": {
+            "type": "boolean",
+            "default": true
+          },
+          "rebalance": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_units_per_module": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_chars_per_module": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "prior_module_plan": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "SkeletonResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "bundle_stem": {
+            "type": "string"
+          },
+          "architect_applied": {
+            "type": "boolean"
+          },
+          "carried_forward": {
+            "type": "integer"
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkeletonModule"
+            }
+          },
+          "stats": {
+            "type": "object"
+          },
+          "latency_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "ok",
+          "filename",
+          "modules"
+        ]
+      },
+      "SkeletonAppResponse": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkeletonResponse"
+            }
+          },
+          "latency_ms": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "ok",
+          "results"
         ]
       },
       "Error": {
@@ -1137,6 +1494,27 @@
                 "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$"
               }
             }
+          },
+          "module_plan": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Locked Phase-1 module plan (from /v1/skeleton) pinning target src/ paths, summaries, and unit groupings."
+          },
+          "priority_module_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Module ID whose clusters are prioritized first during Phase-2 semantic recovery."
           }
         },
         "required": [

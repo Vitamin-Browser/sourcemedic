@@ -295,13 +295,40 @@ def assess_cluster_response(
     orig_units = extract_original_units_from_row(row)
     mode = detect_cluster_mode(row)
     family_to_key = extract_renamable_families_from_row(row)
+    fam_entries: list[dict[str, Any]] = []
+    if isinstance(row.get("renamable_properties"), list):
+        fam_entries = [p for p in row["renamable_properties"] if isinstance(p, dict)]
+    fam_unit_occs: dict[str, set[str]] = {
+        str(p["family"]): set(p["unit_occs"].keys())
+        for p in fam_entries
+        if p.get("family") and isinstance(p.get("unit_occs"), dict)
+    }
+    key_fam_counts: dict[str, int] = {}
+    for _fid, _mk in family_to_key.items():
+        key_fam_counts[_mk] = key_fam_counts.get(_mk, 0) + 1
     pred_family_props = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
-    prop_renames_from_families: dict[str, str] = {}
-    for fid, raw_pname in pred_family_props.items():
-        mangled = family_to_key.get(str(fid))
-        pname_str = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
-        if mangled and isinstance(pname_str, str) and pname_str.strip():
-            prop_renames_from_families[mangled] = pname_str.strip()
+
+    def _unit_prop_renames_from_families(uid: str) -> dict[str, str]:
+        """Resolve family-level `property_names` for `uid` without overwriting disjoint same-key families."""
+        by_key: dict[str, list[str]] = {}
+        for fid, raw_pname in pred_family_props.items():
+            sfid = str(fid)
+            mangled = family_to_key.get(sfid)
+            pname_str = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
+            if not mangled or not isinstance(pname_str, str) or not pname_str.strip():
+                continue
+            if fam_unit_occs:
+                occs = fam_unit_occs.get(sfid)
+                if occs is not None and uid not in occs:
+                    continue
+            elif key_fam_counts.get(mangled, 0) >= 2:
+                # Multiple disjoint families share the same 1-letter key without unit_occs:
+                # avoid clobbering one family's name with another's in flat unit prop_renames.
+                continue
+            by_key.setdefault(mangled, []).append(pname_str.strip())
+        # Only forward unambiguous single-family key renames into per-unit manifest prop_renames.
+        return {k: vals[0] for k, vals in by_key.items() if len(vals) == 1}
+
     rpc = rpc or get_rpc_pool(size=2)
 
     uids = list(unit_subset) if unit_subset is not None else list(target_units.keys())
@@ -334,7 +361,7 @@ def assess_cluster_response(
                     "manifest": {
                         "restored_name": pname,
                         "renames": prenames,
-                        "prop_renames": prop_renames_from_families,
+                        "prop_renames": _unit_prop_renames_from_families(uid),
                     },
                     "renamable_keys": sorted(extract_renamable_keys_from_row(row)),
                 },
@@ -583,6 +610,9 @@ def score_cluster_rollout(
         f_strict_num = 0.0
         f_soft_num = 0.0
         f_wt_den = 0.0
+        score_key_fam_counts: dict[str, int] = {}
+        for _fk in family_to_key.values():
+            score_key_fam_counts[_fk] = score_key_fam_counts.get(_fk, 0) + 1
         for fid, gname in target_family_props.items():
             raw_p = pred_family_props.get(fid)
             if raw_p is not None:
@@ -592,11 +622,13 @@ def score_cluster_rollout(
             pval = str(raw_p.get("name") if isinstance(raw_p, dict) else (raw_p or "")).strip()
             if not pval and family_to_key.get(fid):
                 # Fall back to inline `prop_proposals` for that family's mangled key in rewrite mode
+                # only when no other disjoint family shares that key.
                 mkey = family_to_key[fid]
-                for a in assessments.values():
-                    if mkey in (a.get("prop_proposals") or {}):
-                        pval = str(a["prop_proposals"][mkey])
-                        break
+                if score_key_fam_counts.get(mkey, 0) == 1:
+                    for a in assessments.values():
+                        if mkey in (a.get("prop_proposals") or {}):
+                            pval = str(a["prop_proposals"][mkey])
+                            break
             wt = math.log1p(float(family_to_sites.get(str(fid), 1)))
             f_wt_den += wt
             if pval:
@@ -689,7 +721,7 @@ def score_cluster_rollout(
     has_any_pred_props = bool(pred_family_props) or any(bool((a.get("prop_proposals") or {})) for a in assessments.values())
     empty_prop_penalty = 0.45 if (has_gold_props and not has_any_pred_props) else 0.0
     partial_prop_drop_penalty = 0.20 * max(0.0, 1.0 - prop_cov_rate) if (has_gold_props and has_any_pred_props and prop_cov_hits) else 0.0
-    empty_local_penalty = 0.35 if (has_gold_locals and float(local_cov_weight) > 0.30 and mean_local_cov < 0.05) else 0.0
+    empty_local_penalty = 0.35 if (has_gold_locals and float(local_cov_weight) >= 0.30 and mean_local_cov < 0.05) else 0.0
     exact_match_rate = sum(exact_hits) / len(exact_hits) if exact_hits else 0.0
     verbose_rate = min(1.0, verbose_hits / max(1, len(exact_hits)))
     disambig_leak_rate = disambig_leak_hits / total

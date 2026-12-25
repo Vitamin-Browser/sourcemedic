@@ -124,12 +124,13 @@ def main() -> None:
     else:
         load_api_key()
         import tinker
+        from tinker_cookbook import model_info
         from tinker_cookbook.renderers import get_renderer
         from tinker_cookbook.tokenizer_utils import get_tokenizer
 
         svc = tinker.ServiceClient()
         tokenizer = get_tokenizer(args.model)
-        renderer = get_renderer("tml_v0", tokenizer)
+        renderer = get_renderer(model_info.get_recommended_renderer_name(args.model), tokenizer)
         sampler = svc.create_sampling_client(
             model_path=args.checkpoint if args.checkpoint else None,
             base_model=None if args.checkpoint else args.model,

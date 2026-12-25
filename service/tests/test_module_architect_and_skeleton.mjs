@@ -12,6 +12,7 @@ import {
   clusterModulesIntoSubsystems,
   deriveBundleStem,
   extractArchitecturalClues,
+  reindexAndRemapModuleGraph,
   salvageTruncatedArchitectJson,
   sanitizeModulePath,
   rebalanceModuleGroups,
@@ -684,4 +685,105 @@ test('Harness-9: buildArchitectResponseSchema enforces dynamic ext + minItems: 2
   assert.equal(fallbackCalls, 2, 'must cap corrective validation retry at 1 shot');
   assert.equal(fbOut.applied, true);
   assert.ok(fbOut.modules.every((m) => m.path.endsWith('.mjs')), `expected safe fallback sanitization to .mjs, got ${fbOut.modules.map((m) => m.path)}`);
+});
+
+test('Audit Fix #4: structural JSON salvage, low-coverage/post-retry validation, graph edge remap, and RPC helpers', async () => {
+  // 1. Structural salvager handles arbitrary key order (summary before path) AND completed split entries.
+  const truncated = '{"rename":{"mod_0":{"summary":"Handles auth tokens.","path":"src/auth/tokens.js"},"mod_1":{"path":"src/api/client.js","summary":"HTTP wrapper."}},"merge":[["mod_2","mod_3"]],"split":[{"mod_id":"mod_4","groups":[{"path":"src/ui/a.js","unit_ids":["u0"]},{"path":"src/ui/b.js","unit_ids":["u1"]}]},{"mod_id":"mod_5","groups":[{"path":"src/trun';
+  const salv = salvageTruncatedArchitectJson(truncated);
+  assert.ok(salv, 'structural salvager must recover completed entries');
+  assert.equal(salv.rename.mod_0?.path, 'src/auth/tokens.js');
+  assert.equal(salv.rename.mod_0?.summary, 'Handles auth tokens.');
+  assert.equal(salv.rename.mod_1?.path, 'src/api/client.js');
+  assert.deepEqual(salv.merge, [['mod_2', 'mod_3']]);
+  assert.equal(salv.split.length, 1);
+  assert.equal(salv.split[0].mod_id, 'mod_4');
+
+  // 2. reindexAndRemapModuleGraph remaps & deduplicates callsModules / calledByModules after merge+split.
+  const preMods = [
+    { id: 'mod_0', path: 'src/a.js', unitIds: ['u0'], callsModules: [{ id: 'mod_1', weight: 2 }, { id: 'mod_2', weight: 1 }], calledByModules: [] },
+    { id: 'mod_1', path: 'src/b.js', unitIds: ['u1'], callsModules: [{ id: 'mod_2', weight: 3 }], calledByModules: [{ id: 'mod_0', weight: 2 }] },
+    { id: 'mod_2', path: 'src/c.js', unitIds: ['u2', 'u3'], callsModules: [], calledByModules: [{ id: 'mod_0', weight: 1 }, { id: 'mod_1', weight: 3 }] },
+  ];
+  const mergedAndSplit = applyArchitectPlan(preMods, {
+    rename: { mod_0: { path: 'src/merged/ab.js', summary: 'Merged A+B.' } },
+    merge: [['mod_0', 'mod_1']],
+    split: [{
+      mod_id: 'mod_2',
+      groups: [
+        { path: 'src/c/left.js', summary: 'Left.', unit_ids: ['u2'] },
+        { path: 'src/c/right.js', summary: 'Right.', unit_ids: ['u3'] },
+      ],
+    }],
+  }, { ext: '.js' });
+  const reindexed = reindexAndRemapModuleGraph(mergedAndSplit);
+  assert.equal(reindexed.length, 3);
+  assert.deepEqual(reindexed.map((m) => m.id), ['mod_0', 'mod_1', 'mod_2']);
+  // Merged mod_0 (from old mod_0 + mod_1) should call BOTH split children mod_1 and mod_2 (and NEVER itself!).
+  const m0Calls = reindexed[0].callsModules.map((e) => e.id).sort();
+  assert.deepEqual(m0Calls, ['mod_1', 'mod_2']);
+  assert.ok(!reindexed[0].callsModules.some((e) => e.id === 'mod_0'), 'self-loops from merged modules must be stripped');
+  assert.deepEqual(reindexed[1].calledByModules.map((e) => e.id), ['mod_0']);
+  assert.deepEqual(reindexed[2].calledByModules.map((e) => e.id), ['mod_0']);
+
+  // 3. Low-coverage (< 80%) triggers retry AND maybeCorrectPlan still runs after retry!
+  const threeMods = [
+    { id: 'mod_0', path: 'src/p0.mjs', unitIds: ['u0'] },
+    { id: 'mod_1', path: 'src/p1.mjs', unitIds: ['u1'] },
+    { id: 'mod_2', path: 'src/p2.mjs', unitIds: ['u2'] },
+  ];
+  let seqCalls = 0;
+  const lowCovThenExtClient = {
+    async sampleJson() {
+      seqCalls += 1;
+      if (seqCalls === 1) {
+        return [{ parsed: { rename: { mod_0: { path: 'src/a.mjs', summary: 'A.' } }, merge: [], split: [] }, raw: '{}' }];
+      }
+      if (seqCalls === 2) {
+        return [{
+          parsed: {
+            rename: {
+              mod_0: { path: 'src/a.js', summary: 'A.' },
+              mod_1: { path: 'src/b.js', summary: 'B.' },
+              mod_2: { path: 'src/c.js', summary: 'C.' },
+            },
+            merge: [],
+            split: [],
+          },
+          raw: '{}',
+        }];
+      }
+      return [{
+        parsed: {
+          rename: {
+            mod_0: { path: 'src/a.mjs', summary: 'A.' },
+            mod_1: { path: 'src/b.mjs', summary: 'B.' },
+            mod_2: { path: 'src/c.mjs', summary: 'C.' },
+          },
+          merge: [],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const retriedOut = await runModuleArchitect(lowCovThenExtClient, threeMods, { filename: 'app.mjs', ext: '.mjs' });
+  assert.equal(seqCalls, 3, 'expected coverage retry (call 2) followed by corrective validation (call 3)');
+  assert.equal(retriedOut.applied, true);
+  assert.deepEqual(retriedOut.modules.map((m) => m.path), ['src/a.mjs', 'src/b.mjs', 'src/c.mjs']);
+
+  // 4. RPC helpers (`architect-parse-validate`, `architect-sanitize-path`, `architect-reindex`) work via dispatch.
+  const pv = await dispatch('architect-parse-validate', {
+    modules: threeMods,
+    raw_text: '{"rename":{"mod_0":{"summary":"Only one.","path":"src/a.mjs"}}}',
+    filename: 'app.mjs',
+    ext: '.mjs',
+  });
+  assert.equal(pv.ok, true);
+  assert.equal(pv.usable, true);
+  assert.equal(pv.needs_retry, true, '33% coverage must flag needs_retry');
+
+  const sp = await dispatch('architect-sanitize-path', { raw_path: '../evil/foo.ts', ext: '.mjs', fallback_name: 'mod_0' });
+  assert.equal(sp.ok, true);
+  assert.equal(sp.path, 'src/evil/foo.mjs');
 });

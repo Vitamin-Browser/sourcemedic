@@ -420,21 +420,34 @@ function synthesizeGroundTruthPlan(modules, unitGtPaths, unitGtVendor, sourceCon
         }
       }
       if (chosenGroups && chosenGroups.length >= 2) {
-        const groups = [];
-        const covered = new Set();
-        for (const { gtPath, uids } of chosenGroups) {
-          const cleanPath = sanitizeModulePath(gtPath, { ext, usedPaths });
-          uids.forEach((u) => covered.add(u));
-          groups.push({
-            path: cleanPath,
-            summary: extractGroundedSummary(cleanPath, sourceContentByNorm[gtPath], m),
-            unit_ids: uids.map(toAlias),
-          });
+        // Mirror `summarizeModuleForArchitect` sample_units cap so GT splits NEVER emit unit
+        // aliases absent from the prompt's `sample_units` (and `applyArchitectPlan` cleanly folds
+        // any unlisted units into the last split group).
+        const uCnt = (m.unitIds || []).length;
+        const maxSampleUnits = (uCnt >= 6 || (Number(m.charCount) || 0) >= 8000 || (m.candidateSubgroups || []).length >= 2) ? 36 : 6;
+        const visibleUnitIds = new Set((m.sampleUnits || []).slice(0, maxSampleUnits).map((su) => su?.id).filter(Boolean));
+        const filteredGroups = visibleUnitIds.size
+          ? chosenGroups
+            .map(({ gtPath, uids }) => ({ gtPath, uids: uids.filter((u) => visibleUnitIds.has(u)) }))
+            .filter(({ uids }) => uids.length > 0)
+          : chosenGroups;
+        if (filteredGroups.length >= 2) {
+          const groups = [];
+          const covered = new Set();
+          for (const { gtPath, uids } of filteredGroups) {
+            const cleanPath = sanitizeModulePath(gtPath, { ext, usedPaths });
+            uids.forEach((u) => covered.add(u));
+            groups.push({
+              path: cleanPath,
+              summary: extractGroundedSummary(cleanPath, sourceContentByNorm[gtPath], m),
+              unit_ids: uids.map(toAlias),
+            });
+          }
+          const leftovers = (m.unitIds || []).filter((u) => !covered.has(u) && (!visibleUnitIds.size || visibleUnitIds.has(u)));
+          if (leftovers.length) groups[0].unit_ids.push(...leftovers.map(toAlias));
+          split.push({ mod_id: m.id, groups });
+          splitModIds.add(m.id);
         }
-        const leftovers = (m.unitIds || []).filter((u) => !covered.has(u));
-        if (leftovers.length) groups[0].unit_ids.push(...leftovers.map(toAlias));
-        split.push({ mod_id: m.id, groups });
-        splitModIds.add(m.id);
       }
     }
   }

@@ -27,8 +27,51 @@ const mapFields = {
   maxRepairs: 'max_repairs',
   allowTested: 'allow_tested',
   prior: 'prior',
+  index: 'index',
   modulePlan: 'module_plan',
   priorityModuleId: 'priority_module_id',
+};
+const skeletonFields = {
+  code: 'code',
+  filename: 'filename',
+  page: 'page',
+  architect: 'architect',
+  rebalance: 'rebalance',
+  maxUnitsPerModule: 'max_units_per_module',
+  max_units_per_module: 'max_units_per_module',
+  maxCharsPerModule: 'max_chars_per_module',
+  max_chars_per_module: 'max_chars_per_module',
+  priorModulePlan: 'prior_module_plan',
+  prior_module_plan: 'prior_module_plan',
+};
+const skeletonAssetFields = {
+  code: 'code',
+  filename: 'filename',
+  priorModulePlan: 'prior_module_plan',
+  prior_module_plan: 'prior_module_plan',
+};
+const toSkeletonBody = (input) => {
+  const body = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    if (key === 'assets') {
+      if (!Array.isArray(value) || !value.length) throw new TypeError('Supply a nonempty assets array');
+      body.assets = value.map((a) => {
+        if (!object(a) || typeof a.code !== 'string' || !a.code.trim()) throw new TypeError('Each skeleton asset requires a nonempty code string');
+        const out = {};
+        for (const [ak, av] of Object.entries(a)) {
+          if (av === undefined) continue;
+          const mapped = Object.hasOwn(skeletonAssetFields, ak) ? skeletonAssetFields[ak] : ak;
+          out[mapped] = av;
+        }
+        return out;
+      });
+      continue;
+    }
+    const mapped = Object.hasOwn(skeletonFields, key) ? skeletonFields[key] : key;
+    body[mapped] = value;
+  }
+  return body;
 };
 const MAP_ORIGINS = new Set(['native', 'recovered', 'normalized']);
 // Options of one asset in an app request; the rest are shared by all of them.
@@ -135,7 +178,7 @@ export function createClient({ baseUrl = 'http://127.0.0.1:47822', apiKey, heade
       if (!object(input) || (!input.code && !Array.isArray(input.assets))) {
         throw new TypeError('Supply a code string or nonempty assets array');
       }
-      const result = await request('/v1/skeleton', input, signal, headers);
+      const result = await request('/v1/skeleton', toSkeletonBody(input), signal, headers);
       if (!result || result.ok === false) throw new SourceMedicError('invalid_response', result?.error || 'Skeleton failed');
       return result;
     },

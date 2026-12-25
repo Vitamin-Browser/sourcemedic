@@ -105,15 +105,13 @@ export function buildClusterRestorationSchema({
       additionalProperties: false,
     },
   };
-  if (pyTruthy(propertyFamilies)) {
-    const famProps = {};
-    for (const fid of propertyFamilies) famProps[pyStr(fid)] = idString();
-    properties.property_names = { type: 'object', properties: famProps, additionalProperties: false };
-  }
+  const famProps = {};
+  for (const fid of propertyFamilies || []) famProps[pyStr(fid)] = idString();
+  properties.property_names = { type: 'object', properties: famProps, additionalProperties: false };
   return {
     type: 'object',
     properties,
-    required: ['module_path', 'module_summary', 'units', 'type_names', 'callee_hints'],
+    required: ['module_path', 'module_summary', 'units', 'type_names', 'callee_hints', 'property_names'],
     additionalProperties: false,
   };
 }

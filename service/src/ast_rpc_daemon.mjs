@@ -23,12 +23,16 @@ import {
   SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   applyArchitectPlan,
   applyPriorModulePlan,
+  architectPlanCoverage,
   buildArchitectMessages,
   buildSubsystemArchitectMessages,
   clusterModulesIntoSubsystems,
   deriveBundleStem,
+  parseArchitectJson,
   rebuildSkeletonModule,
+  reindexAndRemapModuleGraph,
   sanitizeModulePath,
+  validateArchitectPlan,
 } from './module_architect.mjs';
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
@@ -447,6 +451,12 @@ export async function dispatch(method, params = {}) {
           if (d.deobfuscated && d.code) workCode = d.code;
         } catch {}
       }
+      if (params.rewrite_reflection !== false) {
+        try {
+          const rr = rewriteReflectionForRecovery(workCode);
+          if (rr.changed && rr.code) workCode = rr.code;
+        } catch {}
+      }
       const lifted = liftDeterministic(workCode, { simplify: true, normalizeCf: true, liftJsx: true, disambiguate: true });
       const liftedCode = lifted.ok && lifted.changed ? lifted.code : workCode;
       const htmlStr = String(params.html || '');
@@ -608,17 +618,66 @@ export async function dispatch(method, params = {}) {
         bundleStem: String(params.bundle_stem || ''),
         usedPaths: new Set(used),
       });
-      const out = updated.map((m, idx) => {
-        const next = {
-          ...m,
-          id: `mod_${idx}`,
-          path: m.library
-            ? (used.has(m.path) ? sanitizeModulePath(m.path, { ext: targetExt, usedPaths: used }) : (used.add(m.path), m.path))
-            : sanitizeModulePath(m.path, { ext: targetExt, fallbackName: `module-${idx}`, usedPaths: used }),
-        };
-        return params.unit_snippets ? rebuildSkeletonModule(next, { filename, unitSnippets: params.unit_snippets }) : next;
-      });
+      const reindexed = reindexAndRemapModuleGraph(updated, { ext: targetExt, usedPaths: used });
+      const out = params.unit_snippets
+        ? reindexed.map((next) => rebuildSkeletonModule(next, { filename, unitSnippets: params.unit_snippets }))
+        : reindexed;
       return { ok: true, applied: true, modules: out, used_paths: [...used] };
+    }
+    case 'architect-parse-validate': {
+      const filename = String(params.filename || 'app.js');
+      const extMatch = /\.(m?js|cjs|jsx|ts|tsx)$/i.exec(filename);
+      const targetExt = String(params.ext || (extMatch ? `.${extMatch[1].toLowerCase()}` : '.js'));
+      const list = Array.isArray(params.modules) ? params.modules : [];
+      const rawText = typeof params.raw_text === 'string' ? params.raw_text : '';
+      let plan = (params.parsed && typeof params.parsed === 'object' && params.parsed.rename && typeof params.parsed.rename === 'object' && Object.keys(params.parsed.rename).length)
+        ? params.parsed
+        : null;
+      let salvaged = false;
+      if (!plan && rawText) {
+        const res = parseArchitectJson(rawText);
+        plan = res.plan;
+        salvaged = res.salvaged;
+      }
+      const usable = Boolean(plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object' && Object.keys(plan.rename).length);
+      let wasValidOtherJson = false;
+      if (!usable && rawText) {
+        try { const o = JSON.parse(rawText.trim()); if (o && typeof o === 'object') wasValidOtherJson = true; } catch {}
+      }
+      const cov = usable ? architectPlanCoverage(list, plan) : { covered: 0, total: list.filter((m) => m && !m.library).length, coverage: 0 };
+      const violations = usable ? validateArchitectPlan(list, plan, { ext: targetExt }) : [];
+      const needsRetry = !wasValidOtherJson && (!usable || salvaged || cov.coverage < 0.8);
+      return {
+        ok: true,
+        plan: usable ? plan : null,
+        usable,
+        salvaged,
+        was_valid_other_json: wasValidOtherJson,
+        coverage: cov.coverage,
+        covered: cov.covered,
+        total: cov.total,
+        violations,
+        needs_retry: needsRetry,
+        ext: targetExt,
+      };
+    }
+    case 'architect-sanitize-path': {
+      const ext = String(params.ext || '.js');
+      const used = Array.isArray(params.used_paths) ? new Set(params.used_paths) : null;
+      const sanitized = sanitizeModulePath(String(params.raw_path || ''), {
+        ext,
+        bundleStem: String(params.bundle_stem || ''),
+        fallbackName: String(params.fallback_name || 'module'),
+        usedPaths: used,
+      });
+      return { ok: true, path: sanitized, ...(used ? { used_paths: [...used] } : {}) };
+    }
+    case 'architect-reindex': {
+      const list = Array.isArray(params.modules) ? params.modules : [];
+      const ext = params.ext ? String(params.ext) : null;
+      const used = Array.isArray(params.used_paths) ? new Set(params.used_paths) : null;
+      const out = reindexAndRemapModuleGraph(list, { ext, usedPaths: used });
+      return { ok: true, modules: out, ...(used ? { used_paths: [...used] } : {}) };
     }
     case 'architect-prior': {
       const filename = String(params.filename || 'app.js');
@@ -979,7 +1038,7 @@ export async function dispatch(method, params = {}) {
             // Only pre-settle pure runtime units (skip mixed units that also contain DOM/user code).
             if (/document\.|window\.|localStorage|addEventListener/.test(sp.code)) continue;
             const ids = extractUnitIdentifiers(sp.code);
-            const allOrdered = (ids.ordered_bindings || []).map((b) => b.name);
+            const allOrdered = (ids.ordered_bindings || []).map((b) => b.id);
             const inUnitPositions = wp5.runtimeRenames.filter((r) => r.pos >= sp.start && r.pos < sp.end);
             const coveredNames = new Set(inUnitPositions.map((r) => r.from));
             const uncoveredMin = allOrdered.filter((nm) => nm && nm.length <= 2 && !coveredNames.has(nm));

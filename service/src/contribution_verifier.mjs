@@ -434,15 +434,37 @@ function authorizeProperties(files, candNameAt, f) {
   }
   const found = flow.keyFamilies();
   const families = found.map((fam) => ({ ...fam, sites: fam.sites.map((x) => { const i = fileAt(x.start); return { ...x, file: i, start: x.start - bases[i], end: x.end - bases[i] }; }) }));
-  const infos = files.map((file) => { const ast = parseJs(file.code); return ast ? propertySites(ast) : { sites: [], names: new Set(), otherStrings: new Set(), jsxAttributes: new Set() }; });
+  const infos = files.map((file) => { const ast = parseJs(file.code); return ast ? propertySites(ast) : { sites: [], names: new Set(), otherStrings: new Set(), dynamicKeyStrings: new Set(), jsxAttributes: new Set() }; });
   const covered = new Set([...families.flatMap((fam) => fam.sites.map((x) => `${x.file}:${x.start}`)),
     ...found.unattached.map((x) => { const i = fileAt(x.start); return `${i}:${x.start - bases[i]}`; })]);
   const uncovered = new Set();
-  const taken = new Set();
+  const existingByComp = new Map();
+  const allExistingProps = new Set();
+  for (const g of families) {
+    allExistingProps.add(g.key);
+    for (const c of (g.components || [])) {
+      let set = existingByComp.get(c);
+      if (!set) { set = new Set(); existingByComp.set(c, set); }
+      set.add(g.key);
+    }
+  }
+  for (const u of (found.unattached || [])) {
+    if (u?.key) allExistingProps.add(u.key);
+  }
   infos.forEach((info, i) => {
-    for (const x of info.sites) if (!covered.has(`${i}:${x.start}`)) uncovered.add(x.name);
-    for (const set of [info.names, info.otherStrings, info.jsxAttributes]) for (const n of set) taken.add(n);
+    for (const x of info.sites) {
+      if (!covered.has(`${i}:${x.start}`)) uncovered.add(x.name);
+      allExistingProps.add(x.name);
+    }
+    for (const n of (info.dynamicKeyStrings || [])) allExistingProps.add(n);
   });
+  const existsOnComp = (to, comps) => {
+    if (!comps.size) return allExistingProps.has(to);
+    for (const c of comps) {
+      if (existingByComp.get(c)?.has(to)) return true;
+    }
+    return false;
+  };
   const targets = new Map(); // name -> [{from, components}]
   for (const fam of families) {
     const names = new Set();
@@ -455,18 +477,18 @@ function authorizeProperties(files, candNameAt, f) {
     const renamedTo = [...names].filter((n) => n !== fam.key);
     if (!renamedTo.length) continue;
     const isPlain = Boolean(fam.plainObject);
+    const comps = new Set(fam.components || []);
     const reason = unknown ? 'property_site_not_aligned'
       : names.size > 1 ? 'property_family_renamed_in_part'
         : !looksMangledProp(fam.key) ? 'property_not_minified'
           : !isUsablePropName(renamedTo[0], { plainObject: isPlain }) || !NEW_NAME_RE.test(renamedTo[0]) ? 'property_name_unusable'
-            : taken.has(renamedTo[0]) ? 'property_name_in_use'
+            : existsOnComp(renamedTo[0], comps) ? 'property_name_in_use'
               : uncovered.has(fam.key) ? 'property_site_unresolved'
                 : fam.reason ? `property_escapes:${fam.reason}`
                   : fam.sites.some((x) => !files[x.file].editable) ? 'property_in_read_only_script' : null;
     const asset = files[fam.sites[0]?.file]?.path ?? undefined;
     if (reason) { f.add('rename_check', reason, { asset, detail: `${fam.key} -> ${renamedTo[0]}` }); continue; }
     const to = renamedTo[0];
-    const comps = new Set(fam.components || []);
     const prev = targets.get(to) || [];
     if (prev.some((p) => p.from !== fam.key && (!comps.size || !p.components.size || [...comps].some((c) => p.components.has(c))))) {
       f.add('rename_check', 'property_name_collision', { asset, detail: `${fam.key} -> ${to}` });

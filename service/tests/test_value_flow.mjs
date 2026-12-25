@@ -556,3 +556,127 @@ console.log('PASS strings compiled as code protect the bindings they can see');
 
   console.log('PASS Harness-9: Symbol.for/computed-load & Vue Options API computed/methods precision + soundness');
 }
+
+// Audit Fix #2 + Bonus #2: Built-in member calls (`.at`, `.of`, `.is`, `console.*`, `.then`, `jsx`)
+// do not poison unrelated internal plain objects via `uncovered`; React/Preact/Vue/Solid state hooks
+// preserve container objects soundly until the state itself escapes.
+{
+  const { renameFileProperties } = await import('../src/structural_rename.mjs');
+
+  // 1. Built-in member calls (`arr.at`, `Array.of`, `Object.is`, `p.then`, `console.log`) must not poison `.at`/`.of`/`.is`.
+  const builtinCallCode = `(()=>{
+    const arr = Array.of(1, 2, 3);
+    const same = Object.is(arr.at(0), 1);
+    const rec = { at: "2026-12-25", of: 42, is: true };
+    Promise.resolve(rec).then((x) => console.log(x.at, x.of, x.is, same));
+  })();`;
+  const vfBuiltins = analyzeValueFlow(ast(builtinCallCode));
+  const fams = vfBuiltins.keyFamilies();
+  assert.ok(fams.some((f) => f.key === 'at' && f.reason === null), 'internal rec.at must have a safe family despite arr.at()');
+  assert.ok(fams.some((f) => f.key === 'of' && f.reason === null), 'internal rec.of must have a safe family despite Array.of()');
+  assert.ok(fams.some((f) => f.key === 'is' && f.reason === null), 'internal rec.is must have a safe family despite Object.is()');
+  const renBuiltins = renameFileProperties(builtinCallCode, [
+    { from: 'at', to: 'createdAt', rank: 3 },
+    { from: 'of', to: 'count', rank: 3 },
+    { from: 'is', to: 'enabled', rank: 3 },
+  ]);
+  assert.equal(renBuiltins.applied.at, 'createdAt');
+  assert.equal(renBuiltins.applied.of, 'count');
+  assert.equal(renBuiltins.applied.is, 'enabled');
+  assert.ok(renBuiltins.code.includes('Array.of(') && renBuiltins.code.includes('Object.is(') && renBuiltins.code.includes('arr.at(0)'),
+    `built-in methods must stay untouched: ${renBuiltins.code}`);
+
+  // 2. React useState / useRef / useMemo container preservation (safe when internal).
+  const reactSafe = `
+    import { useState, useRef, useMemo } from "react";
+    function Counter() {
+      const [s, setS] = useState({ c: 0, n: "ok" });
+      const r = useRef({ t: 100 });
+      const m = useMemo(() => ({ v: s.c + r.current.t }), [s]);
+      setS((prev) => ({ c: prev.c + 1, n: prev.n }));
+      console.log(s.c, s.n, r.current.t, m.v);
+    }
+    Counter();
+  `;
+  const reactRen = renameFileProperties(reactSafe, [
+    { from: 'c', to: 'count', rank: 3 },
+    { from: 'n', to: 'label', rank: 3 },
+    { from: 't', to: 'threshold', rank: 3 },
+    { from: 'v', to: 'total', rank: 3 },
+  ]);
+  assert.equal(reactRen.applied.c, 'count', 'useState object property c must be safely renamable');
+  assert.equal(reactRen.applied.n, 'label', 'useState object property n must be safely renamable');
+  assert.equal(reactRen.applied.t, 'threshold', 'useRef.current property t must be safely renamable');
+  assert.equal(reactRen.applied.v, 'total', 'useMemo return property v must be safely renamable');
+
+  // 3. Soundness: React useState / useRef escaping to JSON.stringify or window MUST be rejected!
+  const reactEscJson = `
+    import { useState } from "react";
+    function App() {
+      const [s, setS] = useState({ c: 0 });
+      console.log(JSON.stringify(s));
+      setS({ c: 1 });
+    }
+    App();
+  `;
+  const reactEscJsonRen = renameFileProperties(reactEscJson, [{ from: 'c', to: 'count', rank: 3 }]);
+  assert.equal(reactEscJsonRen.applied.c, undefined, 'useState escaped via JSON.stringify must NOT be renamed');
+
+  const reactEscWin = `
+    import { useRef } from "react";
+    function App() {
+      const r = useRef({ t: 1 });
+      window.__debug = r;
+      console.log(r.current.t);
+    }
+    App();
+  `;
+  const reactEscWinRen = renameFileProperties(reactEscWin, [{ from: 't', to: 'threshold', rank: 3 }]);
+  assert.equal(reactEscWinRen.applied.t, undefined, 'useRef escaped to window must NOT be renamed');
+
+  // 4. Vue reactive / ref / computed + Solid createSignal / createStore (safe when internal, rejected on escape or path write).
+  const vueSolidSafe = `
+    import { reactive, ref, computed } from "vue";
+    import { createSignal, createStore } from "solid-js";
+    const st = reactive({ a: 1 });
+    const rf = ref({ b: 2 });
+    const cp = computed(() => ({ d: st.a + rf.value.b }));
+    const [sig, setSig] = createSignal({ e: 3 });
+    const [store, setStore] = createStore({ f: 4 });
+    setSig({ e: 5 });
+    setStore({ f: 6 });
+    console.log(st.a, rf.value.b, cp.value.d, sig().e, store.f);
+  `;
+  const vsRen = renameFileProperties(vueSolidSafe, [
+    { from: 'a', to: 'alpha', rank: 3 },
+    { from: 'b', to: 'beta', rank: 3 },
+    { from: 'd', to: 'delta', rank: 3 },
+    { from: 'e', to: 'epsilon', rank: 3 },
+    { from: 'f', to: 'factor', rank: 3 },
+  ]);
+  assert.equal(vsRen.applied.a, 'alpha');
+  assert.equal(vsRen.applied.b, 'beta');
+  assert.equal(vsRen.applied.d, 'delta');
+  assert.equal(vsRen.applied.e, 'epsilon');
+  assert.equal(vsRen.applied.f, 'factor');
+
+  const solidPathEscape = `
+    import { createStore } from "solid-js/store";
+    const [store, setStore] = createStore({ f: 4 });
+    setStore("f", 9);
+    console.log(store.f);
+  `;
+  const solidEscRen = renameFileProperties(solidPathEscape, [{ from: 'f', to: 'factor', rank: 3 }]);
+  assert.equal(solidEscRen.applied.f, undefined, 'Solid setStore("f", val) string-path update must block renaming f');
+
+  const vueEscWin = `
+    import { reactive } from "vue";
+    const st = reactive({ a: 1 });
+    window.appState = st;
+    console.log(st.a);
+  `;
+  const vueEscRen = renameFileProperties(vueEscWin, [{ from: 'a', to: 'alpha', rank: 3 }]);
+  assert.equal(vueEscRen.applied.a, undefined, 'Vue reactive state assigned to window must NOT be renamed');
+
+  console.log('PASS Audit Fix #2 + Bonus #2: built-in member calls & React/Vue/Solid state hook precision + soundness');
+}

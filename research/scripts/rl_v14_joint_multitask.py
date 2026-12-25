@@ -127,7 +127,8 @@ def main() -> None:
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
     ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
-    ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="Optional tiny gold-target cross_entropy LR on step arch SFT anchor batch (0: off; e.g. 2.5e-7..6e-7 prevents Arch validity decay without touching cluster RL)")
+    ap.add_argument("--arch-sft-anchor-weight", type=float, default=0.0, help="Off-policy positive advantage weight for gold Architect SFT anchor datums folded into the single GRPO importance_sampling step (0: off; e.g. 0.15..0.50 anchors Arch validity without a second Adam optim_step)")
+    ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="[Deprecated] Legacy flag mapped automatically to --arch-sft-anchor-weight (single-step importance_sampling anchor; never runs a separate cross_entropy optim_step)")
     ap.add_argument("--arch-sft-batch-size", type=int, default=0, help="Dedicated per-step batch size for Arch SFT anchor (0: reuse step arch_batch; >0: draw independently so --arch-batch-size 0 + --arch-sft-anchor-lr > 0 trains pure Arch SFT anchor without Arch GRPO rollouts)")
     ap.add_argument("--fresh-optimizer", action="store_true", help="Load weights only with fresh Adam optimizer moments (recommended when starting a new wave)")
     ap.add_argument("--rpc-workers", type=int, default=4)
@@ -168,6 +169,18 @@ def main() -> None:
     with args.cluster_rl.open("r", encoding="utf-8") as fh:
         cluster_rows = [json.loads(line) for line in fh if line.strip()]
 
+    eff_sft_anchor_weight = float(args.arch_sft_anchor_weight)
+    if eff_sft_anchor_weight <= 0.0 and float(args.arch_sft_anchor_lr) > 0.0:
+        eff_sft_anchor_weight = max(0.05, min(1.0, float(args.arch_sft_anchor_lr) / max(float(args.lr), 1e-9)))
+        print(
+            json.dumps({
+                "event": "deprecated_arch_sft_anchor_lr",
+                "arch_sft_anchor_lr": args.arch_sft_anchor_lr,
+                "mapped_arch_sft_anchor_weight": round(eff_sft_anchor_weight, 4),
+            }),
+            flush=True,
+        )
+
     print(
         json.dumps({
             "event": "loaded_pools",
@@ -175,6 +188,7 @@ def main() -> None:
             "arch_stage_a": sum(1 for r in arch_rows if r.get("task") == "subsystem_stage_a"),
             "arch_sft_rows": len(arch_sft_rows),
             "arch_sft_batch_size": args.arch_sft_batch_size,
+            "arch_sft_anchor_weight": round(eff_sft_anchor_weight, 4),
             "cluster_rows": len(cluster_rows),
             "cluster_prop_rows": sum(1 for r in cluster_rows if _has_props(r)),
         }),
@@ -435,7 +449,7 @@ def main() -> None:
             c_prop_f1s.extend([float(s["prop_f1"]) for s in scored if s.get("has_gold_props")])
             c_local_covs.extend([float(s["local_cov"]) for s in scored if s.get("has_gold_locals")])
             vflags = [
-                bool(float(s.get("proven_tested_frac", 0.0)) >= 0.5 and float(s.get("reward", 0.0)) > 0.0)
+                bool(s.get("json_ok") and float(s.get("pass_frac", 0.0)) > 0.0 and float(s.get("reward", 0.0)) > 0.0)
                 for s in scored
             ]
             tlens = [len(list(s.tokens)) for s in seqs]
@@ -452,12 +466,59 @@ def main() -> None:
                 lps = [float(x) for x in (seq.logprobs or [0.0] * len(toks))]
                 pending_items.append(("cluster", pmi, toks, lps, adv))
 
+        # Prepare gold Architect SFT anchor batch to fold as clean off-policy positive-advantage
+        # datums into the SINGLE GRPO `importance_sampling` step (zero shared-Adam moment corruption).
+        arch_sft_items: list[tuple[Any, list[int], Any]] = []
+        if eff_sft_anchor_weight > 0.0:
+            if args.arch_sft_batch_size > 0:
+                arch_sft_batch = arch_sft_stream[arch_sft_cursor : arch_sft_cursor + args.arch_sft_batch_size]
+                arch_sft_cursor += len(arch_sft_batch)
+            else:
+                arch_sft_batch = arch_batch
+            from tinker_cookbook.renderers import TrainOnWhat
+
+            for r in arch_sft_batch:
+                msgs = list(r.get("messages") or [])
+                if not msgs or msgs[-1].get("role") != "assistant":
+                    pmsgs = list(r.get("prompt_messages") or msgs)
+                    tgt = str(r.get("assistant_target") or "").strip()
+                    if pmsgs and tgt:
+                        msgs = pmsgs + [{"role": "assistant", "content": tgt}]
+                    else:
+                        msgs = []
+                if len(msgs) < 2:
+                    continue
+                pmsgs = msgs[:-1]
+                pmi_sft = renderer.build_generation_prompt(pmsgs, effort=0.0)
+                if pmi_sft.length > args.max_prompt_tokens:
+                    continue
+                mi_full, wts = renderer.build_supervised_example(
+                    msgs,
+                    train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
+                    effort=0.0,
+                )
+                all_toks: list[int] = []
+                for ch in mi_full.chunks:
+                    if hasattr(ch, "tokens"):
+                        all_toks.extend(list(ch.tokens))
+                comp_toks = [int(t) for t, w in zip(all_toks, wts) if float(w) > 0.0]
+                if not comp_toks:
+                    comp_toks = [int(t) for t in all_toks[pmi_sft.length :]]
+                if not comp_toks:
+                    continue
+                full_sft_mi = types.ModelInput(chunks=list(pmi_sft.chunks) + [types.EncodedTextChunk(tokens=comp_toks)])
+                lp_fut = sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
+                arch_sft_items.append((pmi_sft, comp_toks, lp_fut))
+
         # Reference logprobs for all non-zero-advantage rollouts (both tasks in parallel)
         ref_futs: list[Any | None] = []
         if args.kl_coef > 0.0 and ref_sampler is not None:
             for _kind, pmi, toks, _lps, _adv in pending_items:
-                full_mi = types.ModelInput(chunks=list(pmi.chunks) + [types.EncodedTextChunk(tokens=list(toks))])
-                ref_futs.append(ref_sampler.compute_logprobs(full_mi))
+                if toks:
+                    full_mi = types.ModelInput(chunks=list(pmi.chunks) + [types.EncodedTextChunk(tokens=list(toks))])
+                    ref_futs.append(ref_sampler.compute_logprobs(full_mi, prompt_logprobs_last_n=len(toks)))
+                else:
+                    ref_futs.append(None)
         else:
             ref_futs = [None] * len(pending_items)
 
@@ -471,9 +532,9 @@ def main() -> None:
             ref_lps = None
             if rfut is not None:
                 try:
-                    full_ref = rfut.result(timeout=240.0)
-                    if full_ref and len(full_ref) >= pmi.length + len(toks):
-                        ref_lps = list(full_ref[pmi.length : pmi.length + len(toks)])
+                    full_ref = list(rfut.result(timeout=240.0))
+                    if full_ref and len(full_ref) >= len(toks):
+                        ref_lps = full_ref[-len(toks) :]
                 except Exception:
                     ref_lps = None
             eff_adv = float(adv)
@@ -492,58 +553,35 @@ def main() -> None:
                     n_cluster_d += 1
                     cluster_toks_sum += len(toks)
 
+        arch_sft_n = 0
+        arch_sft_loss = None
+        sft_nll_sum = 0.0
+        sft_tok_cnt = 0
+        for pmi_sft, comp_toks, lp_fut in arch_sft_items:
+            try:
+                raw_cur_lps = list(lp_fut.result(timeout=240.0))
+                if not raw_cur_lps or len(raw_cur_lps) < len(comp_toks):
+                    continue
+                cur_lps = [float(x) if x is not None else 0.0 for x in raw_cur_lps[-len(comp_toks) :]]
+            except Exception:
+                continue
+            sft_adv = eff_sft_anchor_weight
+            if not args.no_length_norm and not args.no_arch_length_norm:
+                sft_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(comp_toks))))
+            d_sft, _ = _make_grpo_datum(pmi_sft, comp_toks, cur_lps, sft_adv, types, ref_logprobs=None, kl_coef=0.0)
+            if d_sft is not None:
+                datums.append(d_sft)
+                arch_sft_n += 1
+                sft_nll_sum += sum(-lp for lp in cur_lps)
+                sft_tok_cnt += len(cur_lps)
+        if sft_tok_cnt > 0:
+            arch_sft_loss = round(sft_nll_sum / sft_tok_cnt, 4)
+
         if datums:
             fb = tc.forward_backward(datums, loss_fn="importance_sampling")
             opt = tc.optim_step(types.AdamParams(learning_rate=args.lr, beta1=0.9, beta2=0.95, eps=1e-8))
             fb.result(timeout=480.0)
             opt.result(timeout=480.0)
-
-        arch_sft_n = 0
-        arch_sft_loss = None
-        if args.arch_sft_anchor_lr > 0.0:
-            if args.arch_sft_batch_size > 0:
-                arch_sft_batch = arch_sft_stream[arch_sft_cursor : arch_sft_cursor + args.arch_sft_batch_size]
-                arch_sft_cursor += len(arch_sft_batch)
-            else:
-                arch_sft_batch = arch_batch
-        else:
-            arch_sft_batch = []
-
-        if args.arch_sft_anchor_lr > 0.0 and arch_sft_batch:
-            from tinker_cookbook.renderers import TrainOnWhat
-            from tinker_cookbook.supervised.common import datum_from_model_input_weights
-
-            sft_datums = []
-            for r in arch_sft_batch:
-                msgs = list(r.get("messages") or [])
-                if not msgs or msgs[-1].get("role") != "assistant":
-                    pmsgs = list(r.get("prompt_messages") or msgs)
-                    tgt = str(r.get("assistant_target") or "").strip()
-                    if pmsgs and tgt:
-                        msgs = pmsgs + [{"role": "assistant", "content": tgt}]
-                    else:
-                        msgs = []
-                if not msgs:
-                    continue
-                mi, wts = renderer.build_supervised_example(
-                    msgs,
-                    train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
-                    effort=0.0,
-                )
-                if mi.length >= 4:
-                    d_sft = datum_from_model_input_weights(mi, wts)
-                    if d_sft is not None:
-                        sft_datums.append(d_sft)
-            if sft_datums:
-                fb_sft = tc.forward_backward(sft_datums, loss_fn="cross_entropy")
-                opt_sft = tc.optim_step(types.AdamParams(learning_rate=args.arch_sft_anchor_lr, beta1=0.9, beta2=0.95, eps=1e-8))
-                fb_sft_res = fb_sft.result(timeout=360.0)
-                opt_sft.result(timeout=360.0)
-                arch_sft_n = len(sft_datums)
-                m_sft = getattr(fb_sft_res, "metrics", None) or {}
-                w_sum = float(m_sft.get("weights:sum", 0.0)) or sum(float(sum(d.loss_fn_inputs["weights"].data)) for d in sft_datums)
-                if w_sum > 0:
-                    arch_sft_loss = round(float(m_sft.get("loss:sum", 0.0)) / w_sum, 4)
 
         tot_toks = arch_toks_sum + cluster_toks_sum
         rec = {

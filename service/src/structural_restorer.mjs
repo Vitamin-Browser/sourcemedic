@@ -1276,7 +1276,11 @@ export class StructuralRestorer {
         ext: targetExt,
       });
       if (arch.applied && Array.isArray(arch.modules) && arch.modules.length) {
-        modules = arch.modules;
+        modules = arch.modules.map((m) => ({
+          ...m,
+          _lockedPath: true,
+          ...(typeof m.summary === 'string' && m.summary.trim() ? { _lockedSummary: true } : {}),
+        }));
         architectApplied = true;
       }
     }

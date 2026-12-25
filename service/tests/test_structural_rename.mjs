@@ -570,19 +570,21 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   const hIds = extractUnitIdentifiers(esbHelper);
   assert.deepEqual(hIds.params, ['t', 'e', 'a']);
 
-  // Disjoint object families can share a semantic property name (`total`) and secondary vote avoids `taken`.
-  const propCode = '(()=>{const a={x:10,y:20};const b={z:30};const tag="takenKey";console.log(a.x+a.y+b.z,tag);})();';
+  // Disjoint object families can share a semantic property name (`total`), unrelated string literals
+  // do NOT block valid property renames, while existing properties on the same component DO block and fall back.
+  const propCode = '(()=>{const a={x:10,y:20,takenKey:1};const b={z:30,onlyOnB:2};const tag="unrelatedLabel";console.log(a.x+a.y+a.takenKey+b.z+b.onlyOnB,tag);})();';
   const propInfo = analyzeRenamableProperties(propCode);
-  assert.ok(propInfo.takenNames.includes('takenKey'), 'expected takenNames to include otherStrings');
+  assert.ok(propInfo.takenNames.includes('takenKey'), 'expected takenNames to include existing property on renamable component');
+  assert.ok(!propInfo.takenNames.includes('unrelatedLabel'), 'unrelated string literal must NOT pollute takenNames');
   const propOut = renameFileProperties(propCode, [
-    { from: 'x', to: 'total', rank: 3 },
-    { from: 'z', to: 'total', rank: 3 },
-    { from: 'y', to: 'takenKey', rank: 3 },
+    { from: 'x', to: 'onlyOnB', rank: 3 }, // exists on disjoint component b -> ALLOWED on a!
+    { from: 'z', to: 'unrelatedLabel', rank: 3 }, // unrelated string literal -> ALLOWED on b!
+    { from: 'y', to: 'takenKey', rank: 3 }, // exists on SAME component a -> BLOCKED, falls back!
     { from: 'y', to: 'secondaryVal', rank: 2 },
   ]);
-  assert.equal(propOut.applied.x, 'total');
-  assert.equal(propOut.applied.z, 'total');
-  assert.equal(propOut.applied.y, 'secondaryVal');
+  assert.equal(propOut.applied.x, 'onlyOnB', 'disjoint component existing prop must not block rename');
+  assert.equal(propOut.applied.z, 'unrelatedLabel', 'unrelated string literal must not block rename');
+  assert.equal(propOut.applied.y, 'secondaryVal', 'same-component existing prop must block and fall back');
 
   // Vue 3 Pass-2 idiom inference
   const vueBundle = `import { o as c, b as a, e as l, t as r, l as s, n as u, m as i } from "./vue.js";
@@ -891,24 +893,24 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
 {
   const { renameFileProperties, checkWholeFile } = await import('../src/structural_rename.mjs');
 
-  // Safe property whose only vote collides with an existing string/property falls back to `${to}_` (and `${to}_2`)
-  const collideCode = '(()=>{const a={x:1,y:2};const other={status:1,status_:2};console.log(a.x+a.y,other.status,other.status_);})();';
+  // Safe property whose only vote collides with an existing property on the SAME component falls back to `${to}_` (and `${to}_2`)
+  const collideCode = '(()=>{const a={x:1,y:2,status:1,status_:2};console.log(a.x+a.y+a.status+a.status_);})();';
   const rFallback = renameFileProperties(collideCode, [
     { from: 'x', to: 'status', rank: 3 },
     { from: 'y', to: 'status', rank: 3 },
   ]);
-  assert.equal(rFallback.applied.x, 'status_2', `expected x -> status_2 (skipping taken status and status_), got ${JSON.stringify(rFallback.applied)}`);
+  assert.equal(rFallback.applied.x, 'status_2', `expected x -> status_2 (skipping same-component status and status_), got ${JSON.stringify(rFallback.applied)}`);
   assert.equal(rFallback.applied.y, 'status_3', `expected y -> status_3 (avoiding overlap with x), got ${JSON.stringify(rFallback.applied)}`);
   assert.match(rFallback.code, /a\.status_2\+a\.status_3/);
 
-  // Single collision with `taken` uses `${to}_`
-  const singleCollide = '(()=>{const a={x:1};const label="total";console.log(a.x,label);})();';
+  // Single collision on the same component uses `${to}_`
+  const singleCollide = '(()=>{const a={x:1,total:2};console.log(a.x,a.total);})();';
   const rSingle = renameFileProperties(singleCollide, [{ from: 'x', to: 'total', rank: 3 }]);
   assert.equal(rSingle.applied.x, 'total_');
   assert.match(rSingle.code, /a\.total_/);
 
-  // Unsafe (escaped) property MUST NEVER fall back to `${to}_` even when its vote collides with `taken`
-  const escapedCollide = '(()=>{const a={x:1};const label="total";send(a);console.log(a.x,label);})();';
+  // Unsafe (escaped) property MUST NEVER fall back to `${to}_` even when its vote collides on the same object
+  const escapedCollide = '(()=>{const a={x:1,total:2};send(a);console.log(a.x,a.total);})();';
   const rEsc = renameFileProperties(escapedCollide, [{ from: 'x', to: 'total', rank: 3 }]);
   assert.deepEqual(rEsc.applied, {});
   assert.equal(rEsc.skipped.x, 'object_escapes');
@@ -1190,4 +1192,42 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(kUnit.identifiers.own, 'k');
 
   console.log('PASS Harness-8: cross-statement top_binding hints, hoisted setup recovery, and zero-arg u.identifiers');
+}
+
+{
+  // Audit Fixes:
+  // 1) propertyPairs does not block renames solely because an unrelated string literal equals `to`.
+  const uOrig = 'function f(o) { const lbl = "status"; return lbl + ":" + o.s; }';
+  const uCand = 'function formatStatus(record) { const label = "status"; return label + ":" + record.status; }';
+  const uAssessed = assessUnit(uOrig, uCand);
+  assert.equal(uAssessed.tier, 'proven');
+  assert.equal(uAssessed.prop_proposals.s, 'status', 'unrelated string literal must not block propertyPairs');
+
+  // 2) applyUnitRenameManifest blocks shadowing a referenced outer binding inside an ancestor scope,
+  //    while still applying all other valid local renames cleanly.
+  const nestedOrig = 'function f(a, b) { return a.map(function(c) { return c + b; }); }';
+  const nestedManifest = applyUnitRenameManifest(nestedOrig, {
+    restored_name: 'addOffsetToItems',
+    renames: { a: 'items', c: 'b' }, // `c -> b` would shadow referenced outer param `b`!
+  });
+  assert.equal(nestedManifest.tier, 'proven');
+  assert.equal(nestedManifest.local_renames.a, 'items', 'valid outer rename must still apply');
+  assert.equal(nestedManifest.local_renames.c, undefined, 'shadowing inner rename must be rejected');
+  assert.equal(nestedManifest.rejected_names.c?.reason, 'shadows_outer_binding');
+  assert.ok(nestedManifest.code.includes('items.map(function (c)') || nestedManifest.code.includes('items.map(function(c)'),
+    `expected outer param b preserved unshadowed, got: ${nestedManifest.code}`);
+
+  // 3) applyUnitRenameManifest blocks shadowing an outer binding that WAS renamed to the same target.
+  const nestedOrig2 = 'function f(a, b) { return a.map(function(c) { return c + b; }); }';
+  const nestedManifest2 = applyUnitRenameManifest(nestedOrig2, {
+    restored_name: 'addOffsetToItems',
+    renames: { a: 'items', b: 'offset', c: 'offset' },
+  });
+  assert.equal(nestedManifest2.tier, 'proven');
+  assert.equal(nestedManifest2.local_renames.a, 'items');
+  assert.equal(nestedManifest2.local_renames.b, 'offset');
+  assert.equal(nestedManifest2.local_renames.c, undefined);
+  assert.equal(nestedManifest2.rejected_names.c?.reason, 'shadows_outer_binding');
+
+  console.log('PASS Audit fixes: per-component prop naming, unrelated string literals, and ancestor-scope shadowing safety');
 }
