@@ -26,18 +26,22 @@ export type Collected = {
 export function sourceMappingURL(code: string): string | null;
 export function safeRelative(value: string): string;
 export function moduleImports(code: string, base: string): string[];
-export function extractInlineScripts(html: string, options?: { minChars?: number }): AppAsset[];
+export function recoverMojibakeBytes(bytes: Uint8Array, contentType?: string): Uint8Array;
+export function isCruftScriptUrl(rawUrl: string, pageUrl?: string): boolean;
+export function isCruftInlineScript(code: string): boolean;
+export function isBotChallengeHtml(html: string, status?: number): boolean;
+export function extractInlineScripts(html: string, options?: { minChars?: number; skipCruft?: boolean }): AppAsset[];
 export function findBrowserBinary(): string | null;
 /** Scripts under a build directory (plus inline `<script>` blocks from `index.html` by default). */
 export function collectFromDirectory(root: string, options?: { maxAssets?: number; includeInline?: boolean }): Promise<Collected>;
 /** Capture a live URL via headless Chromium/Chrome CDP: dynamic chunks, rendered DOM, API schemas, and 640x400 JPEG screenshot. */
 export function collectFromUrlBrowser(pageUrl: string, options?: {
-  browserPath?: string | null; maxAssets?: number; includeInline?: boolean; timeoutMs?: number; waitAfterLoadMs?: number;
+  browserPath?: string | null; maxAssets?: number; includeInline?: boolean; skipCruft?: boolean; timeoutMs?: number; waitAfterLoadMs?: number;
 }): Promise<Collected>;
 /** Collect scripts from a URL: uses headless Chromium/Chrome by default (`browser: 'auto'`), falling back to static fetch. */
 export function collectFromUrl(pageUrl: string, options?: {
   fetch?: typeof globalThis.fetch; maxAssets?: number; browser?: 'auto' | boolean | string; includeInline?: boolean;
-  timeoutMs?: number; waitAfterLoadMs?: number;
+  skipCruft?: boolean; timeoutMs?: number; waitAfterLoadMs?: number;
 }): Promise<Collected>;
 export type PriorLookup = PriorOutput | ((path: string) => { code: string; source_map: Record<string, unknown> } | null | undefined);
 /**

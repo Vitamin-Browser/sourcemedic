@@ -10,7 +10,123 @@ export { extractSources } from './index.js';
 const SCRIPT_FILE = /\.(?:m|c)?js$/i;
 const SKIP_DIRS = new Set(['node_modules', '.git', '.sourcemedic']);
 const NON_JS_SCRIPT_TYPE = /\btype\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|speculationrules|text\/(?:template|html|plain)|x-shader\/)/i;
+const NOMODULE_ATTR = /\bnomodule(?:\s*=|\s|$)/i;
 const MIN_INLINE_SCRIPT_CHARS = 20;
+
+const WESTERN_CP1252 = new Map(
+  [...new TextDecoder('windows-1252').decode(Uint8Array.from({ length: 256 }, (_, i) => i))].map((c, i) => [c, i]),
+);
+
+/**
+ * Recover original UTF-8 bytes when a browser or server misdecoded charset-less text as
+ * Windows-1252 (e.g. `·` -> `Â·`). Leaves responses with explicit `charset=` or non-mojibake intact.
+ */
+export function recoverMojibakeBytes(bytes, contentType = '') {
+  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  if (/charset/i.test(String(contentType || '')) || !/^text\/|javascript|json|xml/i.test(String(contentType || '')) || !buf.some((b) => b > 127)) {
+    return buf;
+  }
+  try {
+    const strict = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    const text = strict.decode(buf);
+    const sent = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      const byte = code < 128 ? code : WESTERN_CP1252.get(text[i]);
+      if (byte === undefined) return buf;
+      sent[i] = byte;
+    }
+    strict.decode(sent);
+    return sent;
+  } catch {
+    return buf;
+  }
+}
+
+function decodeCleanText(bytes, contentType = '') {
+  return new TextDecoder('utf-8').decode(recoverMojibakeBytes(bytes, contentType));
+}
+
+const BOOT_CRITICAL_RE = /(?:^|\/)flags-[a-f0-9]+\.js(?:$|[?#])|secsdk_runtime_bundler|webmssdk/i;
+const CRUFT_SCRIPT_HOST_RE = /(?:^|\.)(?:google-analytics\.com|googletagmanager\.com|googletagservices\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|facebook\.net|hotjar\.com|fullstory\.com|clarity\.ms|newrelic\.com|nr-data\.net|datadoghq\.com|sentry(?:-cdn)?\.io|segment\.(?:com|io)|mixpanel\.com|amplitude\.com|quantserve\.com|scorecardresearch\.com|criteo\.(?:com|net)|taboola\.com|outbrain\.com|cookielaw\.org|cookiebot\.com|onetrust\.com|osano\.com|trustarc\.com|didomi\.io|usercentrics\.eu|iubenda\.com|sourcepoint\.com|intercom(?:cdn)?\.(?:io|com)|hs-scripts\.com|hs-analytics\.net|cloudflareinsights\.com|polyfill\.io|optimizely\.com|launchdarkly\.com|statsig\.com|tinypass\.com|piano\.io|recaptcha\.net|hcaptcha\.com)$/i;
+const CRUFT_SCRIPT_PATH_RE = /(?:^|\/)(?:gtag\/js|gtm\.js|ga\.js|analytics\.js|fbevents\.js|hotjar-\d+\.js|clarity\.js|adsbygoogle|prebid(?:\.min)?\.js|gpt\.js|pubads_impl|cdn-cgi\/rum|polyfill(?:\.min)?\.js|otsdkstub[^/]*|consent-banner[^/]*|cookie-banner[^/]*|gtm-snippet[^/]*|onetrust[^/]*|optanon[^/]*)(?:$|[/?#])/i;
+const INLINE_CRUFT_RE = /(?:\bgtag\s*\(|\bGoogleAnalyticsObject\b|\b_gaq\b|\bfbq\s*\(|\bgoogletag\.(?:cmd|defineSlot|display|pubads)|\bOneTrust\b|\bOptanon\b|otSDKStub|\bCookiebot\b|__tcfapi|didomiOnReady|usercentrics)/i;
+const INLINE_APP_RE = /\b(?:querySelector(?:All)?|getElementById|customElements|ReactDOM|webpackJsonp|__NEXT_DATA__|localStorage|sessionStorage)\b/;
+
+/** True when a script URL is a tracker, ad, consent, or legacy polyfill asset not worth source-map recovery. */
+export function isCruftScriptUrl(rawUrl, pageUrl = '') {
+  try {
+    const u = new URL(String(rawUrl || ''), pageUrl || undefined);
+    if (BOOT_CRITICAL_RE.test(u.href)) return false;
+    if (CRUFT_SCRIPT_HOST_RE.test(u.hostname)) return true;
+    return CRUFT_SCRIPT_PATH_RE.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** True when an inline `<script>` body is only a small tracker/consent bootstrap. */
+export function isCruftInlineScript(code) {
+  const text = String(code || '').trim();
+  if (!text || text.length > 3000) return false;
+  if (INLINE_APP_RE.test(text)) return false;
+  return INLINE_CRUFT_RE.test(text);
+}
+
+/** True when captured HTML looks like a WAF/bot-verification challenge rather than real page content. */
+export function isBotChallengeHtml(html, status = 200) {
+  const text = String(html || '');
+  const visible = text
+    .replace(/<(script|style|title|svg)\b[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<[^>]*>/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if ([202, 403, 429, 503].includes(Number(status)) && /<script/i.test(text) && visible.length <= 600) return true;
+  return visible.length <= 400
+    && /(?:cf-browser-verification|challenges\.cloudflare\.com\/turnstile|__cf_chl_|_cf_chl_opt|awswaf\.com|captcha-delivery\.com|datadome|just a moment\.\.\.)/i.test(text);
+}
+
+/** Lightweight pre-document runtime hook that attributes live listeners & timers to originating script URLs. */
+const CAPTURE_HOOKS_SCRIPT = `(function(){
+  if (globalThis.__sm_hooks) return;
+  const hooks = [];
+  const seen = new Set();
+  Object.defineProperty(globalThis, '__sm_hooks', { value: hooks });
+  const scriptOf = () => {
+    const cur = document.currentScript;
+    if (cur && cur.tagName === 'SCRIPT') return cur.src || location.href;
+    for (const line of String(new Error().stack || '').split('\\n')) {
+      if (/__sm_hooks/.test(line)) continue;
+      const m = /((?:https?|blob):[^)\\s]+):\\d+:\\d+/.exec(line);
+      if (m) return m[1];
+    }
+    return '';
+  };
+  const note = (kind, type, target) => {
+    if (hooks.length >= 250) return;
+    const script = scriptOf();
+    if (!script) return;
+    const tag = target && target.tagName ? String(target.tagName).toLowerCase() : (target === window ? 'window' : target === document ? 'document' : '');
+    const key = kind + '|' + (type || '') + '|' + tag + '|' + script;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hooks.push({ kind, script, ...(type ? { type } : {}), ...(tag ? { target: tag } : {}) });
+  };
+  const origAdd = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, listener, options) {
+    try { note('listen', String(type || ''), this); } catch {}
+    return origAdd.call(this, type, listener, options);
+  };
+  const origTimeout = window.setTimeout.bind(window);
+  const origInterval = window.setInterval.bind(window);
+  window.setTimeout = function(fn, delay) {
+    try { note('timeout'); } catch {}
+    return origTimeout.apply(window, arguments);
+  };
+  window.setInterval = function(fn, delay) {
+    try { note('interval'); } catch {}
+    return origInterval.apply(window, arguments);
+  };
+})();`;
 
 /** The last `sourceMappingURL` comment of a script, or null. */
 export function sourceMappingURL(code) {
@@ -54,16 +170,17 @@ function* scriptElements(html) {
 }
 
 /** Extract executable inline `<script>` blocks from HTML as virtual assets (`__inline_0.js`, ...). */
-export function extractInlineScripts(html, { minChars = MIN_INLINE_SCRIPT_CHARS } = {}) {
+export function extractInlineScripts(html, { minChars = MIN_INLINE_SCRIPT_CHARS, skipCruft = false } = {}) {
   const out = [];
   let idx = 0;
   for (const match of scriptElements(String(html || ''))) {
     const attrs = match[1] || '';
     const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
     if (src) continue;
-    if (NON_JS_SCRIPT_TYPE.test(attrs)) continue;
+    if (NON_JS_SCRIPT_TYPE.test(attrs) || NOMODULE_ATTR.test(attrs)) continue;
     const code = (match[2] || '').trim();
     if (code.length < minChars) continue;
+    if (skipCruft && isCruftInlineScript(code)) continue;
     out.push({ path: `__inline_${idx}.js`, code, inline: true, inlineIndex: idx });
     idx++;
   }
@@ -144,9 +261,22 @@ function scriptUrlsInHtml(html, base) {
   if (baseHref) base = resolve(baseHref, base) || base;
   const add = (raw) => { const url = resolve(raw, base); if (url) urls.push(url); };
   for (const match of scriptElements(html)) {
-    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(match[1])?.[1];
+    const attrs = match[1] || '';
+    if (NOMODULE_ATTR.test(attrs)) continue;
+    if (/\btype\s*=\s*["']?importmap["']?/i.test(attrs)) {
+      try {
+        const parsed = JSON.parse(match[2] || '{}');
+        if (parsed && typeof parsed.imports === 'object') {
+          for (const target of Object.values(parsed.imports)) {
+            if (typeof target === 'string') add(target);
+          }
+        }
+      } catch { /* ignore malformed importmap */ }
+      continue;
+    }
+    const src = /\bsrc\s*=\s*["']?([^"'\s>]+)/i.exec(attrs)?.[1];
     if (src) add(src);
-    else if (match[2].trim().length >= MIN_INLINE_SCRIPT_CHARS && !NON_JS_SCRIPT_TYPE.test(match[1])) inline++;
+    else if (match[2].trim().length >= MIN_INLINE_SCRIPT_CHARS && !NON_JS_SCRIPT_TYPE.test(attrs)) inline++;
   }
   for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
     const rel = /\brel\s*=\s*["']?([^"'>]+)/i.exec(match[1])?.[1] || '';
@@ -201,6 +331,7 @@ export async function collectFromUrlBrowser(pageUrl, {
   browserPath = findBrowserBinary(),
   maxAssets = Infinity,
   includeInline = true,
+  skipCruft = false,
   timeoutMs = 20_000,
   waitAfterLoadMs = 900,
 } = {}) {
@@ -329,12 +460,13 @@ export async function collectFromUrlBrowser(pageUrl, {
     await cdp('Network.enable');
     await cdp('Page.enable');
     await cdp('Runtime.enable');
+    await cdp('Page.addScriptToEvaluateOnNewDocument', { source: CAPTURE_HOOKS_SCRIPT }).catch(() => {});
     await cdp('Page.navigate', { url: pageUrl });
     await Promise.race([loadPromise, new Promise((r) => setTimeout(r, Math.max(2000, timeoutMs - 3000)))]);
     if (waitAfterLoadMs > 0) await new Promise((r) => setTimeout(r, waitAfterLoadMs));
 
     const evalRes = await cdp('Runtime.evaluate', {
-      expression: 'JSON.stringify({ url: location.href, html: document.documentElement.outerHTML, text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 1200) : "") })',
+      expression: 'JSON.stringify({ url: location.href, html: document.documentElement.outerHTML, text: (document.body && document.body.innerText ? document.body.innerText.slice(0, 1200) : ""), hooks: Array.isArray(globalThis.__sm_hooks) ? globalThis.__sm_hooks.slice(0, 120) : [] })',
       returnByValue: true,
     });
     const pageInfo = JSON.parse(evalRes?.result?.value || '{}');
@@ -342,6 +474,7 @@ export async function collectFromUrlBrowser(pageUrl, {
     const origin = new URL(finalUrl).origin;
     const html = String(pageInfo.html || '');
     const visibleText = String(pageInfo.text || '').trim();
+    const runtimeHooks = Array.isArray(pageInfo.hooks) ? pageInfo.hooks : [];
 
     let screenshotDataUrl;
     try {
@@ -363,12 +496,15 @@ export async function collectFromUrlBrowser(pageUrl, {
       let parsedUrl;
       try { parsedUrl = new URL(info.url); } catch { continue; }
       if (parsedUrl.origin !== origin) { skipped.push({ url: info.url, reason: 'cross_origin' }); continue; }
+      if (skipCruft && isCruftScriptUrl(info.url, finalUrl)) { skipped.push({ url: info.url, reason: 'cruft' }); continue; }
       if (assets.length >= maxAssets) { skipped.push({ url: info.url, reason: 'max_assets' }); continue; }
       if (!finished.has(reqId)) continue;
       let code;
       try {
         const bodyRes = await cdp('Network.getResponseBody', { requestId: reqId });
-        code = bodyRes.base64Encoded ? Buffer.from(bodyRes.body || '', 'base64').toString('utf8') : String(bodyRes.body || '');
+        const ct = Object.entries(info.headers || {}).find(([k]) => k.toLowerCase() === 'content-type')?.[1] || 'application/javascript';
+        const rawBytes = bodyRes.base64Encoded ? Buffer.from(bodyRes.body || '', 'base64') : Buffer.from(String(bodyRes.body || ''), 'utf8');
+        code = decodeCleanText(rawBytes, ct);
       } catch {
         skipped.push({ url: info.url, reason: 'body_unavailable' });
         continue;
@@ -409,7 +545,7 @@ export async function collectFromUrlBrowser(pageUrl, {
     }
 
     let inlineNotMapped = 0;
-    const inlineAssets = extractInlineScripts(html);
+    const inlineAssets = extractInlineScripts(html, { skipCruft });
     if (includeInline) {
       for (const ia of inlineAssets) {
         if (assets.length >= maxAssets) { skipped.push({ path: ia.path, reason: 'max_assets' }); continue; }
@@ -422,7 +558,14 @@ export async function collectFromUrlBrowser(pageUrl, {
     const refDom = {};
     if (visibleText) refDom.text = visibleText;
     if (apiSchemas.length) refDom.api_schemas = apiSchemas;
-    const pageContext = { html, url: finalUrl, ...(Object.keys(refDom).length ? { ref_dom: refDom } : {}) };
+    if (runtimeHooks.length) refDom.runtime_hooks = runtimeHooks;
+    const botChallenge = isBotChallengeHtml(html);
+    const pageContext = {
+      html,
+      url: finalUrl,
+      ...(botChallenge ? { bot_challenge: true } : {}),
+      ...(Object.keys(refDom).length ? { ref_dom: refDom } : {}),
+    };
     return {
       assets,
       skipped,
@@ -470,6 +613,7 @@ export async function collectFromUrl(pageUrl, {
   maxAssets = Infinity,
   browser = 'auto',
   includeInline = true,
+  skipCruft = false,
   timeoutMs,
   waitAfterLoadMs,
 } = {}) {
@@ -483,6 +627,7 @@ export async function collectFromUrl(pageUrl, {
           browserPath,
           maxAssets,
           includeInline,
+          skipCruft,
           ...(timeoutMs ? { timeoutMs } : {}),
           ...(waitAfterLoadMs !== undefined ? { waitAfterLoadMs } : {}),
         });
@@ -499,7 +644,9 @@ export async function collectFromUrl(pageUrl, {
   const base = page.url || pageUrl;
   const origin = new URL(base).origin;
   const type = page.headers.get('content-type') || '';
-  const body = await page.text();
+  const body = typeof page.arrayBuffer === 'function'
+    ? decodeCleanText(new Uint8Array(await page.arrayBuffer()), type || 'text/html')
+    : await page.text();
   const queue = [];
   let inlineNotMapped = 0;
   let inlineAssets = [];
@@ -507,7 +654,7 @@ export async function collectFromUrl(pageUrl, {
   else {
     const found = scriptUrlsInHtml(body, base);
     for (const url of found.urls) queue.push({ url });
-    if (includeInline) inlineAssets = extractInlineScripts(body);
+    if (includeInline) inlineAssets = extractInlineScripts(body, { skipCruft });
     else inlineNotMapped = found.inline;
   }
   const seen = new Set(queue.map((item) => item.url));
@@ -517,13 +664,17 @@ export async function collectFromUrl(pageUrl, {
   while (queue.length) {
     const item = queue.shift();
     if (new URL(item.url).origin !== origin) { skipped.push({ url: item.url, reason: 'cross_origin' }); continue; }
+    if (skipCruft && isCruftScriptUrl(item.url, base)) { skipped.push({ url: item.url, reason: 'cruft' }); continue; }
     if (assets.length >= maxAssets) { skipped.push({ url: item.url, reason: 'max_assets' }); continue; }
     let code = item.code;
     let headers = item.headers;
     if (code === undefined) {
       const response = await send(item.url, { redirect: 'follow' });
       if (!response.ok) { skipped.push({ url: item.url, reason: `http_${response.status}` }); continue; }
-      code = await response.text();
+      const rct = response.headers?.get?.('content-type') || 'application/javascript';
+      code = typeof response.arrayBuffer === 'function'
+        ? decodeCleanText(new Uint8Array(await response.arrayBuffer()), rct)
+        : await response.text();
       headers = response.headers;
     }
     let assetPath = safeRelative(decodeUri(new URL(item.url).pathname));

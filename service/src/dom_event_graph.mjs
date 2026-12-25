@@ -26,7 +26,19 @@ import {buildDisplayContextPack} from './ui_context_pack.mjs';
 const traverse = traverseModule.default || traverseModule;
 
 const EVENT_PROP_RE = /^on([A-Z][A-Za-z0-9]*|[a-z]{3,})$/;
+const GENERATED_ID_RE = /^(?::r|radix-|headlessui-|react-|ember\d|mui-)|\d{4,}/i;
 const JSX_FACTORY_NAMES = new Set(['jsx', 'jsxs', 'jsxDEV', '_jsx', '_jsxs', '_jsxDEV', 'createElement', 'h']);
+
+function stableElementSelector(el) {
+  if (!el) return null;
+  if (el.id && !GENERATED_ID_RE.test(el.id)) return `#${el.id}`;
+  if (el.testId) return `[data-testid="${el.testId}"]`;
+  if (el.ariaLabel) return `${el.tag || '*'}[aria-label="${el.ariaLabel}"]`;
+  if (el.href && el.href !== '#' && el.href !== '/' && !/^javascript:/i.test(el.href) && el.href.length <= 120) {
+    return `a[href$="${el.href}"]`;
+  }
+  return el.tag || null;
+}
 const DOM_QUERY_METHODS = new Set(['getElementById', 'querySelector', 'querySelectorAll', 'getElementsByClassName', 'getElementsByTagName']);
 const IGNORE_CALLBACK_METHODS = new Set([
   'preventDefault', 'stopPropagation', 'stopImmediatePropagation', 'log', 'warn', 'error',
@@ -384,7 +396,7 @@ export class DomEventGraph {
             direct: true,
             element: formatElementSummary(el),
             tag: el.tag,
-            selector: el.id ? `#${el.id}` : (el.testId ? `[data-testid="${el.testId}"]` : el.tag),
+            selector: stableElementSelector(el),
             label: el.ariaLabel || el.text || el.placeholder || el.title || null,
             raw_expr: ev.expr,
           });
@@ -636,7 +648,7 @@ export class DomEventGraph {
                   prop: ep.propName,
                   direct: t.direct,
                   tag: elMeta.tag,
-                  selector: elMeta.id ? `#${elMeta.id}` : (elMeta.testId ? `[data-testid="${elMeta.testId}"]` : elMeta.tag),
+                  selector: stableElementSelector(elMeta),
                   element: elemSummary,
                   label,
                 });
@@ -710,7 +722,7 @@ export class DomEventGraph {
               prop: ep.propName,
               direct: t.direct,
               tag: elMeta.tag,
-              selector: elMeta.id ? `#${elMeta.id}` : (elMeta.testId ? `[data-testid="${elMeta.testId}"]` : elMeta.tag),
+              selector: stableElementSelector(elMeta),
               element: elemSummary,
               label,
             });

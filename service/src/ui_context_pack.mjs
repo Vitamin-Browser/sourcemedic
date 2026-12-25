@@ -17,6 +17,21 @@ import fs from 'node:fs';
 import { replaceElements, scanElements, scanTags, stripTags } from './html_scan.mjs';
 
 const NOT_TEXT = 'style|script|noscript|svg';
+const CRUFT_CONTAINER_ATTR_RE = /\b(?:id|class|data-testid|data-module|data-component|aria-label)\s*=\s*(["'])[^"']*(?:onetrust|cookiebot|cookie-banner|consent-banner|cookie-consent|didomi|usercentrics|qc-cmp2|sp_message_container|iubenda-cs|osano-cm|adsbygoogle|ad-slot|ad-unit|cookie banner)[^"']*\1/i;
+const CRUFT_CONTROL_TEXT_RE = /^(?:accept all(?: cookies)?|reject all(?: cookies)?|cookie settings|manage cookies|privacy preferences|we value your privacy|strictly necessary cookies)$/i;
+
+/** Remove top-level cookie/consent/ad overlay blocks so consent copy doesn't pollute the UI context pack. */
+function stripCruftOverlays(markup) {
+  let out = replaceElements(markup, 'ghcc-consent|cookie-consent|ytd-consent-bump-renderer|ytd-consent-bump-v2-lightbox|ytm-consent-bump-renderer', ' ');
+  const isCruftOverlay = (attrs) => CRUFT_CONTAINER_ATTR_RE.test(attrs) && !/\brole\s*=\s*(["'])main\1/i.test(attrs);
+  let res = '';
+  let at = 0;
+  for (const el of scanElements(out, 'div|section|aside|dialog', { accept: isCruftOverlay })) {
+    res += out.slice(at, el.start) + ' ';
+    at = el.end;
+  }
+  return res + out.slice(at);
+}
 
 function cleanText(s) {
   return stripTags(String(s || ''))
@@ -48,7 +63,7 @@ function dedupeCap(arr, maxItems, maxItemLen = 60) {
 export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   const pack = {};
   const rawHtml = String(html || '');
-  const markup = replaceElements(rawHtml, NOT_TEXT);
+  const markup = stripCruftOverlays(replaceElements(rawHtml, NOT_TEXT));
 
   // 1. Page title & meta description
   const [titleM] = scanElements(markup, 'title');
@@ -79,10 +94,12 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
   // 3. Interactive controls
   const controls = [];
   for (const m of scanElements(markup, 'button|label')) {
-    controls.push(m.body);
+    const t = cleanText(m.body);
+    if (!CRUFT_CONTROL_TEXT_RE.test(t)) controls.push(t);
   }
   for (const m of markup.matchAll(/\b(?:aria-label|placeholder|data-testid|title)\s*=\s*(["'])([^"']{2,60})\1/gi)) {
-    controls.push(m[2]);
+    const t = cleanText(m[2]);
+    if (!CRUFT_CONTROL_TEXT_RE.test(t)) controls.push(t);
   }
   const cleanControls = dedupeCap(controls, 10, 45);
   if (cleanControls.length) pack.controls = cleanControls;
@@ -147,6 +164,23 @@ export function buildDisplayContextPack(html = '', refDom = null, jsCode = '') {
     }
     if (Array.isArray(refDom.component_hints) && refDom.component_hints.length) {
       pack.component_hints = refDom.component_hints.slice(0, 10);
+    }
+    if (Array.isArray(refDom.runtime_hooks) && refDom.runtime_hooks.length) {
+      const hookHints = [];
+      const seenHooks = new Set();
+      for (const h of refDom.runtime_hooks) {
+        if (!h || typeof h !== 'object' || !h.script) continue;
+        let scriptName = String(h.script);
+        try { scriptName = new URL(scriptName).pathname.split('/').pop() || scriptName; } catch {}
+        const desc = h.kind === 'listen'
+          ? `${h.type || 'event'}@${h.target || 'el'}->${scriptName}`
+          : `${h.kind}->${scriptName}`;
+        if (seenHooks.has(desc)) continue;
+        seenHooks.add(desc);
+        hookHints.push(desc.slice(0, 64));
+        if (hookHints.length >= 12) break;
+      }
+      if (hookHints.length) pack.runtime_event_hooks = hookHints;
     }
     if (refDom.tags && typeof refDom.tags === 'object') {
       const topTags = Object.entries(refDom.tags)
