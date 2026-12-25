@@ -1421,7 +1421,12 @@ function prepareAssembly(params) {
   if (Object.keys(culpritSkipped).length) {
     rv = { ...rv, skipped: { ...(rv.skipped || {}), ...culpritSkipped } };
   }
-  const renamed = renameCheck.ok && rd.ok;
+  const displayCheckOk = rd.ok && (
+    display.code === verified.code
+      ? renameCheck.ok
+      : checkWholeFile(display.code, rd.code).ok
+  );
+  const renamed = renameCheck.ok && displayCheckOk;
   let finalDisplayCode = renamed ? rd.code : display.code;
   let bindingMap = renamed ? rd.map : (o) => o;
   const dedup = deduplicateDisjointNumericSuffixes(finalDisplayCode, {

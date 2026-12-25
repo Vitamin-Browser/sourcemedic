@@ -796,8 +796,8 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
     proposals.push({ key: `f${i}`, from: `f${i}`, to: 'shared' }, { key: `a${i}`, from: 'a', to: `value${i}`, anchor: anchor + 10 + String(i).length });
   }
   const r = applyScopedRenames(code, proposals);
-  assert.match(r.code, /^function shared2\(value0\)\{return value0\+0\}function shared3\(value1\)\{return value1\+1\}/);
-  assert.match(r.code, /function shared\(value1499\)\{return value1499\+1499\}$/);
+  assert.match(r.code, /^function shared\(value0\)\{return value0\+0\}function shared2\(value1\)\{return value1\+1\}/);
+  assert.match(r.code, /function shared1500\(value1499\)\{return value1499\+1499\}$/);
   console.log('PASS renames across many sibling scopes');
 }
 
@@ -1230,4 +1230,101 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(nestedManifest2.rejected_names.c?.reason, 'shadows_outer_binding');
 
   console.log('PASS Audit fixes: per-component prop naming, unrelated string literals, and ancestor-scope shadowing safety');
+}
+
+{
+  // Regression: Duplicate declaration "_ctx7" (Bench-v2 oss-uptime-kuma-1--vite_rollup_native)
+  // 1) applyScopedRenames must never synthesize a suffixed name (`_ctx7`) that collides with an
+  //    explicitly planned name in the same scope (e.g. `import { A as _ctx7 }` + `var _ctx7`).
+  const { deduplicateDisjointNumericSuffixes } = await import('../src/structural_rename.mjs');
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+
+  const esmCollidingCode = [
+    'import { A as a, B as i } from "./runtime.js";',
+    'var b = 1, c = 2, d = 3, e = 4, f = 5, g = 6, h = 7;',
+    'function render(i, p) { return [a(i), b, c, d, e, f, g, h, p]; }',
+    'export { render as default };',
+  ].join('\n');
+
+  const orderings = [
+    // Explicit `_ctx7` first, then 7x `_ctx` (previously caused `fresh('_ctx')` to emit duplicate `_ctx7`)
+    [
+      { key: 'a', from: 'a', to: '_ctx7' },
+      { key: 'b', from: 'b', to: '_ctx' }, { key: 'c', from: 'c', to: '_ctx' },
+      { key: 'd', from: 'd', to: '_ctx' }, { key: 'e', from: 'e', to: '_ctx' },
+      { key: 'f', from: 'f', to: '_ctx' }, { key: 'g', from: 'g', to: '_ctx' },
+      { key: 'h', from: 'h', to: '_ctx' },
+    ],
+    // 7x `_ctx` first, explicit `_ctx7` last
+    [
+      { key: 'b', from: 'b', to: '_ctx' }, { key: 'c', from: 'c', to: '_ctx' },
+      { key: 'd', from: 'd', to: '_ctx' }, { key: 'e', from: 'e', to: '_ctx' },
+      { key: 'f', from: 'f', to: '_ctx' }, { key: 'g', from: 'g', to: '_ctx' },
+      { key: 'h', from: 'h', to: '_ctx' }, { key: 'a', from: 'a', to: '_ctx7' },
+    ],
+    // Interleaved
+    [
+      { key: 'b', from: 'b', to: '_ctx' }, { key: 'c', from: 'c', to: '_ctx' },
+      { key: 'a', from: 'a', to: '_ctx7' },
+      { key: 'd', from: 'd', to: '_ctx' }, { key: 'e', from: 'e', to: '_ctx' },
+      { key: 'f', from: 'f', to: '_ctx' }, { key: 'g', from: 'g', to: '_ctx' },
+      { key: 'h', from: 'h', to: '_ctx' },
+    ],
+  ];
+  for (const proposals of orderings) {
+    const r = applyScopedRenames(esmCollidingCode, proposals);
+    assert.equal(r.ok, true);
+    assert.equal(new Set(Object.values(r.applied)).size, 8, `all 8 top-level renames must be distinct: ${JSON.stringify(r.applied)}`);
+    const chk = checkWholeFile(esmCollidingCode, r.code);
+    assert.equal(chk.ok, true, `expected whole-file equivalence without Duplicate declaration, got: ${JSON.stringify(chk)}`);
+  }
+
+  // 2) Hoisted `var` declared inside a block must not collide with a block-scoped `let` wanting the same name.
+  const hoistedVarBlock = 'function f(cond) {\n  if (cond) {\n    var a = 1;\n    let b = 2;\n    console.log(b);\n  }\n  return a;\n}';
+  const rb = applyScopedRenames(hoistedVarBlock, [
+    { key: 'a', from: 'a', to: '_ctx7', anchor: hoistedVarBlock.indexOf('var a') },
+    { key: 'b', from: 'b', to: '_ctx7', anchor: hoistedVarBlock.indexOf('let b') },
+  ]);
+  assert.equal(rb.ok, true);
+  assert.equal(checkWholeFile(hoistedVarBlock, rb.code).ok, true, `var/let block collision must be disambiguated: ${rb.code}`);
+
+  // 3) deduplicateDisjointNumericSuffixes must not collapse a hoisted `var _ctx2` into a sibling block's `let _ctx`,
+  //    and must safely return ok:false instead of throwing on scope-invalid input.
+  const dedupBlock = 'function f(cond) {\n  if (cond) {\n    var _ctx2 = 1;\n    let _ctx = 2;\n    console.log(_ctx);\n  }\n  return _ctx2;\n}';
+  const rdBlock = deduplicateDisjointNumericSuffixes(dedupBlock);
+  assert.equal(rdBlock.ok, true);
+  assert.equal(rdBlock.code, dedupBlock);
+  const rdMalformed = deduplicateDisjointNumericSuffixes('import { A as _ctx7 } from "./x.js"; var _ctx7 = 1;');
+  assert.equal(rdMalformed.ok, false);
+
+  // 4) Malformed candidate with `import` + `var` duplicate (passes TS parser fallback, fails Babel Scope.crawl)
+  //    must NEVER throw uncaught TypeError in assessUnit or checkWholeFile.
+  const badDup = 'import { A as _ctx7 } from "./x.js"; var _ctx7 = 1;';
+  const auBad = assessUnit('var a = 1;', badDup);
+  assert.equal(auBad.tier, 'original');
+  assert.equal(auBad.issues[0]?.kind, 'syntax');
+  const chkBad = checkWholeFile(esmCollidingCode, badDup);
+  assert.equal(chkBad.ok, false);
+
+  // 5) Full `structural-assemble` RPC with colliding `_ctx` / `_ctx7` proposals across ESM imports & top-level vars.
+  const prepEsm = await dispatch('structural-prepare', { code: esmCollidingCode, filename: 'Notifications.js' });
+  const asmEsm = await dispatch('structural-assemble', {
+    shipped: esmCollidingCode,
+    lifted_code: prepEsm.lifted_code,
+    filename: 'Notifications.js',
+    default_virtual_path: 'src/Notifications.js',
+    modules: prepEsm.modules,
+    unit_spans: prepEsm.unit_spans,
+    unit_results: {},
+    symbol_renames: [
+      { key: 'imp|a', unit: null, from: 'a', to: '_ctx7', rank: 2 },
+      { key: 'imp|i', unit: null, from: 'i', to: '_ctx', rank: 2 },
+      ...['b', 'c', 'd', 'e', 'f', 'g', 'h'].map((nm) => ({ key: `var|${nm}`, unit: null, from: nm, to: '_ctx', rank: 2 })),
+    ],
+    property_renames: [],
+  });
+  assert.equal(asmEsm.ok, true);
+  assert.equal(asmEsm.whole_file.rename_check, 'passed');
+
+  console.log('PASS Regression: Duplicate declaration "_ctx7" collision & scope-crawl guard');
 }

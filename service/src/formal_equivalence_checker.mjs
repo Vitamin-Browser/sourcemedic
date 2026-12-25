@@ -1031,8 +1031,6 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     };
   }
 
-  const hazards = protectedRenameBindings(origAst);
-  const sourceTextChanged = origCode !== renCode && hazards.sourceSensitive && observedSourceChanged(origAst, renAst, origCode, renCode, hazards.sourceRegions);
   // Directed `oldProp -> Set<newProp>` map for exact prop-key string literal correspondence (NEVER cross-swap!)
   const directedPropStrMap = new Map();
   for (const [k, v] of Object.entries(propRenames || {})) {
@@ -1044,8 +1042,32 @@ export function checkJsFormalEquivalence(origCode, renCode, { propRenames = {}, 
     }
   }
 
-  const gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources, observableProgramBindings, surfaceRenames: propSiteRenames });
-  const gRen = extractDeBruijnGraph(renAst, { ignoreImportSources, hazards: false });
+  let hazards;
+  let gOrig;
+  try {
+    hazards = protectedRenameBindings(origAst);
+    gOrig = extractDeBruijnGraph(origAst, { ignoreImportSources, observableProgramBindings, surfaceRenames: propSiteRenames });
+  } catch (err) {
+    return { ok: false, formally_equivalent: false, formal_score: 0, error: `orig_scope_error: ${err.message}`, unsat_clauses: [] };
+  }
+  let gRen;
+  let sourceTextChanged = false;
+  try {
+    gRen = extractDeBruijnGraph(renAst, { ignoreImportSources, hazards: false });
+    sourceTextChanged = origCode !== renCode && hazards.sourceSensitive && observedSourceChanged(origAst, renAst, origCode, renCode, hazards.sourceRegions);
+  } catch (err) {
+    return {
+      ok: true,
+      formally_equivalent: false,
+      formal_score: 0.0,
+      alpha_conformance: 0.0,
+      prop_conformance: 0.0,
+      ast_isomorphic: false,
+      error: `ren_scope_error: ${err.message}`,
+      unsat_clauses: [{ kind: 'syntax_error', message: String(err.message).slice(0, 120) }],
+      escape_warnings: [],
+    };
+  }
   const unsat = [];
   if (sourceTextChanged) unsat.push({ kind: "observed_source_text_changed" });
   // No binding may take a name that code compiled from strings uses: the code would resolve to it.

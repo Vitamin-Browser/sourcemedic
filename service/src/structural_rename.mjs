@@ -50,7 +50,13 @@ function parse(code) {
   try { return parseJsFirst(code, PARSE_OPTIONS); } catch { return null; }
 }
 function parseError(code) {
-  try { babelParse(code, PARSE_OPTIONS); return null; } catch (error) { return String(error.message || error).slice(0, 160); }
+  try {
+    const ast = parseJsFirst(code, PARSE_OPTIONS);
+    traverse(ast, { Program(p) { p.stop(); } });
+    return null;
+  } catch (error) {
+    return String(error.message || error).slice(0, 160);
+  }
 }
 const print = (ast) => generate(ast, { retainLines: false, compact: false, jsescOption: { minimal: true } }).code;
 
@@ -110,8 +116,14 @@ function renameEquivalence(origCode, candCode) {
   const orig = parse(origCode);
   const cand = parse(candCode);
   if (!orig || !cand) return { ok: false, error: 'syntax_error' };
-  const o = globalIdentifiers(orig);
-  const c = globalIdentifiers(cand);
+  let o;
+  let c;
+  try {
+    o = globalIdentifiers(orig);
+    c = globalIdentifiers(cand);
+  } catch {
+    return { ok: false, error: 'syntax_error' };
+  }
   const origToCand = new Map();
   const candToOrig = new Map();
   let consistent = o.length === c.length;
@@ -135,7 +147,9 @@ function renameEquivalence(origCode, candCode) {
 function rebindGlobals(candCode, candToOrig) {
   const ast = parse(candCode);
   if (!ast) return null;
-  for (const item of globalIdentifiers(ast)) {
+  let items;
+  try { items = globalIdentifiers(ast); } catch { return null; }
+  for (const item of items) {
     const orig = candToOrig.get(item.name);
     if (orig !== undefined) {
       // Never let a restored free/outer name be silently captured by an enclosing local binding.
@@ -145,12 +159,14 @@ function rebindGlobals(candCode, candToOrig) {
   }
   // `{fetchUser}` restored to `{a: fetchUser}`-style pairs must keep their key.
   traverse(ast, {
+    noScope: true,
     ObjectProperty(path) {
       const n = path.node;
       if (n.shorthand && n.key.type === 'Identifier' && n.value.type === 'Identifier' && n.key.name !== n.value.name) n.shorthand = false;
     },
   });
-  return print(ast);
+  const out = print(ast);
+  return parseError(out) ? null : out;
 }
 
 const SYNTHETIC_WRAPPER_IDS = new Set(['__SM_Class__', '__SM_Base__']);
@@ -255,6 +271,7 @@ function applyLocalRenames(origCode, salvage) {
     let reason = null;
     if (free.has(to)) reason = 'shadows_global';
     else if (binding.scope.hasBinding(to)) reason = 'name_in_use';
+    else if (binding.path?.scope && binding.path.scope !== binding.scope && binding.path.scope.hasBinding(to)) reason = 'captured_by_inner_binding';
     else if (refs.some((ref) => ref.scope.hasBinding(to))) reason = 'captured_by_inner_binding';
     if (reason) { rejected[from] = { reason, proposed: to }; continue; }
     binding.scope.rename(from, to);
@@ -942,26 +959,30 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
   const shorthandAt = new Set();
   const exportShortAt = new Set();
   const importShortAt = new Set();
-  traverse(ast, {
-    Program(path) { program = path; },
-    Scopable(path) { if (!path.isProgram()) scopes.push(path.scope); },
-    ObjectProperty(path) {
-      const n = path.node;
-      if (!n.shorthand) return;
-      const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
-      if (id.type === 'Identifier') shorthandAt.add(id.start);
-    },
-    ExportSpecifier(path) { if (path.node.local.start === path.node.exported.start) exportShortAt.add(path.node.local.start); },
-    ImportSpecifier(path) {
-      if (path.node.imported?.type === 'Identifier' && path.node.local.start === path.node.imported.start) {
-        importShortAt.add(path.node.local.start);
-      }
-    },
-    'Identifier|JSXIdentifier'(path) {
-      everyName.add(path.node.name);
-      if (path.isReferencedIdentifier() && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
-    },
-  });
+  try {
+    traverse(ast, {
+      Program(path) { program = path; },
+      Scopable(path) { if (!path.isProgram()) scopes.push(path.scope); },
+      ObjectProperty(path) {
+        const n = path.node;
+        if (!n.shorthand) return;
+        const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
+        if (id.type === 'Identifier') shorthandAt.add(id.start);
+      },
+      ExportSpecifier(path) { if (path.node.local.start === path.node.exported.start) exportShortAt.add(path.node.local.start); },
+      ImportSpecifier(path) {
+        if (path.node.imported?.type === 'Identifier' && path.node.local.start === path.node.imported.start) {
+          importShortAt.add(path.node.local.start);
+        }
+      },
+      'Identifier|JSXIdentifier'(path) {
+        everyName.add(path.node.name);
+        if (path.isReferencedIdentifier() && !path.scope.getBinding(path.node.name)) free.add(path.node.name);
+      },
+    });
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err), ...empty };
+  }
   // The scope enclosing an offset: the innermost scope whose block strictly contains it.
   scopes.sort((a, b) => a.block.start - b.block.start || b.block.end - a.block.end);
   // Scope blocks nest, so each one's enclosing scope is the nearest earlier one still open at its start.
@@ -1050,6 +1071,9 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     if (m.get(nameOf(b)) === b) m.delete(nameOf(b));
     plan.set(b, name);
     m.set(name, b);
+    // Reserve every chosen name so `fresh(base)` can never synthesize a suffix (e.g. `_ctx7`)
+    // that collides with an explicitly planned name in the same scope.
+    everyName.add(name);
   };
   const leaving = new Set(pools.keys());
   const taken = (b, name) => {
@@ -1057,7 +1081,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     if (free.has(name) || RESERVED.has(name) || observed.compiledNames?.has(name) || aliasedNames.has(name)) return true;
     if (sharedGlobal(b) && foreignGlobals.has(name)) return true;
     const own = namesIn(b.scope).get(name);
-    if (own && own !== b && !leaving.has(own)) return true;
+    if (own && own !== b && !(leaving.has(own) && !plan.has(own))) return true;
     // Anything of that name visible from here (outer bindings, globals) that is not itself moving.
     const outer = b.scope.parent?.getBinding(name);
     return Boolean(outer && !(leaving.has(outer) && plan.has(outer) && plan.get(outer) !== name));
@@ -1074,28 +1098,39 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     wantedOf.set(binding, wanted);
     setName(binding, taken(binding, wanted) ? fresh(wanted) : wanted);
   }
-  // A leaving binding gave up its name but may keep it after all: names stay unique per scope.
-  const nameCounts = new Map(); // scope -> Map(finalName -> how many of its bindings have it)
-  for (const binding of [...plan.keys()]) {
-    let counts = nameCounts.get(binding.scope);
-    if (!counts) {
-      nameCounts.set(binding.scope, (counts = new Map()));
-      for (const o of Object.values(binding.scope.bindings)) counts.set(nameOf(o), (counts.get(nameOf(o)) || 0) + 1);
+  // Guarantee every touched scope has unique final binding names (preserving unrenamed bindings first).
+  const enforceUniquePerScope = () => {
+    const touchedScopes = new Set([...plan.keys()].map((b) => b.scope));
+    for (const sc of touchedScopes) {
+      const seenFinal = new Map();
+      const bindings = Object.values(sc.bindings);
+      bindings.sort((a, b) => Number(plan.has(a)) - Number(plan.has(b)));
+      for (const b of bindings) {
+        let cur = nameOf(b);
+        if (seenFinal.has(cur)) {
+          cur = fresh(wantedOf.get(b) || cur);
+          setName(b, cur);
+        }
+        seenFinal.set(cur, b);
+      }
     }
-    const name = nameOf(binding);
-    if (counts.get(name) < 2) continue;
-    setName(binding, fresh(wantedOf.get(binding)));
-    counts.set(name, counts.get(name) - 1);
-    counts.set(nameOf(binding), (counts.get(nameOf(binding)) || 0) + 1);
-  }
-  // Capture: a reference that would now resolve to a different binding of the same final name.
+  };
+  enforceUniquePerScope();
+  // Capture + hoisted-var/block-lexical collision: a reference or hoisted declaration site that
+  // would now resolve to (or collide in the same block with) a different binding of the same final name.
   let localsMoved = 0;
   const refsOf = (b) => [...b.referencePaths, ...b.constantViolations];
-  for (let pass = 0; pass < 4; pass++) {
+  const declAndRefScopesOf = (b) => {
+    const out = [];
+    if (b.path?.scope && b.path.scope !== b.scope) out.push(b.path.scope);
+    for (const ref of refsOf(b)) if (ref.scope && ref.scope !== b.scope) out.push(ref.scope);
+    return out;
+  };
+  for (let pass = 0; pass < 8; pass++) {
     let moved = false;
     for (const binding of [...plan.keys()]) {
-      for (const ref of refsOf(binding)) {
-        for (let sc = ref.scope; sc && sc !== binding.scope; sc = sc.parent) {
+      for (const startSc of declAndRefScopesOf(binding)) {
+        for (let sc = startSc; sc && sc !== binding.scope; sc = sc.parent) {
           const other = namesIn(sc).get(nameOf(binding));
           if (!other || other === binding) continue;
           if (observed.has(other) || aliased.has(other)) setName(binding, fresh(wantedOf.get(binding) || nameOf(binding)));
@@ -1107,6 +1142,7 @@ export function applyScopedRenames(code, proposals = [], { foreignGlobals = null
     }
     if (!moved) break;
   }
+  enforceUniquePerScope();
 
   // Edits at identifier spans.
   const edits = [];
@@ -1202,8 +1238,8 @@ export function deduplicateDisjointNumericSuffixes(code, opts = {}) {
   const ast = parse(code);
   if (!ast) return { ...empty, ok: false, error: 'unparseable' };
 
-  const observed = protectedRenameBindings(ast);
-  const aliased = sloppyAliasedBindings(ast);
+  let observed;
+  let aliased;
   const shorthandAt = new Set();
   const freeRefScopes = new Map();
   const allBindings = [];
@@ -1221,34 +1257,40 @@ export function deduplicateDisjointNumericSuffixes(code, opts = {}) {
     }
   };
 
-  traverse(ast, {
-    Program(path) { collectScopeBindings(path.scope); },
-    Scopable(path) { collectScopeBindings(path.scope); },
-    ObjectProperty(path) {
-      const n = path.node;
-      if (!n.shorthand) return;
-      const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
-      if (id.type === 'Identifier') shorthandAt.add(id.start);
-    },
-    'Identifier|JSXIdentifier'(path) {
-      if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
-      const isAssignLhs = path.parentPath?.isAssignmentExpression() && path.parentPath.node.left === path.node;
-      const isUpdateArg = path.parentPath?.isUpdateExpression() && path.parentPath.node.argument === path.node;
-      let isPatternAssign = false;
-      if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !path.isBindingIdentifier()) {
-        const p = path.parentPath;
-        if (p && (p.isArrayPattern() || p.isObjectProperty() || p.isRestElement() || p.isAssignmentPattern())) {
-          isPatternAssign = Boolean(path.findParent((anc) => anc.isAssignmentExpression() && anc.get('left').isAncestor(path)));
+  try {
+    observed = protectedRenameBindings(ast);
+    aliased = sloppyAliasedBindings(ast);
+    traverse(ast, {
+      Program(path) { collectScopeBindings(path.scope); },
+      Scopable(path) { collectScopeBindings(path.scope); },
+      ObjectProperty(path) {
+        const n = path.node;
+        if (!n.shorthand) return;
+        const id = n.value.type === 'AssignmentPattern' ? n.value.left : n.value;
+        if (id.type === 'Identifier') shorthandAt.add(id.start);
+      },
+      'Identifier|JSXIdentifier'(path) {
+        if (path.isJSXIdentifier() && !/^[A-Z]/.test(path.node.name)) return;
+        const isAssignLhs = path.parentPath?.isAssignmentExpression() && path.parentPath.node.left === path.node;
+        const isUpdateArg = path.parentPath?.isUpdateExpression() && path.parentPath.node.argument === path.node;
+        let isPatternAssign = false;
+        if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !path.isBindingIdentifier()) {
+          const p = path.parentPath;
+          if (p && (p.isArrayPattern() || p.isObjectProperty() || p.isRestElement() || p.isAssignmentPattern())) {
+            isPatternAssign = Boolean(path.findParent((anc) => anc.isAssignmentExpression() && anc.get('left').isAncestor(path)));
+          }
         }
-      }
-      if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !isPatternAssign) return;
-      if (!path.scope.getBinding(path.node.name)) {
-        let arr = freeRefScopes.get(path.node.name);
-        if (!arr) freeRefScopes.set(path.node.name, (arr = []));
-        arr.push(path.scope);
-      }
-    },
-  });
+        if (!path.isReferencedIdentifier() && !isAssignLhs && !isUpdateArg && !isPatternAssign) return;
+        if (!path.scope.getBinding(path.node.name)) {
+          let arr = freeRefScopes.get(path.node.name);
+          if (!arr) freeRefScopes.set(path.node.name, (arr = []));
+          arr.push(path.scope);
+        }
+      },
+    });
+  } catch (err) {
+    return { ...empty, ok: false, error: String(err?.message || err) };
+  }
 
   if (!allBindings.length) return empty;
 
@@ -1271,10 +1313,12 @@ export function deduplicateDisjointNumericSuffixes(code, opts = {}) {
           }
         }
       };
-      traverse(origAst, {
-        Program(path) { collectOrig(path.scope); },
-        Scopable(path) { collectOrig(path.scope); },
-      });
+      try {
+        traverse(origAst, {
+          Program(path) { collectOrig(path.scope); },
+          Scopable(path) { collectOrig(path.scope); },
+        });
+      } catch { /* ignore malformed origCode scope */ }
       if (origBindings.length === allBindings.length) {
         for (let i = 0; i < allBindings.length; i++) {
           if (origBindings[i]?.identifier?.name) {
@@ -1357,10 +1401,13 @@ export function deduplicateDisjointNumericSuffixes(code, opts = {}) {
     }
     if (outerRefConflict) continue;
 
-    // 3. No reference of `b` sits inside a descendant scope that binds `<base>`.
+    // 3. No hoisted declaration site or reference of `b` sits inside a descendant scope that binds `<base>`.
     let innerShadowConflict = false;
-    for (const ref of refsOf(b)) {
-      for (let sc = ref.scope; sc && sc !== b.scope; sc = sc.parent) {
+    const innerScopes = [];
+    if (b.path?.scope && b.path.scope !== b.scope) innerScopes.push(b.path.scope);
+    for (const ref of refsOf(b)) if (ref.scope && ref.scope !== b.scope) innerScopes.push(ref.scope);
+    for (const startSc of innerScopes) {
+      for (let sc = startSc; sc && sc !== b.scope; sc = sc.parent) {
         if (hasOwnEffective(sc, base)) { innerShadowConflict = true; break; }
       }
       if (innerShadowConflict) break;
@@ -2520,7 +2567,7 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
         if (!matchesLive) continue;
         const outerPaths = refsByBinding.get(otherB) || [];
         for (const op of outerPaths) {
-          if (op.isBindingIdentifier() && op.node === otherB.identifier) continue;
+          if (op.isBindingIdentifier() && op.node === otherB.identifier && op.scope === otherB.scope) continue;
           if (isScopeDescendantOrEqual(op.scope, sc)) return true;
         }
       }
