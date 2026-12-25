@@ -59,13 +59,18 @@ def _compute_group_advantages(
     *,
     max_tokens: int,
     clamp_invalid_positive: bool = True,
+    all_invalid_neg_adv: float = 0.0,
 ) -> tuple[list[float] | None, int, bool]:
     """Compute clipped GRPO group advantages with anti-collapse invalid/truncation guard.
 
     Returns (advantages_or_None, num_clamped_invalid, skipped_all_invalid).
     When clamp_invalid_positive=True:
-      - If zero rollouts in the group are valid (and under max_tokens), skip the group entirely
-        so all-garbage/truncated prompts never produce positive updates.
+      - If zero rollouts in the group are valid (and under max_tokens):
+          - If all_invalid_neg_adv > 0, return uniform negative advantage [-all_invalid_neg_adv]
+            so persistent invalid prompts (e.g. .ts / invalid_split_entry) receive a clean
+            repulsive gradient instead of zero signal.
+          - Otherwise skip the group entirely so all-garbage/truncated prompts never produce
+            positive updates.
       - Any individual rollout that is invalid or hit max_tokens truncation is clamped to adv <= 0.0.
     """
     if not rewards:
@@ -75,6 +80,9 @@ def _compute_group_advantages(
         for v, tl in zip(valid_flags, token_lens)
     ]
     if clamp_invalid_positive and not any(effective_valid):
+        if all_invalid_neg_adv > 0.0:
+            neg = -abs(float(all_invalid_neg_adv))
+            return [neg] * len(rewards), 0, False
         return None, 0, True
     mean_r = sum(rewards) / max(1, len(rewards))
     std_r = math.sqrt(sum((x - mean_r) ** 2 for x in rewards) / max(1, len(rewards)))
@@ -128,6 +136,8 @@ def main() -> None:
     ap.add_argument("--max-arch-chars", type=int, default=80000)
     ap.add_argument("--max-arch-target-chars", type=int, default=6000, help="Skip Architect RL rows whose GT JSON exceeds this char count (prevents max_tokens truncation noise)")
     ap.add_argument("--arch-adv-scale", type=float, default=0.35, help="Relative advantage multiplier for Architect rollouts vs Cluster naming rollouts")
+    ap.add_argument("--arch-all-invalid-neg-adv", type=float, default=0.0, help="Uniform negative advantage applied to all-invalid Arch groups (e.g. 0.35) instead of skipping them")
+    ap.add_argument("--no-arch-length-norm", action="store_true", help="Disable token-length normalization for Architect rollouts so multi-group splits are not penalized vs short no-split outputs")
     ap.add_argument("--no-length-norm", action="store_true", help="Disable Dr.GRPO-style per-sequence token-length normalization of advantages")
     ap.add_argument("--length-norm-ref", type=float, default=256.0, help="Reference completion token count for length normalization (scale = min(1.5, ref / len(toks)))")
     ap.add_argument("--no-clamp-invalid-positive-adv", action="store_true", help="Disable anti-collapse clamping of positive advantages on invalid or max_tokens-truncated rollouts")
@@ -376,7 +386,12 @@ def main() -> None:
             vflags = [bool(arch_grades[i].get("valid")) for i in idxs]
             tlens = [len(arch_rollouts[i][2]) for i in idxs]
             advs, n_clamped, skipped_inv = _compute_group_advantages(
-                rews, vflags, tlens, max_tokens=args.max_tokens, clamp_invalid_positive=clamp_inv
+                rews,
+                vflags,
+                tlens,
+                max_tokens=args.max_tokens,
+                clamp_invalid_positive=clamp_inv,
+                all_invalid_neg_adv=args.arch_all_invalid_neg_adv,
             )
             arch_clamped_invalid += n_clamped
             if skipped_inv:
@@ -462,7 +477,7 @@ def main() -> None:
                 except Exception:
                     ref_lps = None
             eff_adv = float(adv)
-            if not args.no_length_norm:
+            if not args.no_length_norm and not (kind == "arch" and args.no_arch_length_norm):
                 eff_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(toks))))
             if kind == "arch":
                 eff_adv *= float(args.arch_adv_scale)
