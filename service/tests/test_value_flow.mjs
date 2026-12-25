@@ -471,3 +471,88 @@ console.log('PASS strings compiled as code protect the bindings they can see');
   }
   console.log('PASS Harness-8: external .name precision & escaped local container soundness');
 }
+
+// Harness-9: Sound precision for Symbol.for + computed load stringification, Vue computed/methods `this`
+{
+  // Fix 1a: Symbol.for(...) returns SYM (never triggers unknown computed key), and non-invoked
+  // unknown computed load `e[y]` does not falsely stringify functions, while real `fn[k]()` /
+  // `fn[k].call(fn)` / `Symbol.for(fn)` MUST still protect source text.
+  const immerLike = `
+    const STATE = Symbol.for("immer-state");
+    const DRAFT = Symbol.for("immer-draftable");
+    function ownWalk(e, cb) {
+      const ks = Reflect.ownKeys(e);
+      for (let i = 0; i < ks.length; i++) { const y = ks[i]; cb(y, e[y], e); }
+    }
+    class Immer {
+      constructor() {
+        this.produce = (t, r) => {
+          if (typeof t === "function" && typeof r !== "function") {
+            let init = r; r = t; let self = this;
+            return function(w = init, ...p) { return self.produce(w, D => r.call(this, D, ...p)); };
+          }
+          if (t && (t[STATE] || t[DRAFT])) ownWalk(t, () => {});
+          return r(t);
+        };
+      }
+    }
+    export { Immer };
+  `;
+  const vfImmer = analyzeValueFlow(ast(immerLike));
+  assert.equal(vfImmer.sourceRegions().length, 0, 'Symbol.for and non-invoked Reflect.ownKeys load must not falsely flag recipe arrows in sourceRegions');
+  assert.deepEqual(protectedNames(immerLike, 'module'), { names: '', source: false });
+
+  // Soundness: invoking `fn[k]()`, `fn[k].call(fn)`, or `Symbol.for(fn)` MUST still protect `fn`!
+  assert.equal(protectedNames('function secret(){var x=1}console.log(secret[k]())').source, true);
+  assert.equal(protectedNames('function secret(){var x=1}var m=secret[k];console.log(m.call(secret))').source, true);
+  assert.equal(protectedNames('function secret(){var x=1}Symbol.for(secret)').source, true);
+
+  // Fix 1b: Vue Options API `computed` `${this.hostname}` reads the computed return value, NOT the
+  // `hostname()` ObjectMethod source text; plain JS objects still protect `${this.other}` soundly.
+  const vueComputed = `
+    import { api as x } from "./api.js";
+    const Comp = {
+      data() { return { page: 1 }; },
+      computed: {
+        hostname() { return this.options.hostname || x.anonAddy; },
+        endpoint() { return \`\${this.hostname}/api/aliases?page=\${this.page}\`; },
+      },
+      methods: { fetchData() { return this.endpoint; } },
+    };
+    export default Comp;
+  `;
+  assert.equal(analyzeValueFlow(ast(vueComputed)).sourceRegions().length, 0, 'Vue computed `${this.hostname}` must not falsely stringify hostname()');
+  assert.deepEqual(protectedNames(vueComputed, 'module'), { names: '', source: false });
+
+  // Soundness: plain JS object (not Vue options) and directly-called `opts.computed.endpoint()` MUST still protect!
+  assert.equal(
+    protectedNames('const api={other(){var s=1;return s},run(){return `${this.other}`}};window.api=api;').source,
+    true,
+    'plain JS object method interpolating `${this.other}` must stay protected',
+  );
+  assert.equal(
+    protectedNames('const Comp={data(){return{}},computed:{host(){var s=1;return s},ep(){return `${this.host}`}}};Comp.computed.ep();').source,
+    true,
+    'directly calling Comp.computed.ep() must still wire Comp.computed into `this` and protect host()',
+  );
+
+  // Fix 1c: Vue Options API `methods` reading `this.calendars[i].name` must NOT taint unrelated
+  // Vue render function `te` in `wrap(J, [['render', te]])` via `fromEscapedField`.
+  const vueCalendar = `
+    import { wrap as v } from "./vue.js";
+    const J = {
+      data() { return { days: null }; },
+      computed: { calendars() { return this.options.urls || []; } },
+      methods: {
+        fetchData() { this.readFeed(this.calendars[0]); },
+        readFeed(cal) { return cal.name || "default"; },
+      },
+    };
+    function te(ctx) { return ctx.days; }
+    export default v(J, [["render", te]]);
+  `;
+  assert.equal(analyzeValueFlow(ast(vueCalendar)).nameObservedFunctions().size, 0, 'Vue methods this.calendars[0].name must not falsely taint render fn te');
+  assert.deepEqual(protectedNames(vueCalendar, 'module'), { names: '', source: false });
+
+  console.log('PASS Harness-9: Symbol.for/computed-load & Vue Options API computed/methods precision + soundness');
+}

@@ -192,7 +192,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     // A built-in object: `toString` of `Function.prototype` (or of any function) is the source-text
     // reader; anything else it holds is the environment's.
     if (v.native) { add(dst, key === 'toString' && v === functionProto ? functionToString : v.pure === 'Symbol' ? SYM : TOP); return; }
-    if (key === 'toString' && (v.fn || v.cls) && !v.fields.has('toString')) add(dst, functionToString);
+    if ((key === 'toString' || key === '*') && (v.fn || v.cls) && !v.fields.has('toString')) add(dst, functionToString);
     edge(field(v, key), dst);
     // A value stored under a key the analysis could not read may be what any named key holds
     // (connected when such a store first happens; see `field`).
@@ -1191,8 +1191,32 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     });
   }
 
+  const VUE_OPTION_KEYS = new Set([
+    'methods', 'computed', 'watch', 'data', 'props', 'mixins', 'components', 'emits',
+    'created', 'mounted', 'beforeMount', 'beforeUnmount', 'unmounted', 'render',
+    'template', 'setup', 'directives', 'inject', 'provide',
+  ]);
+  const VUE_METHOD_BUCKETS = new Set(['computed', 'methods', 'watch']);
+  function isVueOptionsBucket(objPath) {
+    const prop = objPath.parentPath;
+    if (!prop?.isObjectProperty() || prop.node.value !== objPath.node) return false;
+    const bucketKey = keyOf(prop.node.key, prop.node.computed);
+    if (!bucketKey || !VUE_METHOD_BUCKETS.has(bucketKey)) return false;
+    const compObj = prop.parentPath;
+    if (!compObj?.isObjectExpression()) return false;
+    let vueHits = 0;
+    for (const pr of compObj.node.properties) {
+      if (t.isObjectProperty(pr) || t.isObjectMethod(pr)) {
+        const k = keyOf(pr.key, pr.computed);
+        if (k && VUE_OPTION_KEYS.has(k)) vueHits++;
+      }
+    }
+    return vueHits >= 2;
+  }
+
   function objectLiteral(path) {
     const obj = alloc('object', path.node);
+    const vueBucket = isVueOptionsBucket(path);
     let selfNode;
     const self = () => { if (selfNode === undefined) { selfNode = node(); add(selfNode, obj); } return selfNode; };
     for (const p of path.get('properties')) {
@@ -1209,7 +1233,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       } else if (p.isObjectMethod()) {
         const f = functionOf(p);
         declareParams(p);
-        edge(self(), f.thisNode);
+        // Inside Vue Options API `computed`/`methods`/`watch` buckets, `this` is bound by the
+        // framework to the component instance proxy (never the raw descriptor sub-object). Direct
+        // calls on the sub-object (`opts.computed.foo()`) still wire `this` via `wireOne`.
+        if (!vueBucket) edge(self(), f.thisNode);
         if (p.node.kind === 'get') edge(f.retNode, field(obj, key ?? '?'));
         else if (p.node.kind === 'set') setter(key, f, obj);
         else add(field(obj, key ?? '?'), f);
@@ -1568,6 +1595,12 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         return;
       }
       if (staticOf === 'JSON' && memberName === 'parse') { if (argNodes[1] != null) escapeNode(argNodes[1]); add(out, TOP); return; }
+      if (staticOf === 'Symbol' && memberName === 'for') {
+        if (argNodes[0] != null) { stringified.push(argNodes[0]); textUses.push(argNodes[0]); }
+        add(out, SYM);
+        return;
+      }
+      if (staticOf === 'Symbol' && memberName === 'keyFor') { add(out, PRIM); return; }
       if (staticOf === 'Math' || staticOf === 'Number' || qualified === 'Date.now') { add(out, NUM); return; }
       if (PURE_STATICS.has(staticOf) || PURE_STATICS.has(qualified)) { add(out, PRIM); return; }
     }
@@ -2533,7 +2566,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         if (outside) observeText(kv);
       } else if (kv === TOP || kv === PRIM || kv.kind === 'array') unknown = true;
     }
-    if (unknown && rec.kind === 'load') { nameReadsLocal.push(rec.obj); stringified.push(rec.obj); }
+    // Unknown computed loads can observe `.name` (`fn[k]`), whereas reading `fn[k]` alone never
+    // invokes `toString()` — actual invocations (`fn[k]()`, `fn[k].call(fn)`) flow through
+    // `functionToString.thisNode` via `applyLoad(v, '*', dst)`.
+    if (unknown && rec.kind === 'load') { nameReadsLocal.push(rec.obj); }
   }
   // An enumerated key read as text: its object's keys are reflected.
   for (const kv of keyValues) if (kv.observed) reflected.push(kv.of);

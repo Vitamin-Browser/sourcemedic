@@ -524,4 +524,125 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.equal(noRepairCalls, 1, `expected maxRepairs=0 to skip repair, got ${noRepairCalls} calls`);
 }
 
+// Harness-9:
+// 1) external_callees_to_name cap raised from 24 -> 40 + rank-2 Vue component alias (`_ -> ClipboardIcon`)
+// 2) Pass-2 `_refineConsumerFromProviders` preserves Pass-1 rename coverage (never drops bindings on sparse Pass-2)
+//    + `esmSyncRenames` rank 3 overrides Wave-1 consumer guesses
+// 3) Reverse-direction `consumer_to_provider` context note flows from entry chunk into shared chunk.
+{
+  // (1) Cap 40 + rank-2 Vue component alias
+  const twoCharLoc = (idx) => String.fromCharCode(97 + Math.floor(idx / 26)) + String.fromCharCode(97 + (idx % 26));
+  const impSpecs = Array.from({ length: 30 }, (_, idx) => `e${idx} as ${twoCharLoc(idx)}`).join(', ');
+  const bodyCalls = Array.from({ length: 30 }, (_, idx) => `${twoCharLoc(idx)}(x)`).join(' + ');
+  const capCode = [
+    `import { ${impSpecs}, g as _ } from "./index-Ab12Cd34.js";`,
+    'var D = { components: { ClipboardIcon: _ }, methods: { run(x) { return ' + bodyCalls + '; } } };',
+    'export default D;',
+  ].join('\n');
+  let sawExtCount = 0;
+  const capClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const u = messages?.[1]?.content || '';
+      const m = u.match(/## Unresolved External Callees[^\n]*\n(\[[\s\S]*?\])\n\n/);
+      // Check pack via direct recoverAsset return below as well
+      if (m) sawExtCount += 1;
+      return [{ parsed: { units: {}, callee_hints: {}, property_names: {}, type_names: {} }, tokens: 20, prompt_tokens: 20 }];
+    },
+  };
+  const rCap = new StructuralRestorer(capClient, { maxRepairs: 0, maxRevisits: 1 });
+  const capCtx = await rCap.recoverAsset(capCode, { filename: 'Widget-Ab12Cd34.js' });
+  assert.equal(capCtx.ok, true);
+  const extLists = Object.values(capCtx.packs_by_cid).map((pk) => (pk.external_callees_to_name || []).length);
+  assert.ok(Math.max(0, ...extLists) > 24, `expected >24 external_callees_to_name with cap 40, got ${JSON.stringify(extLists)}`);
+  const clipRename = capCtx.symbol_renames_map['imp|_'];
+  assert.equal(clipRename?.to, 'ClipboardIcon', 'expected rank-2 ClipboardIcon alias for `_`');
+  assert.equal(clipRename?.rank, 2, 'expected rank 2 for exact component alias');
+
+  // (2) + (3) Multi-chunk ESM Pass-2 ratchet/merge, rank-3 esmSyncRenames, and consumer->provider context hints
+  const esmMain = [
+    'import { a as l, b as d } from "./chunk-FX123456.js";',
+    'function i(r, t = 2.5) {',
+    '  return r.map(e => {',
+    '    let c = l(e.bookAmount, e.currencyCode);',
+    '    let n = l(e.bankAmount, e.currencyCode);',
+    '    let s = Number((n - c).toFixed(2));',
+    '    let a = Math.abs(s) <= t;',
+    '    return { ...e, bookUsd: c, bankUsd: n, varianceUsd: s, matched: a };',
+    '  });',
+    '}',
+    'console.log(d(i([{ bookAmount: 10, bankAmount: 11, currencyCode: "EUR" }])[0].varianceUsd));',
+  ].join('\n');
+  const esmChunk = [
+    'var r = { USD: 1, EUR: 1.085 };',
+    'function o(t, e) { let n = r[String(e || "USD").toUpperCase()] || 1; return Number((Number(t || 0) * n).toFixed(2)); }',
+    'function s(t) { return "$" + Math.abs(t).toFixed(2); }',
+    'export { o as a, s as b };',
+  ].join('\n');
+  let providerSawConsumerCtx = false;
+  let pass2Ran = false;
+  const esmClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const user = messages?.[1]?.content || '';
+      if (user.includes('### Unit `chunk-FX123456.js::')) {
+        if (user.includes('consumer_to_provider') && user.includes('reconcileEntries')) {
+          providerSawConsumerCtx = true;
+        }
+        return [{
+          parsed: {
+            units: {
+              o: { restored_name: 'convertToUsd', renames: { t: 'amount', e: 'currencyCode', n: 'fxRate' } },
+              s: { restored_name: 'formatUsd', renames: { t: 'amountUsd' } },
+              __top_0: { renames: { r: 'exchangeRates' } },
+            },
+            property_names: {}, callee_hints: {}, type_names: {},
+          },
+          tokens: 50, prompt_tokens: 50,
+        }];
+      }
+      if (user.includes('provider_to_consumer')) {
+        pass2Ran = true;
+        // Sparse Pass-2 response: only improves function name, omits all 7 local/param renames!
+        return [{
+          parsed: {
+            units: {
+              i: { restored_name: 'reconcileLedgerEntries', renames: {} },
+            },
+            property_names: {}, callee_hints: {}, type_names: {},
+          },
+          tokens: 40, prompt_tokens: 40,
+        }];
+      }
+      return [{
+        parsed: {
+          units: {
+            i: {
+              restored_name: 'reconcileEntries',
+              renames: { r: 'entries', t: 'toleranceUsd', e: 'entry', c: 'bookUsd', n: 'bankUsd', s: 'varianceUsd', a: 'withinTolerance' },
+            },
+          },
+          callee_hints: { l: 'wrongGuessA', d: 'wrongGuessB' },
+          property_names: {}, type_names: {},
+        },
+        tokens: 60, prompt_tokens: 60,
+      }];
+    },
+  };
+  const rEsm = new StructuralRestorer(esmClient, { maxRepairs: 0, maxRevisits: 1, clusterMode: 'rename_manifest' });
+  const esmRes = await rEsm.restoreApp([
+    { filename: 'main.js', code: esmMain },
+    { filename: 'chunk-FX123456.js', code: esmChunk },
+  ]);
+  assert.equal(esmRes[0].ok, true);
+  assert.equal(esmRes[1].ok, true);
+  assert.equal(providerSawConsumerCtx, true, 'expected provider chunk to receive consumer_to_provider context from main.js');
+  assert.equal(pass2Ran, true, 'expected Pass-2 refinement to run on main.js');
+  assert.ok(esmRes[0].code.includes('function reconcileLedgerEntries('), `expected Pass-2 improved name: ${esmRes[0].code}`);
+  for (const kept of ['entries', 'toleranceUsd', 'entry', 'bookUsd', 'bankUsd', 'varianceUsd', 'withinTolerance']) {
+    assert.ok(esmRes[0].code.includes(kept), `expected Pass-1 local ${kept} preserved across sparse Pass-2: ${esmRes[0].code}`);
+  }
+  assert.ok(esmRes[0].code.includes('convertToUsd') && esmRes[0].code.includes('formatUsd'), `expected rank-3 provider sync names to win: ${esmRes[0].code}`);
+}
+
 console.log('PASS test_structural_restorer_guards.mjs');

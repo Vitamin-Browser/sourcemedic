@@ -1670,9 +1670,12 @@ export class BundleContextEngine {
       'mousedown', 'mouseup', 'mousemove', 'mouseenter', 'mouseleave', 'pointerdown', 'pointerup',
       'focusin', 'focusout', 'touchstart', 'touchend', 'contextmenu', 'wheel', 'scroll',
     ]);
-    const recordHint = (local, hint, sample) => {
-      const prev = hints.get(local) || { idiom_hint: null, usage_sample: null };
-      if (!prev.idiom_hint && hint) prev.idiom_hint = hint;
+    const recordHint = (local, hint, sample, rank = 1) => {
+      const prev = hints.get(local) || { idiom_hint: null, idiom_rank: 0, usage_sample: null };
+      if (hint && (!prev.idiom_hint || rank > prev.idiom_rank)) {
+        prev.idiom_hint = hint;
+        prev.idiom_rank = rank;
+      }
       if (!prev.usage_sample && sample) prev.usage_sample = sample;
       hints.set(local, prev);
     };
@@ -1856,6 +1859,53 @@ export class BundleContextEngine {
         },
       });
 
+      // Deterministic exact aliases from decomposed component/options registration objects
+      // (e.g. `components: { PercentageChart: y, ClipboardIcon: _ }`, `directives: { Tooltip: t }`):
+      // record as rank-2 `idiom_hint` when all observed registration keys for `local` agree.
+      const REG_CONTAINERS = new Set(['components', 'directives', 'icons']);
+      const GENERIC_ALIAS_KEYS = new Set([
+        'default', 'render', 'setup', 'value', 'type', 'data', 'props', 'class', 'style',
+        'name', 'key', 'ref', 'component', 'components', 'mixins', 'methods', 'computed',
+        'watch', 'directives', 'emits', 'template', 'target', 'source', 'handler', 'options',
+      ]);
+      const aliasKeysByLocal = new Map(); // local -> Set<propKey>
+      const aliasSampleByLocal = new Map();
+      traverse(ast, {
+        ObjectProperty(p) {
+          if (p.node.computed || p.node.shorthand) return;
+          if (p.node.value?.type !== 'Identifier') return;
+          const local = p.node.value.name;
+          if (!localSet.has(local)) return;
+          const keyNode = p.node.key;
+          const keyName = keyNode?.type === 'Identifier'
+            ? keyNode.name
+            : (keyNode?.type === 'StringLiteral' ? keyNode.value : null);
+          if (!keyName || keyName.length < 3 || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(keyName)) return;
+          if (GENERIC_ALIAS_KEYS.has(keyName.toLowerCase())) return;
+          const objPath = p.parentPath;
+          if (!objPath || objPath.node?.type !== 'ObjectExpression') return;
+          const ownerProp = objPath.parentPath;
+          const ownerKey = ownerProp?.node?.type === 'ObjectProperty' && ownerProp.node.value === objPath.node
+            ? (ownerProp.node.key?.type === 'Identifier'
+              ? ownerProp.node.key.name
+              : (ownerProp.node.key?.type === 'StringLiteral' ? ownerProp.node.key.value : null))
+            : null;
+          const inRegContainer = Boolean(ownerKey && REG_CONTAINERS.has(ownerKey));
+          const isPascalComponentKey = /^[A-Z][a-zA-Z0-9_$]{2,}$/.test(keyName)
+            && (inRegContainer || ownerProp?.node?.type === 'VariableDeclarator' || ownerProp?.node?.type === 'ObjectProperty');
+          if (!inRegContainer && !isPascalComponentKey) return;
+          if (!aliasKeysByLocal.has(local)) aliasKeysByLocal.set(local, new Set());
+          aliasKeysByLocal.get(local).add(keyName);
+          if (!aliasSampleByLocal.has(local)) aliasSampleByLocal.set(local, snip(p.node));
+        },
+      });
+      for (const [local, keySet] of aliasKeysByLocal.entries()) {
+        if (keySet.size === 1) {
+          const [exactKey] = keySet;
+          recordHint(local, exactKey, aliasSampleByLocal.get(local) || `${exactKey}: ${local}`, 2);
+        }
+      }
+
       // Pass 2 (framework-conditioned high-precision Vue 3 & SolidJS idioms)
       const knownHints = new Set([...hints.values()].map((h) => h.idiom_hint).filter(Boolean));
       const isVueFile = knownHints.has('_openBlock') || knownHints.has('_createElementBlock') || knownHints.has('_createBlock') || knownHints.has('_withDirectives');
@@ -2027,8 +2077,10 @@ export class BundleContextEngine {
       const validStem = /^[A-Za-z_$][A-Za-z0-9_$]{2,}$/.test(cleanStem) && !genericStem;
       const ih = idiomHints.get(local);
       let uniqueIdiom = null;
+      let uniqueIdiomRank = 0;
       if (ih?.idiom_hint && !usedIdiomHints.has(ih.idiom_hint)) {
         uniqueIdiom = ih.idiom_hint;
+        uniqueIdiomRank = ih.idiom_rank || 1;
         usedIdiomHints.add(uniqueIdiom);
       }
       out.push({
@@ -2038,6 +2090,7 @@ export class BundleContextEngine {
         clean_stem: validStem ? cleanStem : null,
         single_from_chunk: (countBySource.get(info.source) || 0) === 1,
         ...(uniqueIdiom ? { idiom_hint: uniqueIdiom } : {}),
+        ...(uniqueIdiom && uniqueIdiomRank >= 2 ? { idiom_rank: uniqueIdiomRank } : {}),
         ...(ih?.usage_sample ? { usage_sample: ih.usage_sample } : {}),
       });
     }

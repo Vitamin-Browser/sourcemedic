@@ -327,3 +327,40 @@ console.log(`${passed} bundle explorer & bottom-up symbol-table tests passed`);
   );
   console.log('PASS Harness-4 Upgrades 4.2 + 4.3: top-level disambiguation, disjoint __top_* chunking & DISAMBIG_RE recovery');
 }
+
+// Harness-9: Deterministic rank-2 alias extraction `{ PropKey: mangledImportLocal }` from decomposed
+// component/options objects (e.g. Vue `components: { PercentageChart: y, ClipboardIcon: _ }`).
+{
+  const dashyLike = `
+    import { g as _, A as m, x as dup } from "./index-CThpgBxo.js";
+    import { t as y } from "./PercentageChart-BpId3ijo.js";
+    var D = {
+      components: {
+        PercentageChart: y,
+        ClipboardIcon: _,
+        FirstAlias: dup,
+        SecondAlias: dup,
+      },
+      methods: { fmt(v) { return m(v); } },
+    };
+    export default D;
+  `;
+  const eng = new BundleContextEngine({ 'AnonAddy.js': dashyLike });
+  const mi = Object.fromEntries(eng.getMangledImports().map((r) => [r.local, r]));
+  assert.equal(mi._.idiom_hint, 'ClipboardIcon', 'expected exact ClipboardIcon alias for mangled import `_`');
+  assert.equal(mi._.idiom_rank, 2, 'expected rank-2 exact alias hint for `_`');
+  assert.equal(mi.y.idiom_hint, 'PercentageChart', 'expected exact PercentageChart alias for mangled import `y`');
+  assert.equal(mi.y.idiom_rank, 2, 'expected rank-2 exact alias hint for `y`');
+  assert.equal(mi.dup, undefined, '3-char non-mangled local `dup` is not a mangled import');
+
+  // Ambiguous registration under two distinct keys must NOT emit a conflicting alias.
+  const ambig = `
+    import { g as _ } from "./index-CThpgBxo.js";
+    var D = { components: { IconA: _, IconB: _ } };
+    export default D;
+  `;
+  const engA = new BundleContextEngine({ 'Ambig.js': ambig });
+  const miA = Object.fromEntries(engA.getMangledImports().map((r) => [r.local, r]));
+  assert.equal(miA._.idiom_hint, undefined, 'ambiguous dual-key import alias must not guess');
+  console.log('PASS Harness-9: decomposed-container `{ PropKey: mangledImportLocal }` rank-2 alias extraction');
+}

@@ -19,6 +19,7 @@ import { SharedSymbolTable } from './shared_symbol_table.mjs';
 import { GlobalBeliefPropagator } from './global_propagator.mjs';
 import {
   ARCHITECT_RESPONSE_SCHEMA,
+  buildArchitectResponseSchema,
   SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   applyArchitectPlan,
   applyPriorModulePlan,
@@ -573,7 +574,7 @@ export async function dispatch(method, params = {}) {
         subsystemDir: String(params.subsystem_dir || ''),
         siblingBundles: Array.isArray(params.sibling_bundles) ? params.sibling_bundles : [],
       });
-      return { ok: true, messages, schema: ARCHITECT_RESPONSE_SCHEMA, bundle_stem: bundleStem, ext: targetExt };
+      return { ok: true, messages, schema: buildArchitectResponseSchema(targetExt), bundle_stem: bundleStem, ext: targetExt };
     }
     case 'architect-subsystem-messages': {
       const filename = String(params.filename || 'app.js');

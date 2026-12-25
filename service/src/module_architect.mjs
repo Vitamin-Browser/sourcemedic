@@ -74,56 +74,64 @@ export const SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA = {
   required: ['subsystems'],
 };
 
-export const ARCHITECT_RESPONSE_SCHEMA = {
-  type: 'object',
-  properties: {
-    rename: {
-      type: 'object',
-      additionalProperties: {
+/** Build an Architect JSON schema dynamically enforcing the requested extension (`^src/.*\\.<ext>$`) and `minItems: 2` on `split.*.groups`. */
+export function buildArchitectResponseSchema(ext = '.js') {
+  const targetExt = /^\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : '.js';
+  const extEsc = targetExt.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pathPattern = `^src/.*\\.${extEsc}$`;
+  return {
+    type: 'object',
+    properties: {
+      rename: {
         type: 'object',
-        properties: {
-          path: { type: 'string' },
-          summary: { type: 'string' },
+        additionalProperties: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', pattern: pathPattern },
+            summary: { type: 'string' },
+          },
+          required: ['path'],
         },
-        required: ['path'],
       },
-    },
-    merge: {
-      type: 'array',
-      items: {
+      merge: {
         type: 'array',
-        items: { type: 'string' },
-        minItems: 2,
-        maxItems: 2,
+        items: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 2,
+          maxItems: 2,
+        },
       },
-    },
-    split: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          mod_id: { type: 'string' },
-          groups: {
-            type: 'array',
-            minItems: 2,
-            items: {
-              type: 'object',
-              properties: {
-                path: { type: 'string' },
-                summary: { type: 'string' },
-                unit_ids: { type: 'array', items: { type: 'string' } },
-                subgroup_ids: { type: 'array', items: { type: 'string' } },
+      split: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            mod_id: { type: 'string' },
+            groups: {
+              type: 'array',
+              minItems: 2,
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string', pattern: pathPattern },
+                  summary: { type: 'string' },
+                  unit_ids: { type: 'array', items: { type: 'string' } },
+                  subgroup_ids: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['path'],
               },
-              required: ['path'],
             },
           },
+          required: ['mod_id', 'groups'],
         },
-        required: ['mod_id', 'groups'],
       },
     },
-  },
-  required: ['rename'],
-};
+    required: ['rename'],
+  };
+}
+
+export const ARCHITECT_RESPONSE_SCHEMA = buildArchitectResponseSchema('.js');
 
 const GENERIC_STEMS = new Set(['app', 'index', 'main', 'bundle', 'chunk', 'entry', 'script', 'base', 'core']);
 
@@ -1289,6 +1297,82 @@ export function rebuildSkeletonModule(mod, { filename = 'app.js', unitSnippets =
 }
 
 /**
+ * Validate a parsed Architect plan against the input modules and target extension, returning exact
+ * violation strings (`groups.length < 2`, unknown `mod_id`/`unit_id`/`subgroup_id`, or wrong extension).
+ */
+export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
+  const violations = [];
+  if (!plan || typeof plan !== 'object') return ['plan is not a JSON object'];
+  const list = Array.isArray(modules) ? modules : [];
+  const targetExt = /^\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : '.js';
+  const validModIds = new Set(list.map((m) => m.id));
+  const { aliasToId, subgroupToUnits } = buildUnitAliasTables(list);
+  const allFullUnitIds = new Set(list.flatMap((m) => m.unitIds || []));
+  const modUnitSets = new Map(list.map((m) => [m.id, new Set(m.unitIds || [])]));
+
+  if (plan.rename && typeof plan.rename === 'object') {
+    for (const [mid, info] of Object.entries(plan.rename)) {
+      if (!validModIds.has(mid)) {
+        violations.push(`rename references unknown mod_id "${mid}"`);
+        continue;
+      }
+      if (info && typeof info === 'object' && typeof info.path === 'string' && info.path.trim()) {
+        const p = info.path.trim();
+        if (!p.toLowerCase().endsWith(targetExt)) {
+          violations.push(`rename["${mid}"].path "${p}" does not end with "${targetExt}"`);
+        }
+      }
+    }
+  }
+  if (Array.isArray(plan.merge)) {
+    for (const pair of plan.merge) {
+      if (!Array.isArray(pair) || pair.length !== 2) {
+        violations.push('merge entry must be a 2-element [keepModId, dropModId] array');
+        continue;
+      }
+      if (!validModIds.has(pair[0])) violations.push(`merge references unknown mod_id "${pair[0]}"`);
+      if (!validModIds.has(pair[1])) violations.push(`merge references unknown mod_id "${pair[1]}"`);
+    }
+  }
+  if (Array.isArray(plan.split)) {
+    for (const sp of plan.split) {
+      if (!sp || typeof sp !== 'object') {
+        violations.push('split entry must be an object');
+        continue;
+      }
+      const modId = sp.mod_id;
+      const modKnown = typeof modId === 'string' && validModIds.has(modId);
+      if (!modKnown) violations.push(`split references unknown mod_id "${modId}"`);
+      if (!Array.isArray(sp.groups) || sp.groups.length < 2) {
+        const cnt = Array.isArray(sp.groups) ? sp.groups.length : 0;
+        violations.push(`split for "${modId}" has ${cnt} group(s) (must have >= 2 distinct groups; use "rename" instead of a 1-group split)`);
+      }
+      const modUids = modKnown ? modUnitSets.get(modId) : null;
+      for (const grp of (Array.isArray(sp.groups) ? sp.groups : [])) {
+        if (grp && typeof grp === 'object' && typeof grp.path === 'string' && grp.path.trim()) {
+          const gp = grp.path.trim();
+          if (!gp.toLowerCase().endsWith(targetExt)) {
+            violations.push(`split["${modId}"] group path "${gp}" does not end with "${targetExt}"`);
+          }
+        }
+        for (const rawUid of (Array.isArray(grp?.unit_ids) ? grp.unit_ids : [])) {
+          const fullUid = aliasToId.get(rawUid) || rawUid;
+          if (!allFullUnitIds.has(fullUid) || (modUids && !modUids.has(fullUid))) {
+            violations.push(`split["${modId}"] references unknown unit_id "${rawUid}"`);
+          }
+        }
+        for (const sgId of (Array.isArray(grp?.subgroup_ids) ? grp.subgroup_ids : [])) {
+          if (!subgroupToUnits.has(`${modId}:${sgId}`) && !subgroupToUnits.has(sgId)) {
+            violations.push(`split["${modId}"] references unknown subgroup_id "${sgId}"`);
+          }
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+/**
  * Invoke the Phase-1 Module Architect (1-shot for <= 48 modules; automatic 2-level hierarchical
  * subsystem->file naming for large bundles so 100% of modules get genuine domain paths).
  */
@@ -1307,13 +1391,38 @@ export async function runModuleArchitect(client, modules, {
   const nonLib = list.filter((m) => !m.library);
   if (!nonLib.length || !client) return { applied: false, modules: list, plan: null };
 
+  const targetExt = /^\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : '.js';
+  const schema = buildArchitectResponseSchema(targetExt);
   const sharedUsed = usedPaths || new Set();
+
+  // Helper: 1-shot targeted corrective retry when a parsed Architect plan violates schema/reference rules.
+  const maybeCorrectPlan = async (targetMods, baseMsgs, rawText, plan, effMaxTokens) => {
+    const violations = validateArchitectPlan(targetMods, plan, { ext: targetExt });
+    if (!violations.length) return plan;
+    const retryMsgs = [
+      ...baseMsgs,
+      { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 1200) },
+      {
+        role: 'user',
+        content: `Your previous Architect plan has validation violation(s):\n- ${violations.slice(0, 6).join('\n- ')}\n`
+          + `Fix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} `
+          + `(every path must end with "${targetExt}", every split entry must have >= 2 distinct groups, and every mod_id/unit_id must exist in the input).`,
+      },
+    ];
+    const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
+    const retryPlan = parseJsonLoose(retryRaw);
+    if (retryPlan && typeof retryPlan === 'object' && retryPlan.rename && typeof retryPlan.rename === 'object' && Object.keys(retryPlan.rename).length) {
+      const retryViolations = validateArchitectPlan(targetMods, retryPlan, { ext: targetExt });
+      if (retryViolations.length < violations.length) return retryPlan;
+    }
+    return plan;
+  };
 
   // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call (with dynamic token budget & retry)
   if (nonLib.length <= 48) {
     const effMaxTokens = Math.min(4096, Math.max(maxTokens, nonLib.length * 95 + 600));
-    const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext, siblingBundles });
-    let rawText = await callArchitectClient(client, messages, { maxTokens: effMaxTokens });
+    const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext: targetExt, siblingBundles });
+    let rawText = await callArchitectClient(client, messages, { maxTokens: effMaxTokens, schema });
     let plan = parseJsonLoose(rawText);
     const nonJsonOrTruncated = !plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object' || !Object.keys(plan.rename).length;
     // Only retry when the model returned unparseable/empty text (not when a mock/legacy server returned valid non-architect JSON)
@@ -1321,26 +1430,31 @@ export async function runModuleArchitect(client, modules, {
     if (nonJsonOrTruncated && rawText) {
       try { const o = JSON.parse(rawText.trim()); if (o && typeof o === 'object') wasValidOtherJson = true; } catch {}
     }
+    let didRetry = false;
     if (nonJsonOrTruncated && !wasValidOtherJson) {
+      didRetry = true;
       const retryMsgs = [
         ...messages,
         { role: 'assistant', content: (rawText || '{}').slice(0, 400) },
         { role: 'user', content: 'Your previous reply was truncated or invalid JSON. Return ONLY valid compact JSON matching {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]} with concise 1-sentence summaries.' },
       ];
-      rawText = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens });
+      rawText = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
       plan = parseJsonLoose(rawText);
     }
     if (!plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object') {
       return { applied: false, modules: list, plan: null };
     }
-    const updated = applyArchitectPlan(list, plan, { ext, usedPaths: new Set(sharedUsed) });
+    if (!didRetry) {
+      plan = await maybeCorrectPlan(list, messages, rawText, plan, effMaxTokens);
+    }
+    const updated = applyArchitectPlan(list, plan, { ext: targetExt, usedPaths: new Set(sharedUsed) });
     const finalUsed = sharedUsed;
     const out = updated.map((m, idx) => ({
       ...m,
       id: `mod_${idx}`,
       path: m.library
-        ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
-        : sanitizeModulePath(m.path, { ext, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
+        ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext: targetExt, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
+        : sanitizeModulePath(m.path, { ext: targetExt, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
     }));
     return { applied: true, modules: out, plan };
   }
@@ -1365,12 +1479,14 @@ export async function runModuleArchitect(client, modules, {
       const assignedDir = String(subDirs[sub.id]?.dir || `src/${bundleStem || 'app'}/${sub.layer}`).replace(/\/+$/, '');
       const assignedStem = assignedDir.replace(/^src\//, '');
       const msgs = buildArchitectMessages(sub.modules, {
-        filename, pageUrl, domSummary: '', bundleStem, ext, subsystemDir: assignedDir, siblingBundles,
+        filename, pageUrl, domSummary: '', bundleStem, ext: targetExt, subsystemDir: assignedDir, siblingBundles,
       });
-      const plan = parseJsonLoose(await callArchitectClient(client, msgs, { maxTokens: 1800 }));
+      const subRaw = await callArchitectClient(client, msgs, { maxTokens: 1800, schema });
+      let plan = parseJsonLoose(subRaw);
       if (plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object') {
+        plan = await maybeCorrectPlan(sub.modules, msgs, subRaw, plan, 1800);
         anyApplied = true;
-        return applyArchitectPlan(sub.modules, plan, { ext, bundleStem: assignedStem, usedPaths: new Set() });
+        return applyArchitectPlan(sub.modules, plan, { ext: targetExt, bundleStem: assignedStem, usedPaths: new Set() });
       }
       return sub.modules;
     }));
@@ -1383,8 +1499,8 @@ export async function runModuleArchitect(client, modules, {
     ...m,
     id: `mod_${idx}`,
     path: m.library
-      ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
-      : sanitizeModulePath(m.path, { ext, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
+      ? (finalUsed.has(m.path) ? sanitizeModulePath(m.path, { ext: targetExt, usedPaths: finalUsed }) : (finalUsed.add(m.path), m.path))
+      : sanitizeModulePath(m.path, { ext: targetExt, fallbackName: `module-${idx}`, usedPaths: finalUsed }),
   }));
   return { applied: true, modules: out, plan: { hierarchical: true, subsystems: subDirs } };
 }

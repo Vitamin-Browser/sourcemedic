@@ -615,6 +615,7 @@ class StructuralRestorer:
         app_dom_triggers_by_file_uid: dict[int, dict[str, list[dict[str, Any]]]] = {}
         app_known_props: dict[str, str] = {}
         app_inbox_notes: list[dict[str, Any]] = []
+        app_consumer_inbox_by_file: dict[int, list[dict[str, Any]]] = {}
         links_by_consumer: dict[int, list[dict[str, Any]]] = {}
         for lk in es_links:
             links_by_consumer.setdefault(int(lk["consumer_file"]), []).append(lk)
@@ -628,6 +629,7 @@ class StructuralRestorer:
             a = assets[i]
             ext_votes = dict(app_callee_votes_by_file.get(i) or {})
             ext_votes_uid = dict(app_callee_votes_by_file_uid.get(i) or {})
+            merged_inbox = [*app_inbox_notes[-6:], *(app_consumer_inbox_by_file.get(i) or [])[-4:]][-8:]
             return i, self.recover_asset(
                 a["code"],
                 filename=a.get("filename") or "app.js",
@@ -649,7 +651,7 @@ class StructuralRestorer:
                 cross_file_provider_previews=provider_previews_by_file[i] if i < len(provider_previews_by_file) else None,
                 cross_file_dom_triggers=app_dom_triggers_by_file.get(i),
                 cross_file_dom_triggers_by_uid=app_dom_triggers_by_file_uid.get(i),
-                external_inbox=list(app_inbox_notes[-6:]),
+                external_inbox=merged_inbox,
             )
 
         for wave in file_waves:
@@ -720,6 +722,126 @@ class StructuralRestorer:
                                 dst = app_dom_triggers_by_file.setdefault(prov_fi, {}).setdefault(lk["provider_local"], [])
                             for tr in trig_list:
                                 dst.append({**tr, "via_caller": f"[{fname}] {tr.get('via_caller') or ''}".strip()})
+                # 6. Propagate concise consumer->provider domain & import usage clues into linked shared/provider chunks.
+                consumer_links = links_by_consumer.get(i, [])
+                if consumer_links:
+                    by_prov: dict[int, list[dict[str, Any]]] = {}
+                    for lk in consumer_links:
+                        prov_fi = int(lk["provider_file"])
+                        if prov_fi != i:
+                            by_prov.setdefault(prov_fi, []).append(lk)
+                    if by_prov:
+                        _wp_runtime_noise = {
+                            "__webpack_exports__", "__webpack_module_cache__", "__webpack_modules__", "__webpack_require__",
+                            "chunkLoadingGlobal", "deferred", "deferredModules", "checkDeferredModules", "installedChunks",
+                            "webpackJsonpCallback", "webpackModules", "webpackModuleCache", "webpackRequire",
+                            "hasOwnProp", "defineExports",
+                        }
+                        def _is_domain_sym(rn: str) -> bool:
+                            return len(rn) >= 3 and not _is_minified_or_obf(rn) and rn not in _wp_runtime_noise and not rn.startswith("__webpack_")
+                        sym_set: set[str] = set()
+                        for rec in (c.get("unit_known") or {}).values():
+                            rn = str((rec or {}).get("restored_name") or "").strip() if isinstance(rec, dict) else ""
+                            if _is_domain_sym(rn):
+                                sym_set.add(rn)
+                        for rec in (c.get("discovered_symbols") or {}).values():
+                            rn = str((rec or {}).get("restored_name") or "").strip() if isinstance(rec, dict) else ""
+                            if _is_domain_sym(rn):
+                                sym_set.add(rn)
+                        consumer_symbols = sorted(sym_set)[:8]
+                        consumer_modules: list[dict[str, str]] = []
+                        for m in ((c.get("assemble") or {}).get("modules") or []):
+                            if not isinstance(m, dict):
+                                continue
+                            m_sum = str(m.get("summary") or "").strip()
+                            m_path = str(m.get("path") or "").strip()
+                            if m_sum and m_path and len(consumer_modules) < 3:
+                                consumer_modules.append({"path": m_path, "summary": m_sum[:100]})
+                        c_hints = c.get("discovered_callee_hints") or {}
+                        c_packs = c.get("packs_by_cid") or {}
+                        c_unit_known = c.get("unit_known") or {}
+                        for prov_fi in sorted(by_prov.keys()):
+                            p_links = by_prov[prov_fi]
+                            imports_used: list[dict[str, Any]] = []
+                            seen_imp: set[str] = set()
+                            ref_syms: list[str] = []
+                            seen_ref_sym: set[str] = set()
+                            for lk in p_links:
+                                c_local = str(lk.get("consumer_local") or "")
+                                c_var = str(lk.get("consumer_var") or "")
+                                for s in (c_local, c_var):
+                                    if s and s not in seen_ref_sym:
+                                        seen_ref_sym.add(s)
+                                        ref_syms.append(s)
+                                sig = f"{str(lk.get('exported') or '')}|{str(lk.get('provider_local') or '')}|{c_local}|{str(lk.get('webpack_mod_id') or '')}"
+                                if sig in seen_imp or len(imports_used) >= 8:
+                                    continue
+                                seen_imp.add(sig)
+                                ns_hint: str | None = None
+                                if c_var and c_var in c_hints:
+                                    votes = c_hints.get(c_var) or []
+                                    cands = [
+                                        str((v.get("name") if isinstance(v, dict) else v) or "").strip()
+                                        for v in votes
+                                    ]
+                                    cands = [n for n in cands if len(n) >= 3 and re.fullmatch(r"[A-Za-z_$][\w$]*", n)]
+                                    if cands:
+                                        ns_hint = cands[0]
+                                entry: dict[str, Any] = {
+                                    "exported": lk.get("exported"),
+                                    "provider_local": lk.get("provider_local"),
+                                    "imported_as": c_local or None,
+                                }
+                                if lk.get("provider_unit_id"):
+                                    entry["provider_unit_id"] = lk["provider_unit_id"]
+                                if lk.get("webpack_mod_id"):
+                                    entry["webpack_mod_id"] = lk["webpack_mod_id"]
+                                if ns_hint:
+                                    entry["namespace_hint"] = ns_hint
+                                imports_used.append(entry)
+                            ref_pats = [
+                                re.compile(r"(?<![A-Za-z0-9_$])" + re.escape(s) + r"(?![A-Za-z0-9_$])")
+                                for s in ref_syms
+                            ]
+                            consumer_callers: list[dict[str, str]] = []
+                            seen_callers: set[str] = set()
+                            for cid in sorted(c_packs.keys()):
+                                pk = c_packs[cid]
+                                for u in (pk.get("units") or []):
+                                    uid = u.get("unit_id")
+                                    rec = c_unit_known.get(uid) if isinstance(c_unit_known.get(uid), dict) else {}
+                                    rn = str(rec.get("restored_name") or "").strip()
+                                    if not _is_domain_sym(rn) or rn in seen_callers:
+                                        continue
+                                    outer = set((u.get("identifiers") or {}).get("outer_refs") or [])
+                                    code_str = str(u.get("code") or "")
+                                    touches = any(s in outer for s in ref_syms) or any(pat.search(code_str) for pat in ref_pats)
+                                    if not touches:
+                                        continue
+                                    seen_callers.add(rn)
+                                    c_sum = str(rec.get("summary") or "").strip()
+                                    caller_rec: dict[str, str] = {"unit": rn}
+                                    if c_sum:
+                                        caller_rec["summary"] = c_sum[:100]
+                                    consumer_callers.append(caller_rec)
+                                    if len(consumer_callers) >= 4:
+                                        break
+                                if len(consumer_callers) >= 4:
+                                    break
+                            if consumer_symbols or consumer_modules or consumer_callers or imports_used:
+                                note: dict[str, Any] = {
+                                    "direction": "consumer_to_provider",
+                                    "from_file": fname,
+                                }
+                                if consumer_symbols:
+                                    note["consumer_symbols"] = consumer_symbols
+                                if consumer_modules:
+                                    note["consumer_modules"] = consumer_modules
+                                if consumer_callers:
+                                    note["consumer_callers"] = consumer_callers
+                                if imports_used:
+                                    note["imports_used"] = imports_used
+                                app_consumer_inbox_by_file.setdefault(prov_fi, []).append(note)
 
         # Bidirectional Pass 2 (Providers -> Consumers):
         # Now that provider chunks have verified restored names for their exported functions/classes,
@@ -776,7 +898,7 @@ class StructuralRestorer:
                             sync_name = sync_name[0].upper() + sync_name[1:]
                         esm_sync_renames[c_local] = sync_name
 
-                # 1) Synchronize mangled ESM import local bindings from verified provider names.
+                # 1) Synchronize mangled ESM import local bindings from verified provider names (rank 3 beats Wave-1 guesses).
                 if esm_sync_renames:
                     sym_map = c_ctx.get("symbol_renames_map")
                     if isinstance(sym_map, dict):
@@ -787,7 +909,7 @@ class StructuralRestorer:
                                 "unit": None,
                                 "from": orig_imp,
                                 "to": sync_name,
-                                "rank": 2,
+                                "rank": 3,
                             }
                         c_ctx["assemble"]["symbol_renames"] = list(sym_map.values())
 
@@ -1004,8 +1126,33 @@ class StructuralRestorer:
                 if cand is None:
                     continue
                 orig_code = (unit_spans.get(uid) or {}).get("code") or u.get("code") or ""
-                new_a = self._assess(u, orig_code, cand, renamable_keys=renamable_keys)
                 old_a = unit_results.get(uid) or {}
+                assess_cand = cand
+                if c_mode == "rename_manifest" and isinstance(cand, dict):
+                    prior_own = dict(old_a.get("own_renames") or {})
+                    prior_locals = dict(old_a.get("local_renames") or {})
+                    prior_renames = {**prior_own, **prior_locals}
+                    if prior_renames:
+                        emitted_nm = str(u.get("emitted_name") or "")
+                        has_new_restored = bool(cand.get("restored_name"))
+                        cur_renames = dict(cand.get("renames") or {}) if isinstance(cand.get("renames"), dict) else {}
+                        for pk, pv in prior_renames.items():
+                            if not cur_renames.get(pk) and not (pk == emitted_nm and has_new_restored):
+                                cur_renames[pk] = pv
+                        prior_restored = prior_own.get(emitted_nm) if emitted_nm else None
+                        merged = {**cand, "renames": cur_renames}
+                        if not has_new_restored and prior_restored:
+                            merged["restored_name"] = prior_restored
+                        assess_cand = merged
+                new_a = self._assess(u, orig_code, assess_cand, renamable_keys=renamable_keys)
+                if assess_cand is not cand and TIER_RANK[tier_of(new_a)] < TIER_RANK["proven"]:
+                    raw_a = self._assess(u, orig_code, cand, renamable_keys=renamable_keys)
+                    raw_cnt = len(raw_a.get("local_renames") or {}) + len(raw_a.get("own_renames") or {})
+                    cur_cnt = len(new_a.get("local_renames") or {}) + len(new_a.get("own_renames") or {})
+                    if TIER_RANK[tier_of(raw_a)] > TIER_RANK[tier_of(new_a)] or (
+                        TIER_RANK[tier_of(raw_a)] == TIER_RANK[tier_of(new_a)] and raw_cnt > cur_cnt
+                    ):
+                        new_a = raw_a
                 new_t = tier_of(new_a)
                 old_t = tier_of(old_a)
                 if TIER_RANK[new_t] < TIER_RANK[old_t]:
@@ -1018,6 +1165,7 @@ class StructuralRestorer:
                         "code": new_a["code"],
                         "verified_code": new_a["verified_code"],
                         "tier": new_t,
+                        "summary": new_a.get("summary") if new_a.get("summary") is not None else old_a.get("summary"),
                         "proof": new_a.get("proof"),
                         "own_renames": new_a.get("own_renames") or {},
                         "local_renames": new_a.get("local_renames") or {},
@@ -1413,7 +1561,7 @@ class StructuralRestorer:
                             r,
                         )
                     cluster_refs.sort(key=_imp_key)
-                    for r in cluster_refs[:24]:
+                    for r in cluster_refs[:40]:
                         im = mangled_imp_by_local[r]
                         item = {
                             "emitted": r,
@@ -1427,7 +1575,7 @@ class StructuralRestorer:
                             item["usage"] = im["usage_sample"]
                         existing_ext.append(item)
                 if existing_ext:
-                    pk["external_callees_to_name"] = existing_ext[:24]
+                    pk["external_callees_to_name"] = existing_ext[:40]
 
         unit_results: dict[str, dict[str, Any]] = {}
         unit_outcomes: dict[str, dict[str, Any]] = {}
@@ -1561,9 +1709,18 @@ class StructuralRestorer:
             tier = tier_of(a)
             rank = TIER_RANK[tier]
             prev = unit_results.get(uid)
-            if prev is None or rank >= TIER_RANK[prev["tier"]]:
-                unit_results[uid] = {"code": a["code"], "verified_code": a.get("verified_code") or a["code"],
-                                     "tier": tier, "summary": a.get("summary")}
+            prev_rank = -1 if prev is None else TIER_RANK[prev["tier"]]
+            new_rc = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
+            prev_rc = (len(prev.get("local_renames") or {}) + len(prev.get("own_renames") or {})) if prev is not None else -1
+            if prev is None or rank > prev_rank or (rank == prev_rank and new_rc >= prev_rc):
+                unit_results[uid] = {
+                    "code": a["code"],
+                    "verified_code": a.get("verified_code") or a["code"],
+                    "tier": tier,
+                    "summary": a.get("summary") if a.get("summary") is not None else (prev.get("summary") if prev else None),
+                    "own_renames": dict(a.get("own_renames") or {}),
+                    "local_renames": dict(a.get("local_renames") or {}),
+                }
             stats[f"units_{tier}"] += 1
             unit_outcomes[uid] = {
                 "tier": tier, "proof": a.get("proof"),
@@ -2465,11 +2622,12 @@ class StructuralRestorer:
                 if vote_counts:
                     target_name = sorted(vote_counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
                     target_rank = 2
-            if not target_name and imp_meta.get("idiom_hint"):
+            idiom_rank = int(imp_meta.get("idiom_rank") or 1)
+            if imp_meta.get("idiom_hint"):
                 ih = str(imp_meta["idiom_hint"]).strip()
-                if len(ih) >= 3 and ih != local and re.fullmatch(r"[A-Za-z_$][\w$]*", ih):
+                if len(ih) >= 3 and ih != local and re.fullmatch(r"[A-Za-z_$][\w$]*", ih) and (not target_name or idiom_rank >= 2):
                     target_name = ih
-                    target_rank = 1
+                    target_rank = max(1, idiom_rank)
             if not target_name and imp_meta.get("single_from_chunk") and imp_meta.get("clean_stem"):
                 stem = str(imp_meta["clean_stem"])
                 if len(stem) >= 3 and stem != local and re.fullmatch(r"[A-Za-z_$][\w$]*", stem):

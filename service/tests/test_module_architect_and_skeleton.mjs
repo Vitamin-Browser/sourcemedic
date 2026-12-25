@@ -7,6 +7,7 @@ import {
   applyArchitectPlan,
   applyPriorModulePlan,
   attachModuleGraphAndLayers,
+  buildArchitectResponseSchema,
   buildUnitAliasTables,
   clusterModulesIntoSubsystems,
   deriveBundleStem,
@@ -17,6 +18,7 @@ import {
   buildArchitectMessages,
   buildSubsystemArchitectMessages,
   runModuleArchitect,
+  validateArchitectPlan,
 } from '../src/module_architect.mjs';
 import { analyzeRenamableProperties } from '../src/structural_rename.mjs';
 import { buildClusterMessages } from '../src/cluster_prompt.mjs';
@@ -593,4 +595,93 @@ test('Vite/Rollup bundle hash stripping, CSS hex/Vue-scope clue filtering, and t
   assert.ok(allTopStrs.some((s) => s.includes('mysql_logo')), `expected top-level string clues, got: ${JSON.stringify(allTopStrs)}`);
   const allTopExps = topPacks.flatMap((p) => p.units.flatMap((u) => u.exports || []));
   assert.ok(allTopExps.includes('mysqlLogo'), `expected top-level export clues, got: ${JSON.stringify(allTopExps)}`);
+});
+
+test('Harness-9: buildArchitectResponseSchema enforces dynamic ext + minItems: 2, and runModuleArchitect runs 1-shot corrective validation retry', async () => {
+  // 1. Dynamic schema enforces `^src/.*\\.<ext>$` and `minItems: 2` on `split.*.groups`.
+  const mjsSchema = buildArchitectResponseSchema('.mjs');
+  assert.equal(mjsSchema.properties.rename.additionalProperties.properties.path.pattern, '^src/.*\\.mjs$');
+  assert.equal(mjsSchema.properties.split.items.properties.groups.minItems, 2);
+  assert.equal(mjsSchema.properties.split.items.properties.groups.items.properties.path.pattern, '^src/.*\\.mjs$');
+  const tsxSchema = buildArchitectResponseSchema('.tsx');
+  assert.equal(tsxSchema.properties.rename.additionalProperties.properties.path.pattern, '^src/.*\\.tsx$');
+
+  const mods = [
+    { id: 'mod_0', path: 'src/part-1.mjs', unitIds: ['u_a', 'u_b'], exports: ['parseCsv'], strings: ['csv'] },
+    { id: 'mod_1', path: 'src/part-2.mjs', unitIds: ['u_c', 'u_d'], exports: ['renderTable'], strings: ['table'] },
+  ];
+
+  // 2. validateArchitectPlan flags 1-group split, unknown mod_id, unknown unit_id, and wrong extension.
+  const badPlan = {
+    rename: {
+      mod_0: { path: 'src/csv/parser.js', summary: 'CSV parser.' },
+      mod_99: { path: 'src/ghost.mjs', summary: 'Ghost.' },
+    },
+    merge: [],
+    split: [{
+      mod_id: 'mod_1',
+      groups: [{ path: 'src/ui/table.js', summary: 'Table view.', unit_ids: ['u2', 'u_missing'] }],
+    }],
+  };
+  const v = validateArchitectPlan(mods, badPlan, { ext: '.mjs' });
+  assert.ok(v.some((m) => m.includes('unknown mod_id "mod_99"')), `expected unknown mod_id violation, got ${JSON.stringify(v)}`);
+  assert.ok(v.some((m) => m.includes('does not end with ".mjs"')), `expected wrong ext violation, got ${JSON.stringify(v)}`);
+  assert.ok(v.some((m) => m.includes('1 group(s)')), `expected <2 groups violation, got ${JSON.stringify(v)}`);
+  assert.ok(v.some((m) => m.includes('unknown unit_id "u_missing"')), `expected unknown unit_id violation, got ${JSON.stringify(v)}`);
+
+  // 3. runModuleArchitect triggers a 1-shot corrective retry naming the exact violation(s) and passes dynamic schema.
+  let calls = 0;
+  let sawViolationPrompt = '';
+  let sawSchemaPattern = '';
+  const retryClient = {
+    async sampleJson({ messages, jsonSchema }) {
+      calls += 1;
+      sawSchemaPattern = jsonSchema?.properties?.rename?.additionalProperties?.properties?.path?.pattern || '';
+      if (calls === 1) {
+        return [{ parsed: badPlan, raw: JSON.stringify(badPlan) }];
+      }
+      sawViolationPrompt = messages[messages.length - 1].content;
+      return [{
+        parsed: {
+          rename: {
+            mod_0: { path: 'src/csv/parser.mjs', summary: 'Parses CSV rows.' },
+            mod_1: { path: 'src/ui/table-view.mjs', summary: 'Renders the ledger table.' },
+          },
+          merge: [],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const out = await runModuleArchitect(retryClient, mods, { filename: 'dist/app.mjs', ext: '.mjs' });
+  assert.equal(calls, 2, 'expected exactly 1 corrective validation retry');
+  assert.equal(sawSchemaPattern, '^src/.*\\.mjs$');
+  assert.match(sawViolationPrompt, /unknown mod_id "mod_99"/);
+  assert.match(sawViolationPrompt, /does not end with "\.mjs"/);
+  assert.match(sawViolationPrompt, /1 group\(s\)/);
+  assert.equal(out.applied, true);
+  assert.equal(out.modules.length, 2);
+  assert.equal(out.modules[0].path, 'src/csv/parser.mjs');
+  assert.equal(out.modules[1].path, 'src/ui/table-view.mjs');
+
+  // 4. If the retry still violates, safely fall back to applyArchitectPlan sanitization without extra retries.
+  let fallbackCalls = 0;
+  const stubbornClient = {
+    async sampleJson() {
+      fallbackCalls += 1;
+      return [{
+        parsed: {
+          rename: { mod_0: { path: 'src/csv/parser.ts', summary: 'CSV parser.' } },
+          merge: [],
+          split: [{ mod_id: 'mod_1', groups: [{ path: 'src/ui/table.ts', summary: 'Table.', unit_ids: ['u2', 'u3'] }] }],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const fbOut = await runModuleArchitect(stubbornClient, mods, { filename: 'dist/app.mjs', ext: '.mjs' });
+  assert.equal(fallbackCalls, 2, 'must cap corrective validation retry at 1 shot');
+  assert.equal(fbOut.applied, true);
+  assert.ok(fbOut.modules.every((m) => m.path.endsWith('.mjs')), `expected safe fallback sanitization to .mjs, got ${fbOut.modules.map((m) => m.path)}`);
 });

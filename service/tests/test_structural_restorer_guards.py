@@ -639,6 +639,114 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         r_no_rep.restore_asset(eight_var_code, filename="score.js")
         self.assertEqual(no_rep_calls["n"], 1)
 
+    def test_harness9_cap40_alias_pass2_ratchet_and_consumer_context(self) -> None:
+        # (1) Cap 40 + rank-2 Vue component alias (`_ -> ClipboardIcon`)
+        locs = [chr(97 + (idx // 26)) + chr(97 + (idx % 26)) for idx in range(30)]
+        imp_specs = ", ".join(f"e{idx} as {loc}" for idx, loc in enumerate(locs))
+        body_calls = " + ".join(f"{loc}(x)" for loc in locs)
+        cap_code = "\n".join([
+            f'import {{ {imp_specs}, g as _ }} from "./index-Ab12Cd34.js";',
+            f"var D = {{ components: {{ ClipboardIcon: _ }}, methods: {{ run(x) {{ return {body_calls}; }} }} }};",
+            "export default D;",
+        ])
+
+        class _NoopClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                return [{"parsed": {"units": {}, "callee_hints": {}, "property_names": {}, "type_names": {}}, "tokens": 20, "prompt_tokens": 20}]
+
+        r_cap = StructuralRestorer(_NoopClient(), max_repairs=0, max_revisits=1)
+        cap_ctx = r_cap.recover_asset(cap_code, filename="Widget-Ab12Cd34.js")
+        self.assertTrue(cap_ctx["ok"])
+        ext_counts = [len(pk.get("external_callees_to_name") or []) for pk in (cap_ctx.get("packs_by_cid") or {}).values()]
+        self.assertGreater(max(ext_counts or [0]), 24)
+        clip_rename = (cap_ctx.get("symbol_renames_map") or {}).get("imp|_") or {}
+        self.assertEqual(clip_rename.get("to"), "ClipboardIcon")
+        self.assertEqual(clip_rename.get("rank"), 2)
+
+        # (2) + (3) Multi-chunk ESM Pass-2 ratchet/merge, rank-3 esmSyncRenames, and consumer->provider context
+        esm_main = "\n".join([
+            'import { a as l, b as d } from "./chunk-FX123456.js";',
+            "function i(r, t = 2.5) {",
+            "  return r.map(e => {",
+            "    let c = l(e.bookAmount, e.currencyCode);",
+            "    let n = l(e.bankAmount, e.currencyCode);",
+            "    let s = Number((n - c).toFixed(2));",
+            "    let a = Math.abs(s) <= t;",
+            "    return { ...e, bookUsd: c, bankUsd: n, varianceUsd: s, matched: a };",
+            "  });",
+            "}",
+            'console.log(d(i([{ bookAmount: 10, bankAmount: 11, currencyCode: "EUR" }])[0].varianceUsd));',
+        ])
+        esm_chunk = "\n".join([
+            "var r = { USD: 1, EUR: 1.085 };",
+            'function o(t, e) { let n = r[String(e || "USD").toUpperCase()] || 1; return Number((Number(t || 0) * n).toFixed(2)); }',
+            'function s(t) { return "$" + Math.abs(t).toFixed(2); }',
+            "export { o as a, s as b };",
+        ])
+        flags = {"provider_saw": False, "pass2_ran": False}
+
+        class _EsmClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                msgs = kwargs.get("messages") or []
+                user = str(msgs[1].get("content") or "") if len(msgs) > 1 else ""
+                if "### Unit `chunk-FX123456.js::" in user:
+                    if "consumer_to_provider" in user and "reconcileEntries" in user:
+                        flags["provider_saw"] = True
+                    return [{
+                        "parsed": {
+                            "units": {
+                                "o": {"restored_name": "convertToUsd", "renames": {"t": "amount", "e": "currencyCode", "n": "fxRate"}},
+                                "s": {"restored_name": "formatUsd", "renames": {"t": "amountUsd"}},
+                                "__top_0": {"renames": {"r": "exchangeRates"}},
+                            },
+                            "property_names": {}, "callee_hints": {}, "type_names": {},
+                        },
+                        "tokens": 50, "prompt_tokens": 50,
+                    }]
+                if "provider_to_consumer" in user:
+                    flags["pass2_ran"] = True
+                    return [{
+                        "parsed": {
+                            "units": {
+                                "i": {"restored_name": "reconcileLedgerEntries", "renames": {}},
+                            },
+                            "property_names": {}, "callee_hints": {}, "type_names": {},
+                        },
+                        "tokens": 40, "prompt_tokens": 40,
+                    }]
+                return [{
+                    "parsed": {
+                        "units": {
+                            "i": {
+                                "restored_name": "reconcileEntries",
+                                "renames": {"r": "entries", "t": "toleranceUsd", "e": "entry", "c": "bookUsd", "n": "bankUsd", "s": "varianceUsd", "a": "withinTolerance"},
+                            }
+                        },
+                        "callee_hints": {"l": "wrongGuessA", "d": "wrongGuessB"},
+                        "property_names": {}, "type_names": {},
+                    },
+                    "tokens": 60, "prompt_tokens": 60,
+                }]
+
+        r_esm = StructuralRestorer(_EsmClient(), max_repairs=0, max_revisits=1, cluster_mode="rename_manifest")
+        esm_res = r_esm.restore_app([
+            {"filename": "main.js", "code": esm_main},
+            {"filename": "chunk-FX123456.js", "code": esm_chunk},
+        ])
+        self.assertTrue(esm_res[0]["ok"])
+        self.assertTrue(esm_res[1]["ok"])
+        self.assertTrue(flags["provider_saw"])
+        self.assertTrue(flags["pass2_ran"])
+        self.assertIn("function reconcileLedgerEntries(", esm_res[0]["code"])
+        for kept in ("entries", "toleranceUsd", "entry", "bookUsd", "bankUsd", "varianceUsd", "withinTolerance"):
+            self.assertIn(kept, esm_res[0]["code"])
+        self.assertIn("convertToUsd", esm_res[0]["code"])
+        self.assertIn("formatUsd", esm_res[0]["code"])
+
 
 if __name__ == "__main__":
     unittest.main()

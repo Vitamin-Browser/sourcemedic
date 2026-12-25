@@ -586,6 +586,7 @@ export class StructuralRestorer {
     const appDomTriggersByFileUid = new Map();
     const appKnownProps = D();
     const appInboxNotes = [];
+    const appConsumerInboxByFile = new Map();
     const linksByConsumer = new Map();
     for (const lk of esLinks) mapSetdefault(linksByConsumer, pyInt(lk.consumer_file), []).push(lk);
     const declFilesByGlobal = D();
@@ -596,6 +597,7 @@ export class StructuralRestorer {
 
     const recoverOne = async (i) => {
       const a = assets[i];
+      const mergedInbox = [...appInboxNotes.slice(-6), ...(appConsumerInboxByFile.get(i) || []).slice(-4)].slice(-8);
       return [i, await this.recoverAsset(a.code, {
         filename: or(own(a, 'filename'), 'app.js'),
         page,
@@ -616,7 +618,7 @@ export class StructuralRestorer {
         crossFileProviderPreviews: i < providerPreviewsByFile.length ? providerPreviewsByFile[i] : null,
         crossFileDomTriggers: appDomTriggersByFile.get(i) ?? null,
         crossFileDomTriggersByUid: appDomTriggersByFileUid.get(i) ?? null,
-        externalInbox: appInboxNotes.slice(-6),
+        externalInbox: mergedInbox,
       })];
     };
 
@@ -691,6 +693,105 @@ export class StructuralRestorer {
             }
           }
         }
+        // 6. Propagate concise consumer->provider domain & import usage clues into linked shared/provider chunks.
+        const consumerLinks = linksByConsumer.get(i) || [];
+        if (consumerLinks.length) {
+          const byProv = new Map();
+          for (const lk of consumerLinks) {
+            const provFi = pyInt(lk.provider_file);
+            if (provFi !== i) mapSetdefault(byProv, provFi, []).push(lk);
+          }
+          if (byProv.size) {
+            const WP_RUNTIME_NOISE = new Set([
+              '__webpack_exports__', '__webpack_module_cache__', '__webpack_modules__', '__webpack_require__',
+              'chunkLoadingGlobal', 'deferred', 'deferredModules', 'checkDeferredModules', 'installedChunks',
+              'webpackJsonpCallback', 'webpackModules', 'webpackModuleCache', 'webpackRequire',
+              'hasOwnProp', 'defineExports',
+            ]);
+            const isDomainSym = (rn) => pyLen(rn) >= 3 && !isMinifiedOrObf(rn) && !WP_RUNTIME_NOISE.has(rn) && !rn.startsWith('__webpack_');
+            const symSet = new Set();
+            for (const rec of Object.values(dictOr(c.unit_known))) {
+              const rn = pyStrip(strOrEmpty(own(dictOr(rec), 'restored_name')));
+              if (isDomainSym(rn)) symSet.add(rn);
+            }
+            for (const rec of Object.values(dictOr(c.discovered_symbols))) {
+              const rn = pyStrip(strOrEmpty(own(dictOr(rec), 'restored_name')));
+              if (isDomainSym(rn)) symSet.add(rn);
+            }
+            const consumerSymbols = pySorted(symSet).slice(0, 8);
+            const consumerModules = [];
+            for (const m of listOr(own(dictOr(c.assemble), 'modules'))) {
+              const mSum = pyStrip(strOrEmpty(own(dictOr(m), 'summary')));
+              const mPath = pyStrip(strOrEmpty(own(dictOr(m), 'path')));
+              if (mSum && mPath && consumerModules.length < 3) {
+                consumerModules.push({ path: mPath, summary: mSum.slice(0, 100) });
+              }
+            }
+            const cHints = dictOr(c.discovered_callee_hints);
+            const cPacks = dictOr(c.packs_by_cid);
+            const cUnitKnown = dictOr(c.unit_known);
+            for (const provFi of [...byProv.keys()].sort((a, b) => a - b)) {
+              const pLinks = byProv.get(provFi);
+              const importsUsed = [];
+              const seenImp = new Set();
+              const refSyms = new Set();
+              for (const lk of pLinks) {
+                const cLocal = strOrEmpty(own(lk, 'consumer_local'));
+                const cVar = strOrEmpty(own(lk, 'consumer_var'));
+                if (cLocal) refSyms.add(cLocal);
+                if (cVar) refSyms.add(cVar);
+                const sig = `${strOrEmpty(own(lk, 'exported'))}|${strOrEmpty(own(lk, 'provider_local'))}|${cLocal}|${strOrEmpty(own(lk, 'webpack_mod_id'))}`;
+                if (seenImp.has(sig) || importsUsed.length >= 8) continue;
+                seenImp.add(sig);
+                let nsHint = null;
+                if (cVar && has(cHints, cVar)) {
+                  const votes = listOr(cHints[cVar]);
+                  const cands = votes.map((v) => pyStrip(strOrEmpty(isDict(v) ? own(v, 'name') : v))).filter((n) => pyLen(n) >= 3 && IDENT_FULL_RE.test(n));
+                  if (cands.length) nsHint = cands[0];
+                }
+                importsUsed.push({
+                  exported: own(lk, 'exported') ?? null,
+                  provider_local: own(lk, 'provider_local') ?? null,
+                  imported_as: cLocal || null,
+                  ...(truthy(own(lk, 'provider_unit_id')) ? { provider_unit_id: lk.provider_unit_id } : {}),
+                  ...(truthy(own(lk, 'webpack_mod_id')) ? { webpack_mod_id: lk.webpack_mod_id } : {}),
+                  ...(nsHint ? { namespace_hint: nsHint } : {}),
+                });
+              }
+              const refPats = [...refSyms].map((s) => symbolPattern(s));
+              const consumerCallers = [];
+              const seenCallers = new Set();
+              for (const cid of pySorted(Object.keys(cPacks))) {
+                const pk = cPacks[cid];
+                for (const u of listOr(own(pk, 'units'))) {
+                  const uid = own(u, 'unit_id');
+                  const rec = dictOr(own(cUnitKnown, uid));
+                  const rn = pyStrip(strOrEmpty(own(rec, 'restored_name')));
+                  if (!isDomainSym(rn) || seenCallers.has(rn)) continue;
+                  const outer = new Set(listOr(own(dictOr(own(u, 'identifiers')), 'outer_refs')));
+                  const codeStr = strOrEmpty(own(u, 'code'));
+                  const touches = [...refSyms].some((s) => outer.has(s)) || refPats.some((pat) => pat.test(codeStr));
+                  if (!touches) continue;
+                  seenCallers.add(rn);
+                  const sum = pyStrip(strOrEmpty(own(rec, 'summary')));
+                  consumerCallers.push({ unit: rn, ...(sum ? { summary: sum.slice(0, 100) } : {}) });
+                  if (consumerCallers.length >= 4) break;
+                }
+                if (consumerCallers.length >= 4) break;
+              }
+              if (consumerSymbols.length || consumerModules.length || consumerCallers.length || importsUsed.length) {
+                mapSetdefault(appConsumerInboxByFile, provFi, []).push({
+                  direction: 'consumer_to_provider',
+                  from_file: fname,
+                  ...(consumerSymbols.length ? { consumer_symbols: consumerSymbols } : {}),
+                  ...(consumerModules.length ? { consumer_modules: consumerModules } : {}),
+                  ...(consumerCallers.length ? { consumer_callers: consumerCallers } : {}),
+                  ...(importsUsed.length ? { imports_used: importsUsed } : {}),
+                });
+              }
+            }
+          }
+        }
       }
     }
 
@@ -741,13 +842,13 @@ export class StructuralRestorer {
           }
         }
 
-        // 1) Synchronize mangled ESM import local bindings from verified provider names.
+        // 1) Synchronize mangled ESM import local bindings from verified provider names (rank 3 beats Wave-1 guesses).
         if (truthy(esmSyncRenames)) {
           const symMap = cCtx.symbol_renames_map;
           if (isDict(symMap)) {
             for (const [origImp, syncName] of Object.entries(esmSyncRenames)) {
               const key = `imp_sync|${origImp}`;
-              put(symMap, key, { key, unit: null, from: origImp, to: syncName, rank: 2 });
+              put(symMap, key, { key, unit: null, from: origImp, to: syncName, rank: 3 });
             }
             cCtx.assemble.symbol_renames = Object.values(symMap);
           }
@@ -973,8 +1074,33 @@ export class StructuralRestorer {
         const cand = or(own(got, uid), own(got, u.emitted_name));
         if (cand === null || cand === undefined) continue;
         const origCode = or(own(dictOr(own(unitSpans, uid)), 'code'), or(own(u, 'code'), ''));
-        const newA = await this._assess(u, origCode, cand, { renamableKeys });
         const oldA = or(own(unitResults, uid), {});
+        let assessCand = cand;
+        if (cMode === 'rename_manifest' && isDict(cand)) {
+          const priorOwn = dictOr(own(oldA, 'own_renames'));
+          const priorLocals = dictOr(own(oldA, 'local_renames'));
+          const priorRenames = D(priorOwn, priorLocals);
+          if (truthy(priorRenames)) {
+            const emittedNm = strOrEmpty(own(u, 'emitted_name'));
+            const hasNewRestored = truthy(own(cand, 'restored_name'));
+            const curRenames = D(dictOr(own(cand, 'renames')));
+            for (const [pk, pv] of Object.entries(priorRenames)) {
+              if (!truthy(own(curRenames, pk)) && !(pk === emittedNm && hasNewRestored)) put(curRenames, pk, pv);
+            }
+            const priorRestored = emittedNm ? own(priorOwn, emittedNm) : null;
+            const merged = { ...cand, renames: curRenames };
+            if (!hasNewRestored && truthy(priorRestored)) merged.restored_name = priorRestored;
+            assessCand = merged;
+          }
+        }
+        let newA = await this._assess(u, origCode, assessCand, { renamableKeys });
+        if (assessCand !== cand && rankOf(tierOf(newA)) < rankOf('proven')) {
+          const rawA = await this._assess(u, origCode, cand, { renamableKeys });
+          if (rankOf(tierOf(rawA)) > rankOf(tierOf(newA))
+              || (rankOf(tierOf(rawA)) === rankOf(tierOf(newA)) && renameCount(rawA) > renameCount(newA))) {
+            newA = rawA;
+          }
+        }
         const newT = tierOf(newA);
         const oldT = tierOf(oldA);
         if (rankOf(newT) < rankOf(oldT)) continue;
@@ -986,6 +1112,7 @@ export class StructuralRestorer {
             code: newA.code,
             verified_code: newA.verified_code,
             tier: newT,
+            summary: own(newA, 'summary') ?? own(oldA, 'summary') ?? null,
             proof: own(newA, 'proof') ?? null,
             own_renames: or(own(newA, 'own_renames'), {}),
             local_renames: or(own(newA, 'local_renames'), {}),
@@ -1361,7 +1488,7 @@ export class StructuralRestorer {
             const [b0, b1, b2] = keyOf(y);
             return (a0 - b0) || (a1 - b1) || (a2 - b2) || pyCmp(x, y);
           });
-          for (const r of clusterRefs.slice(0, 24)) {
+          for (const r of clusterRefs.slice(0, 40)) {
             const im = mangledImpByLocal[r];
             const item = { emitted: r, imported_from: own(im, 'source') ?? null };
             if (truthy(own(im, 'clean_stem'))) item.clean_stem = im.clean_stem;
@@ -1370,7 +1497,7 @@ export class StructuralRestorer {
             existingExt.push(item);
           }
         }
-        if (existingExt.length) pk.external_callees_to_name = existingExt.slice(0, 24);
+        if (existingExt.length) pk.external_callees_to_name = existingExt.slice(0, 40);
       }
     }
 
@@ -1503,8 +1630,16 @@ export class StructuralRestorer {
       const tier = tierOf(a);
       const rank = rankOf(tier);
       const prev = own(unitResults, uid);
-      if (prev === undefined || rank >= rankOf(prev.tier)) {
-        put(unitResults, uid, { code: a.code, verified_code: or(own(a, 'verified_code'), a.code), tier, summary: own(a, 'summary') ?? null });
+      const prevRank = prev === undefined ? -1 : rankOf(prev.tier);
+      if (prev === undefined || rank > prevRank || (rank === prevRank && renameCount(a) >= renameCount(prev))) {
+        put(unitResults, uid, {
+          code: a.code,
+          verified_code: or(own(a, 'verified_code'), a.code),
+          tier,
+          summary: own(a, 'summary') ?? own(dictOr(prev), 'summary') ?? null,
+          own_renames: D(dictOr(own(a, 'own_renames'))),
+          local_renames: D(dictOr(own(a, 'local_renames'))),
+        });
       }
       inc(stats, `units_${tier}`);
       put(unitOutcomes, uid, {
@@ -2386,11 +2521,12 @@ export class StructuralRestorer {
           targetRank = 2;
         }
       }
-      if (!targetName && truthy(own(impMeta, 'idiom_hint'))) {
+      const idiomRank = pyInt(or(own(impMeta, 'idiom_rank'), 1));
+      if (truthy(own(impMeta, 'idiom_hint'))) {
         const ih = pyStrip(pyStr(impMeta.idiom_hint));
-        if (pyLen(ih) >= 3 && ih !== local && IDENT_FULL_RE.test(ih)) {
+        if (pyLen(ih) >= 3 && ih !== local && IDENT_FULL_RE.test(ih) && (!targetName || idiomRank >= 2)) {
           targetName = ih;
-          targetRank = 1;
+          targetRank = Math.max(1, idiomRank);
         }
       }
       if (!targetName && truthy(own(impMeta, 'single_from_chunk')) && truthy(own(impMeta, 'clean_stem'))) {
