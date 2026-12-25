@@ -394,9 +394,8 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
     def test_inline_prop_collision_and_distinct_family_missing_guard(self):
         prop_guard_code = "\n".join([
             "function a(x) { const o = { k: x }; return o.k + 1; }",
-            "function b(y) { const p = { k: y }; return p.k * 2; }",
-            'const takenTag = "status";',
-            "console.log(a(1), b(2), takenTag);",
+            "function b(y) { const p = { k: y, status: 1 }; return p.k * 2 + p.status; }",
+            "console.log(a(1), b(2));",
         ])
         seen_prompts: list[str] = []
 
@@ -407,7 +406,7 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
                     "parsed": {
                         "units": {
                             "a": {"restored_name": "incItem", "code": "function incItem(val) { const rec = { status: val }; return rec.status + 1; }"},
-                            "b": {"restored_name": "dblItem", "code": "function dblItem(val) { const rec = { k: val }; return rec.k * 2; }"},
+                            "b": {"restored_name": "dblItem", "code": "function dblItem(val) { const rec = { k: val, status: 1 }; return rec.k * 2 + rec.status; }"},
                         }
                     },
                     "tokens": 100,

@@ -314,9 +314,8 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   {
     const propGuardCode = [
       'function a(x) { const o = { k: x }; return o.k + 1; }',
-      'function b(y) { const p = { k: y }; return p.k * 2; }',
-      'const takenTag = "status";',
-      'console.log(a(1), b(2), takenTag);',
+      'function b(y) { const p = { k: y, status: 1 }; return p.k * 2 + p.status; }',
+      'console.log(a(1), b(2));',
     ].join('\n');
     const propPrompts = [];
     const propClient = {
@@ -330,7 +329,7 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
             parsed: {
               units: {
                 a: { restored_name: 'incItem', code: 'function incItem(val) { const rec = { status: val }; return rec.status + 1; }' },
-                b: { restored_name: 'dblItem', code: 'function dblItem(val) { const rec = { k: val }; return rec.k * 2; }' },
+                b: { restored_name: 'dblItem', code: 'function dblItem(val) { const rec = { k: val, status: 1 }; return rec.k * 2 + rec.status; }' },
               },
             },
             tokens: 100,
