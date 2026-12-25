@@ -108,25 +108,40 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   const capped = [];
   const uncapped = [];
   let cappedNodes = 0;
+  // Nodes where an escaped non-namespace local object collapsed to TOP (so loads from them can
+  // still yield a local `inField` function that became TOP).
+  const escapedLocalNodes = new Set();
   const add = (n, v) => {
     if (!SINGLETONS.has(v) && !v.native && !v.moduleFactory) {
-      if (widened || capped[n]) { escapeValue(v); v = v.prim ? PRIM : TOP; }
-      else if (pts[n].size >= cap && !uncapped[n]) {
+      if (widened || capped[n]) {
+        if (v.fn || v.cls) v.inField = true;
+        escapeValue(v);
+        v = v.prim ? PRIM : TOP;
+      } else if (pts[n].size >= cap && !uncapped[n]) {
         capped[n] = true;
         cappedNodes++;
-        for (const x of pts[n]) if (!SINGLETONS.has(x) && !x.native && !x.moduleFactory) escapeValue(x);
+        for (const x of pts[n]) if (!SINGLETONS.has(x) && !x.native && !x.moduleFactory) {
+          if (x.fn || x.cls) x.inField = true;
+          escapeValue(x);
+        }
+        if (v.fn || v.cls) v.inField = true;
         escapeValue(v);
         v = v.prim ? PRIM : TOP;
       }
     }
     if (isObj(v) && fieldNodes[n]) {
-      if (v.fn || v.cls) v.inField = true;
+      // Omit synthetic ESM export namespaces from `inField` (matching `rename_hazards.mjs`):
+      // exporting a function does not store it on a mutable local data container.
+      if ((v.fn || v.cls) && !fieldOwner[n]?.namespace) v.inField = true;
       // The objects a function is stored on: where `this.m()` inside it finds `m`.
       if (v.fn && fieldOwner[n]) addHome(v, fieldOwner[n]);
     }
     // An escaped object is the outside's to change: from here on it flows as an external value.
     // (Its functions escape with it; see `nameObservedFunctions` for what that hides.)
-    if (isObj(v) && v.escaped && !v.paramNodes && !v.cls) v = TOP;
+    if (isObj(v) && v.escaped && !v.paramNodes && !v.cls) {
+      if (!v.namespace) escapedLocalNodes.add(n);
+      v = TOP;
+    }
     if (pts[n].has(v)) return;
     pts[n].add(v);
     work.push(n, v); // pairs, flat
@@ -340,7 +355,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     while (work.length) {
       let v = work.pop();
       const n = work.pop();
-      if (isObj(v) && v.escaped && !v.paramNodes && !v.cls) { add(n, TOP); v = TOP; }
+      if (isObj(v) && v.escaped && !v.paramNodes && !v.cls) {
+        if (!v.namespace) escapedLocalNodes.add(n);
+        add(n, TOP);
+        v = TOP;
+      }
       // Past the budget, widen (what remains is bounded by the size of the graph); should even that
       // run away, give up.
       if (++steps > budget) widened = true;
@@ -2532,13 +2551,61 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
 
   // ---- queries ----------------------------------------------------------------------------------
   const functionsAt = (n) => [...pts[n]].filter((v) => isObj(v) && (v.fn || v.cls));
+  // Track which nodes can hold an escaped non-namespace local object (which collapses to TOP),
+  // and which nodes receive values loaded from a field of such an object (or from a capped node).
+  // Arbitrary external data reads like `space.name` carry TOP without `fromEscapedField` and must
+  // not taint unrelated escaped functions, whereas reads on a field of an escaped local container
+  // (`var o={f:fn}; send(o); o.f.name`) still observe escaped `inField` functions soundly.
+  const holdsEscapedLocal = new Uint8Array(nextNode);
+  const fromEscapedField = new Uint8Array(nextNode);
+  const escQ = [];
+  const fieldQ = [];
+  const markHoldsEscaped = (n) => {
+    if (n >= 0 && n < nextNode && !holdsEscapedLocal[n]) { holdsEscapedLocal[n] = 1; escQ.push(n); }
+  };
+  const markFromEscapedField = (n) => {
+    if (n >= 0 && n < nextNode && !fromEscapedField[n]) { fromEscapedField[n] = 1; fieldQ.push(n); }
+  };
+  for (const n of escapedLocalNodes) markHoldsEscaped(n);
+  for (let n = 0; n < nextNode; n++) {
+    if (capped[n]) markFromEscapedField(n);
+    for (const v of pts[n]) {
+      if (isObj(v) && v.escaped && !v.paramNodes && !v.cls && !v.namespace) {
+        markHoldsEscaped(n);
+        break;
+      }
+    }
+  }
+  while (escQ.length) {
+    const n = escQ.pop();
+    for (const to of succ[n] || []) markHoldsEscaped(to);
+    for (const { dst } of loads[n] || []) {
+      markHoldsEscaped(dst);
+      markFromEscapedField(dst);
+    }
+    for (const dstAlloc of copies[n] || []) {
+      const qField = dstAlloc.fields.get('?');
+      if (qField !== undefined) {
+        markHoldsEscaped(qField);
+        markFromEscapedField(qField);
+      }
+    }
+  }
+  while (fieldQ.length) {
+    const n = fieldQ.pop();
+    for (const to of succ[n] || []) markFromEscapedField(to);
+    for (const { dst } of loads[n] || []) markFromEscapedField(dst);
+  }
   // An escaped object flows as TOP, so a function read back out of one arrives as TOP: where a
-  // `.name` read sees TOP, every escaped function that sat in a field may be it. (Widened values
-  // all arrive as TOP.) Source text is followed only through the flow: a function the outside
-  // hands back is assumed not to be converted to text here.
+  // `.name` read sees TOP coming from an escaped local object's field (or widening/capping), every
+  // escaped function that sat in a field may be it. Source text is followed only through the flow:
+  // a function the outside hands back is assumed not to be converted to text here.
   const observed = (reads, topRule) => {
     const out = new Set(reads.flatMap(functionsAt).map((a) => a.node));
-    if ((topRule || widened) && reads.some((n) => pts[n].has(TOP))) {
+    const topHit = widened
+      ? reads.some((n) => pts[n].has(TOP))
+      : topRule && reads.some((n) => pts[n].has(TOP) && fromEscapedField[n]);
+    if (topHit) {
       for (const a of allocs) if ((a.fn || a.cls) && a.escaped && (a.inField || widened) && a.node) out.add(a.node);
     }
     return out;

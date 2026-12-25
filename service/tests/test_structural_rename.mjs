@@ -1124,3 +1124,70 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
 
   console.log('PASS Harness-6: manifest sloppy/protected skip, multi-binding top restored_name fallback, and 96 outer_refs cap');
 }
+
+{
+  // Harness-8:
+  // 1) `bindingHint` uses first assignment (`constantViolations`) for hoisted uninitialized vars
+  //    in the same unit, and `structural-prepare` backfills cross-statement `top_binding` hints
+  //    (respecting lexical scope so inner shadowed vars never collide) + recovers top-level setup
+  //    statements assigning to hoisted minified vars.
+  const sameUnitHoisted = 'var e, n; e = document.getElementById("search"); n = document.getElementById("sort");';
+  const sameIds = extractUnitIdentifiers(sameUnitHoisted);
+  const byIdSame = Object.fromEntries(sameIds.ordered_bindings.map((b) => [b.id, b.hint]));
+  assert.equal(byIdSame.e, 'e = document.getElementById("search")');
+  assert.equal(byIdSame.n, 'n = document.getElementById("sort")');
+
+  const { dispatch } = await import('../src/ast_rpc_daemon.mjs');
+  const swcHoisted = [
+    '!function(){',
+    '  var e, r, n, c = { sortField: "title" };',
+    '  function d() { var e = 1, r = 2, n = 3; return e + r + n; }',
+    '  function y(t) { c.sortField = t; d(); }',
+    '  if (e = document.getElementById("table-search")) { e.addEventListener("input", function(t) { c.q = t.target.value; }); }',
+    '  if (r = document.getElementById("sort-title-btn")) { r.addEventListener("click", function() { return y("title"); }); }',
+    '  if (n = document.getElementById("sort-qty-btn")) { n.addEventListener("click", function() { return y("qty"); }); }',
+    '  d();',
+    '}();',
+  ].join('\n');
+  const prepSwc = await dispatch('structural-prepare', { code: swcHoisted, filename: 'dispensary.js' });
+  const topUnits = prepSwc.cluster_packs.flatMap((p) => p.units || []).filter((u) => u.unit_id.includes('__top_'));
+  const top0 = topUnits.find((u) => u.unit_id.includes('__top_0'));
+  const top1 = topUnits.find((u) => u.unit_id.includes('__top_1'));
+  assert.ok(top0 && top1, `expected __top_0 and __top_1 units, got ${topUnits.map((u) => u.unit_id)}`);
+  const topHints = Object.fromEntries((top0.identifiers?.ordered_bindings || []).map((b) => [b.id, b.hint]));
+  assert.equal(topHints.e, 'e = document.getElementById("table-search")');
+  assert.equal(topHints.r, 'r = document.getElementById("sort-title-btn")');
+  assert.equal(topHints.n, 'n = document.getElementById("sort-qty-btn")');
+  assert.ok(top1.code.includes('sort-title-btn') && top1.code.includes('sort-qty-btn'),
+    `expected setup statements for r and n recovered in __top_1: ${top1.code}`);
+
+  // 2) TS `#private` WeakMap hoisted vars get file-wide init + usage hints & setup recovery.
+  const tsPrivateCode = [
+    'var t, e;',
+    'function pAdd(o, m, v) { m.set(o, v); }',
+    'function makeVault(x) { var o = {}; pAdd(o, t, x); pAdd(o, e, "ready"); return o; }',
+    't = new WeakMap();',
+    'e = new WeakMap();',
+    'console.log(makeVault(42));',
+  ].join('\n');
+  const prepTs = await dispatch('structural-prepare', { code: tsPrivateCode, filename: 'vault.js' });
+  const tsTops = prepTs.cluster_packs.flatMap((p) => p.units || []).filter((u) => u.unit_id.includes('__top_'));
+  const tsDeclUnit = tsTops.find((u) => u.identifiers?.ordered_bindings?.some((b) => b.id === 't' && b.kind === 'top_binding'));
+  assert.ok(tsDeclUnit, 'expected __top_ declaration unit for hoisted WeakMaps');
+  const tsHints = Object.fromEntries(tsDeclUnit.identifiers.ordered_bindings.map((b) => [b.id, b.hint]));
+  assert.ok(tsHints.t.includes('new WeakMap') && tsHints.t.includes('pAdd(o, t, x)'),
+    `expected enriched WeakMap hint for t, got: ${tsHints.t}`);
+  assert.ok(tsHints.e.includes('new WeakMap') && tsHints.e.includes('pAdd(o, e, "ready")'),
+    `expected enriched WeakMap hint for e, got: ${tsHints.e}`);
+  assert.ok(tsTops.some((u) => u.code.includes('t = new WeakMap()')),
+    'expected WeakMap assignment setup statement recovered in __top_ unit');
+
+  // 3) Zero-arg, zero-local function unit still populates `u.identifiers` via `ids.own`.
+  const zeroArgCode = 'function k() { return 42; }\nconsole.log(k());';
+  const prepZero = await dispatch('structural-prepare', { code: zeroArgCode, filename: 'zero.js' });
+  const kUnit = prepZero.cluster_packs.flatMap((p) => p.units || []).find((u) => u.emitted_name === 'k');
+  assert.ok(kUnit?.identifiers, 'expected u.identifiers populated for zero-arg/zero-local unit k');
+  assert.equal(kUnit.identifiers.own, 'k');
+
+  console.log('PASS Harness-8: cross-statement top_binding hints, hoisted setup recovery, and zero-arg u.identifiers');
+}

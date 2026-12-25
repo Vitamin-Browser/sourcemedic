@@ -2114,6 +2114,15 @@ export function extractUnitIdentifiers(origCode) {
     if (bp?.isFunctionDeclaration() && bp.node.id) {
       return `function ${name}(${(bp.node.params || []).map(p => clipSnippet(p)).join(', ')})`;
     }
+    // For hoisted uninitialized vars (`var e; ... e = ...`), prefer the first assignment site.
+    if (bp?.isVariableDeclarator() && !bp.node.init && b.constantViolations?.length) {
+      const cv = b.constantViolations.find((v) => !v.isVariableDeclarator() || v.node.init);
+      if (cv) {
+        const cvNode = cv.isIdentifier() && cv.parentPath?.isAssignmentExpression() ? cv.parentPath.node : cv.node;
+        const txt = clipSnippet(cvNode);
+        if (txt) return txt;
+      }
+    }
     // For params / catch / loop vars, grab the first reference's enclosing expression/statement.
     const ref = b.referencePaths?.[0];
     if (ref) {
@@ -2204,6 +2213,117 @@ export function extractUnitIdentifiers(origCode) {
     outer_refs: outerRefs.slice(0, 96),
     ordered_bindings: orderedBindings,
   };
+}
+
+/**
+ * Backfill empty `top_binding` hints (e.g. SWC/esbuild hoisted `var e, r, n;` or TS `#private`
+ * WeakMaps `var t, e;`) from the file-wide first assignment / call / initialization site in
+ * `liftedCode`, using Babel's exact scoped bindings so shadowed inner locals never collide.
+ */
+export function backfillTopBindingHints(liftedCode, clusterPacks, unitSpans = {}) {
+  if (!liftedCode || !Array.isArray(clusterPacks) || !clusterPacks.length) return;
+  const targets = [];
+  for (const pack of clusterPacks) {
+    for (const u of pack?.units || []) {
+      const obs = u?.identifiers?.ordered_bindings;
+      if (!Array.isArray(obs) || !obs.length) continue;
+      const sp = unitSpans[u.unit_id];
+      if (!sp || !Number.isInteger(sp.start) || !Number.isInteger(sp.end)) continue;
+      const emptyTops = obs.filter((b) => b && b.kind === 'top_binding' && !b.hint && b.id);
+      if (emptyTops.length) targets.push({ span: sp, entries: emptyTops });
+    }
+  }
+  if (!targets.length) return;
+
+  let ast = null;
+  for (const sourceType of ['unambiguous', 'module', 'script']) {
+    try {
+      ast = parse(liftedCode, {
+        sourceType,
+        allowReturnOutsideFunction: true,
+        allowAwaitOutsideFunction: true,
+        plugins: ['jsx', 'typescript'],
+      });
+      break;
+    } catch { /* next */ }
+  }
+  if (!ast) return;
+
+  const clipFile = (node, maxLen = 72) => {
+    if (!node || node.start == null || node.end == null) return '';
+    const s = Math.max(0, node.start);
+    const e = Math.min(liftedCode.length, node.end);
+    return liftedCode.slice(s, e).replace(/\s+/g, ' ').trim().slice(0, maxLen);
+  };
+  const isGenericContainerInit = (txt) => (
+    /\bnew\s+(?:WeakMap|WeakSet|Map|Set)\s*\(\s*\)\s*$/.test(txt)
+    || /=\s*(?:\{\}|\[\])\s*$/.test(txt)
+  );
+  const firstRefSnippet = (b) => {
+    const refs = (b.referencePaths || [])
+      .filter((r) => r?.node && r.node.start != null)
+      .sort((a, c) => a.node.start - c.node.start);
+    for (const ref of refs) {
+      let cur = ref.parentPath;
+      while (cur && !cur.isStatement() && !cur.isCallExpression() && !cur.isBinaryExpression() && !cur.isMemberExpression()) {
+        cur = cur.parentPath;
+      }
+      if (cur?.isMemberExpression() && cur.parentPath && (cur.parentPath.isCallExpression() || cur.parentPath.isBinaryExpression() || cur.parentPath.isAssignmentExpression())) {
+        cur = cur.parentPath;
+      }
+      const txt = clipFile((cur || ref).node, 72);
+      if (txt) return txt;
+    }
+    return '';
+  };
+  const fileBindingHint = (b) => {
+    const cvs = (b.constantViolations || [])
+      .filter((v) => v?.node && v.node.start != null && (!v.isVariableDeclarator() || v.node.init))
+      .sort((a, c) => a.node.start - c.node.start);
+    let cvText = '';
+    for (const cv of cvs) {
+      const cvNode = cv.isIdentifier() && cv.parentPath?.isAssignmentExpression() ? cv.parentPath.node : cv.node;
+      const txt = clipFile(cvNode, 72);
+      if (txt) { cvText = txt; break; }
+    }
+    const refText = firstRefSnippet(b);
+    if (cvText) {
+      if (isGenericContainerInit(cvText) && refText && !cvText.includes(refText)) {
+        return `${cvText}; ${refText}`.slice(0, 96);
+      }
+      return cvText;
+    }
+    return refText;
+  };
+
+  // Collect every Babel binding whose declaration identifier sits within one of our target unit spans.
+  const seenScopes = new Set();
+  const hintsByTarget = new Map();
+  const inspectScope = (scope) => {
+    if (!scope || seenScopes.has(scope)) return;
+    seenScopes.add(scope);
+    for (const [bname, b] of Object.entries(scope.bindings || {})) {
+      const pos = b?.identifier?.start;
+      if (pos == null) continue;
+      for (const tgt of targets) {
+        if (pos < tgt.span.start || pos >= tgt.span.end) continue;
+        const entry = tgt.entries.find((e) => e.id === bname && !e.hint);
+        if (!entry) continue;
+        const key = `${tgt.span.start}:${bname}`;
+        if (hintsByTarget.has(key)) continue;
+        const hint = fileBindingHint(b);
+        if (hint) {
+          hintsByTarget.set(key, hint);
+          entry.hint = hint;
+        }
+      }
+    }
+  };
+  traverse(ast, {
+    enter(p) {
+      if (p.scope) inspectScope(p.scope);
+    },
+  });
 }
 
 /**

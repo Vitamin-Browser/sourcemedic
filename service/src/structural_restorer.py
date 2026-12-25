@@ -1925,9 +1925,8 @@ class StructuralRestorer:
                         weak.append(uid)
                         continue
                     if t_cur == "proven":
-                        missed, leaked, total_min, missed_top = _missed_minified(uid, a)
-                        n_done = len(a.get("local_renames") or {}) + len(a.get("own_renames") or {})
-                        if leaked or (n_done == 0 and missed) or len(missed) >= 4 or (len(missed) >= 1 and total_min > 0 and len(missed) >= 0.25 * total_min) or missed_top:
+                        missed, _leaked, _total_min, _missed_top = _missed_minified(uid, a)
+                        if len(missed) >= 1:
                             weak.append(uid)
                             naming_gaps[uid] = missed
                 # Check for unnamed or taken-colliding safe property families in this cluster

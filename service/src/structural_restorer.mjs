@@ -1853,9 +1853,8 @@ export class StructuralRestorer {
             continue;
           }
           if (tCur === 'proven') {
-            const [missed, leaked, totalMin, missedTop] = missedMinified(uid, a);
-            const nDone = renameCount(a);
-            if (leaked.length || (nDone === 0 && missed.length) || missed.length >= 4 || (missed.length >= 1 && totalMin > 0 && missed.length >= 0.25 * totalMin) || missedTop) {
+            const [missed] = missedMinified(uid, a);
+            if (missed.length >= 1) {
               weak.push(uid);
               put(namingGaps, uid, missed);
             }

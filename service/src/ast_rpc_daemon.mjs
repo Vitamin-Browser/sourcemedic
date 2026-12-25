@@ -32,7 +32,7 @@ import {
 import { liftDeterministic, identifyWebpack5Runtime, identifyCompilerHelper } from './deterministic_lifter.mjs';
 import { rewriteReflectionForRecovery } from './reflection_rewriter.mjs';
 import { verifyContributionRpc } from './contribution_verifier.mjs';
-import { assessUnit, unitFeedback, applyScopedRenames, deduplicateDisjointNumericSuffixes, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
+import { assessUnit, unitFeedback, applyScopedRenames, deduplicateDisjointNumericSuffixes, checkWholeFile, renameFileProperties, renameAppProperties, applyEdits, scriptGlobals, analyzeRenamableProperties, analyzeAppRenamableProperties, analyzeAppCrossFileGraph, applyAppGlobalRenames, hasMangledPropertySites, extractUnitIdentifiers, backfillTopBindingHints, applyUnitRenameManifest, elideLongLiterals } from './structural_rename.mjs';
 import { parseJsFirst } from './js_canonicalizer.mjs';
 import generateModule from '@babel/generator';
 import { VISITOR_KEYS } from '@babel/types';
@@ -118,6 +118,40 @@ function statementHasMinifiedBinding(node) {
       if (n.id && looksMinifiedBinding(n.id.name)) found = true;
       for (const p of n.params || []) checkPattern(p);
     }
+    for (const k of VISITOR_KEYS[n.type] || []) {
+      const v = n[k];
+      if (Array.isArray(v)) { for (const c of v) walk(c); }
+      else if (v && typeof v === 'object') walk(v);
+    }
+  };
+  walk(node);
+  return found;
+}
+
+function isUninitializedDeclaratorInit(init) {
+  if (!init) return true;
+  if (init.type === 'NullLiteral') return true;
+  if (init.type === 'Identifier' && init.name === 'undefined') return true;
+  if (init.type === 'UnaryExpression' && init.operator === 'void') return true;
+  return false;
+}
+
+function statementAssignsToSet(node, targetNames) {
+  if (!node || !targetNames || !targetNames.size) return false;
+  let found = false;
+  const checkLhs = (p) => {
+    if (!p || found) return;
+    if (p.type === 'Identifier') { if (targetNames.has(p.name)) found = true; return; }
+    if (p.type === 'AssignmentPattern') { checkLhs(p.left); return; }
+    if (p.type === 'RestElement') { checkLhs(p.argument); return; }
+    if (p.type === 'ArrayPattern') { for (const el of p.elements || []) checkLhs(el); return; }
+    if (p.type === 'ObjectPattern') { for (const pr of p.properties || []) checkLhs(pr.type === 'RestElement' ? pr.argument : pr.value); }
+  };
+  const walk = (n) => {
+    if (!n || typeof n !== 'object' || found) return;
+    if (n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression'
+        || n.type === 'ClassDeclaration' || n.type === 'ClassExpression') return;
+    if (n.type === 'AssignmentExpression') checkLhs(n.left);
     for (const k of VISITOR_KEYS[n.type] || []) {
       const v = n[k];
       if (Array.isArray(v)) { for (const c of v) walk(c); }
@@ -222,6 +256,19 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
 
   const chunks = [];
   for (const body of bodies) {
+    // Collect hoisted uninitialized minified vars in this top-level body (e.g. SWC/esbuild
+    // `var e, r, n, i, a, o, l;` or TS `#private` WeakMaps `var t, e;`) so subsequent setup
+    // statements assigning to them (`n = document.getElementById(...)`, `t = new WeakMap()`)
+    // are recovered alongside other top-level statements instead of dropped.
+    const hoistedTopVars = new Set();
+    for (const stmt of body) {
+      if (stmt.type !== 'VariableDeclaration') continue;
+      for (const d of stmt.declarations || []) {
+        if (d?.id?.type === 'Identifier' && looksMinifiedBinding(d.id.name) && isUninitializedDeclaratorInit(d.init)) {
+          hoistedTopVars.add(d.id.name);
+        }
+      }
+    }
     const qualifying = [];
     for (const stmt of body) {
       if (overlapsCovered(stmt.start, stmt.end) || (stmt.end - stmt.start > maxUnitChars)) {
@@ -258,7 +305,7 @@ function extractTopLevelUnits(liftedCode, clusteredSpans, { filename = 'app.js',
         }
         continue;
       }
-      if (!statementHasMinifiedBinding(stmt)) continue;
+      if (!statementHasMinifiedBinding(stmt) && !(hoistedTopVars.size && statementAssignsToSet(stmt, hoistedTopVars))) continue;
       qualifying.push({ start: stmt.start, end: stmt.end, boundNames: collectStatementBindingNames(stmt) });
     }
     if (!qualifying.length) continue;
@@ -986,7 +1033,7 @@ export async function dispatch(method, params = {}) {
           const exported = prop.partition.exportNames?.[u.unit_id];
           if (exported) u.exported_as = exported;
           const ids = extractUnitIdentifiers(u.code || '');
-          if (ids.params.length || ids.locals.length || ids.outer_refs.length || (ids.ordered_bindings && ids.ordered_bindings.length)) {
+          if (ids.own || ids.params.length || ids.locals.length || ids.outer_refs.length || (ids.ordered_bindings && ids.ordered_bindings.length)) {
             u.identifiers = ids;
           }
           const elided = elideLongLiterals(u.code || '');
@@ -997,6 +1044,9 @@ export async function dispatch(method, params = {}) {
           }
         }
       }
+      // Backfill empty `top_binding` hints (hoisted uninitialized `var e, r, n;` or TS `#private`
+      // WeakMaps) from file-wide first assignment / call sites in `liftedCode`.
+      backfillTopBindingHints(liftedCode, clusterPacks, unitSpans);
 
       const decomposedOwnersMap = new Map();
       for (const u of engine.units.values()) {

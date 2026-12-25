@@ -544,6 +544,101 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertGreaterEqual(calls["n"], 2)
         self.assertIn("const subject of", res_loop["code"])
 
+    def test_harness8_zero_arg_identifiers_and_small_miss_repair(self) -> None:
+        # 1) Zero-arg/zero-local unit populates `u.identifiers` and triggers repair when missed.
+        zero_code = "function k() { return 42; }\nconsole.log(k());"
+        zero_calls = {"n": 0}
+
+        class _ZeroClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                zero_calls["n"] += 1
+                if zero_calls["n"] == 1:
+                    return [{"parsed": {"units": {"k": {"restored_name": "k", "code": "function k() { return 42; }"}}}, "tokens": 20, "prompt_tokens": 20}]
+                return [{"parsed": {"units": {"k": {"restored_name": "getAnswer", "renames": {}}}}, "tokens": 20, "prompt_tokens": 20}]
+
+        r_zero = StructuralRestorer(_ZeroClient(), max_repairs=1, max_revisits=1)
+        res_zero = r_zero.restore_asset(zero_code, filename="zero.js")
+        self.assertTrue(res_zero["ok"])
+        self.assertEqual(zero_calls["n"], 2)
+        self.assertIn("function getAnswer()", res_zero["code"])
+
+        # 2) Small-miss repair on `proven` unit: 1/8 missed minified binding (<25% and <4)
+        #    triggers targeted manifest repair when max_repairs >= 1 and respects max_repairs == 0.
+        eight_var_code = "\n".join([
+            "function f(a, b, c, d) {",
+            "  const e = a + b;",
+            "  const g = c + d;",
+            "  const h = e * g;",
+            "  return h + a;",
+            "}",
+            "console.log(f(1, 2, 3, 4));",
+        ])
+        miss_calls = {"n": 0}
+
+        class _SmallMissClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                miss_calls["n"] += 1
+                if miss_calls["n"] == 1:
+                    return [{
+                        "parsed": {
+                            "units": {
+                                "f": {
+                                    "restored_name": "computeScore",
+                                    "code": "function computeScore(alpha, beta, gamma, delta) { const leftSum = alpha + beta; const rightSum = gamma + delta; const h = leftSum * rightSum; return h + alpha; }",
+                                }
+                            }
+                        },
+                        "tokens": 60,
+                        "prompt_tokens": 60,
+                    }]
+                return [{
+                    "parsed": {
+                        "units": {
+                            "f": {
+                                "restored_name": "computeScore",
+                                "renames": {"a": "alpha", "b": "beta", "c": "gamma", "d": "delta", "e": "leftSum", "g": "rightSum", "h": "product"},
+                            }
+                        }
+                    },
+                    "tokens": 60,
+                    "prompt_tokens": 60,
+                }]
+
+        r_miss = StructuralRestorer(_SmallMissClient(), max_repairs=1, max_revisits=1)
+        res_miss = r_miss.restore_asset(eight_var_code, filename="score.js")
+        self.assertTrue(res_miss["ok"])
+        self.assertEqual(miss_calls["n"], 2)
+        self.assertIn("const product = leftSum * rightSum", res_miss["code"])
+
+        # Respects max_repairs=0 cap.
+        no_rep_calls = {"n": 0}
+
+        class _NoRepClient:
+            guided_decoding = False
+
+            def sample_json(self, **kwargs):
+                no_rep_calls["n"] += 1
+                return [{
+                    "parsed": {
+                        "units": {
+                            "f": {
+                                "restored_name": "computeScore",
+                                "code": "function computeScore(alpha, beta, gamma, delta) { const leftSum = alpha + beta; const rightSum = gamma + delta; const h = leftSum * rightSum; return h + alpha; }",
+                            }
+                        }
+                    },
+                    "tokens": 60,
+                    "prompt_tokens": 60,
+                }]
+
+        r_no_rep = StructuralRestorer(_NoRepClient(), max_repairs=0, max_revisits=1)
+        r_no_rep.restore_asset(eight_var_code, filename="score.js")
+        self.assertEqual(no_rep_calls["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -423,3 +423,51 @@ console.log('PASS strings compiled as code protect the bindings they can see');
   }
   console.log('PASS Harness-7: Function.toString precision/safety');
 }
+
+// Harness-8: Eliminate false nameObservedFunctions explosion on external data `.name` reads
+{
+  // (a) External data `.name` reads (`space.name`, `program.name`) must NOT taint unrelated
+  //     ESM-exported functions or JSX / options callbacks.
+  const docmostLike = `
+    import { jsx as _jsx } from "./jsx.js";
+    import { useQuery as s } from "./query.js";
+    function b(e) { return e + 1; }
+    function E(e) { return s({ queryKey: ["summary", e], queryFn: () => b(e) }); }
+    function P({ onChange: n, refetch: l }) {
+      return _jsx("div", { onChange: (e) => n(e.target.value), onClick: () => l() });
+    }
+    function F({ space: e }) {
+      return _jsx("span", { children: e.name });
+    }
+    export { E as l, P as n, F as t };
+  `;
+  const flowDoc = analyzeValueFlow(ast(docmostLike));
+  assert.equal(flowDoc.nameObservedFunctions().size, 0,
+    `external space.name must not taint ESM exports or JSX/queryFn callbacks, got ${flowDoc.nameObservedFunctions().size}`);
+  assert.deepEqual(protectedNames(docmostLike, 'module'), { names: '', source: false });
+
+  // Reading `.name` directly on an escaped local data object `{ name: "Space", onClick: fn }`
+  // must NOT falsely taint its callback `fn`, whereas reading `o.onClick.name` MUST protect `fn`.
+  const dataObjRead = 'var o = { name: "Space", onClick: function handler() {} }; send(o); console.log(o.name);';
+  assert.equal(analyzeValueFlow(ast(dataObjRead)).nameObservedFunctions().size, 0);
+  const cbNameRead = 'var o = { name: "Space", onClick: function handler() {} }; send(o); console.log(o.onClick.name);';
+  assert.equal(analyzeValueFlow(ast(cbNameRead)).nameObservedFunctions().size, 1);
+
+  // (b) Soundness: reading `.name` on a field loaded from an escaped local container (directly,
+  //     via alias, nested container, unknown sibling field, or spread copy) MUST still protect `fn`.
+  for (const mustProtect of [
+    'var o={f:function abc(){}};send(o);console.log(o.f.name)',
+    'var o={f:function abc(){}};send(o);var x=o;console.log(x.f.name)',
+    'var o={f:function abc(){}};var w={a:o};send(w);console.log(w.a.f.name)',
+    'var o={f:function abc(){}};send(o);var g=o.g;console.log(g.name)',
+    'var o={f:function abc(){}};send(o);var c={...o};console.log(c.f.name)',
+    'var arr=[function abc(){}];send(arr);var [f]=arr;console.log(f.name)',
+  ]) {
+    assert.equal(
+      analyzeValueFlow(ast(mustProtect)).nameObservedFunctions().size,
+      1,
+      `expected escaped local container field .name read to protect abc: ${mustProtect}`,
+    );
+  }
+  console.log('PASS Harness-8: external .name precision & escaped local container soundness');
+}

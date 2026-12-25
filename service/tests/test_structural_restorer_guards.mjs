@@ -420,6 +420,108 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.equal(resLoop.ok, true);
   assert.ok(loopCalls >= 2, `expected repair call for 1/2 missed minified loop binding, got ${loopCalls}`);
   assert.ok(resLoop.code.includes('const subject of'), `expected loop var e renamed to subject: ${resLoop.code}`);
+
+  // Harness-8:
+  // 1) Zero-arg/zero-local unit (`function k() { return 42; }`) populates `u.identifiers`
+  //    and triggers repair when `k` is left unrenamed on Pass 1.
+  const zeroArgCode = 'function k() { return 42; }\nconsole.log(k());';
+  let zeroCalls = 0;
+  const zeroClient = {
+    guidedDecoding: false,
+    async sampleJson() {
+      zeroCalls += 1;
+      if (zeroCalls === 1) {
+        return [{ parsed: { units: { k: { restored_name: 'k', code: 'function k() { return 42; }' } } }, tokens: 20, prompt_tokens: 20 }];
+      }
+      return [{ parsed: { units: { k: { restored_name: 'getAnswer', renames: {} } } }, tokens: 20, prompt_tokens: 20 }];
+    },
+  };
+  const rZero = new StructuralRestorer(zeroClient, { maxRepairs: 1, maxRevisits: 1 });
+  const resZero = await rZero.restoreAsset(zeroArgCode, { filename: 'zero.js' });
+  assert.equal(resZero.ok, true);
+  assert.equal(zeroCalls, 2, `expected repair call for zero-arg/zero-local unrenamed fn k, got ${zeroCalls}`);
+  assert.ok(resZero.code.includes('function getAnswer()'), `expected k renamed to getAnswer: ${resZero.code}`);
+
+  // 2) Small-miss repair on `proven` unit: 1/8 missed minified binding (<25% and <4) triggers
+  //    targeted manifest repair when `maxRepairs >= 1`, and respects `maxRepairs === 0`.
+  const eightVarCode = [
+    'function f(a, b, c, d) {',
+    '  const e = a + b;',
+    '  const g = c + d;',
+    '  const h = e * g;',
+    '  return h + a;',
+    '}',
+    'console.log(f(1, 2, 3, 4));',
+  ].join('\n');
+  let smallMissCalls = 0;
+  const smallMissClient = {
+    guidedDecoding: false,
+    async sampleJson() {
+      smallMissCalls += 1;
+      if (smallMissCalls === 1) {
+        return [{
+          parsed: {
+            units: {
+              f: {
+                restored_name: 'computeScore',
+                code: [
+                  'function computeScore(alpha, beta, gamma, delta) {',
+                  '  const leftSum = alpha + beta;',
+                  '  const rightSum = gamma + delta;',
+                  '  const h = leftSum * rightSum;',
+                  '  return h + alpha;',
+                  '}',
+                ].join('\n'),
+              },
+            },
+          },
+          tokens: 60,
+          prompt_tokens: 60,
+        }];
+      }
+      return [{
+        parsed: {
+          units: {
+            f: {
+              restored_name: 'computeScore',
+              renames: { a: 'alpha', b: 'beta', c: 'gamma', d: 'delta', e: 'leftSum', g: 'rightSum', h: 'product' },
+            },
+          },
+        },
+        tokens: 60,
+        prompt_tokens: 60,
+      }];
+    },
+  };
+  const rSmallMiss = new StructuralRestorer(smallMissClient, { maxRepairs: 1, maxRevisits: 1 });
+  const resSmallMiss = await rSmallMiss.restoreAsset(eightVarCode, { filename: 'score.js' });
+  assert.equal(resSmallMiss.ok, true);
+  assert.equal(smallMissCalls, 2, `expected repair call for 1/8 missed minified binding, got ${smallMissCalls}`);
+  assert.ok(resSmallMiss.code.includes('const product = leftSum * rightSum'), `expected h renamed to product: ${resSmallMiss.code}`);
+
+  // Respects maxRepairs: 0 cap.
+  let noRepairCalls = 0;
+  const noRepairClient = {
+    guidedDecoding: false,
+    async sampleJson() {
+      noRepairCalls += 1;
+      return [{
+        parsed: {
+          units: {
+            f: {
+              restored_name: 'computeScore',
+              code: 'function computeScore(alpha, beta, gamma, delta) { const leftSum = alpha + beta; const rightSum = gamma + delta; const h = leftSum * rightSum; return h + alpha; }',
+            },
+          },
+        },
+        tokens: 60,
+        prompt_tokens: 60,
+      }];
+    },
+  };
+  const rNoRep = new StructuralRestorer(noRepairClient, { maxRepairs: 0, maxRevisits: 1 });
+  await rNoRep.restoreAsset(eightVarCode, { filename: 'score.js' });
+  assert.equal(noRepairCalls, 1, `expected maxRepairs=0 to skip repair, got ${noRepairCalls} calls`);
 }
 
 console.log('PASS test_structural_restorer_guards.mjs');
