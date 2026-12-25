@@ -1762,6 +1762,7 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
     } else if (bestScore >= 2 && bestUsageScore >= 2 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
       bestText = `${bestText}  // used: ${bestUsageText}`;
     }
+    if (bestText.length > 180) bestText = bestText.slice(0, 177) + '...';
     return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
   };
 
@@ -1816,7 +1817,8 @@ export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_0
       const peer = concreteByKey.get(rec.key);
       if (peer && peer !== rec) {
         rec.peer_family = peer.family;
-        rec.sample = `${rec.sample}  // from ${peer.family}: ${peer.sample}`;
+        const linked = `${rec.sample}  // from ${peer.family}: ${peer.sample}`;
+        rec.sample = linked.length > 220 ? linked.slice(0, 217) + '...' : linked;
       }
     }
     delete rec._isCopyThrough;
@@ -2912,17 +2914,8 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
       : chosenCode.slice(Math.max(0, chosen.localStart - 16), Math.min(chosenCode.length, chosen.localStart + 24)).replace(/\s+/g, ' ').trim();
 
     const famId = `af${idx}`;
-    const rec = {
-      family: famId,
-      key: f.key,
-      sites: localSites.length,
-      files: touchedFiles,
-      cross_file: touchedFiles.length > 1,
-      ...(aliasHint ? { alias_hint: aliasHint } : {}),
-      ...(sample ? { sample } : {}),
-    };
-    families.push(rec);
-
+    const allUnitOccs = {};
+    const perFileEntries = [];
     for (const fi of touchedFiles) {
       const spans = Object.values(unitSpansByFile[fi] || {}).filter((sp) => sp && sp.end > sp.start);
       const fileSites = localSites.filter((s) => s.file === fi);
@@ -2936,9 +2929,26 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
           const posIdx = allPos.indexOf(x.localStart) >= 0 ? allPos.indexOf(x.localStart) : allPos.indexOf(rawPos);
           if (posIdx >= 0 && !occs.includes(posIdx)) occs.push(posIdx);
         }
-        if (!byFileUnit[fi][sp.id]) byFileUnit[fi][sp.id] = [];
-        byFileUnit[fi][sp.id].push({ ...rec, unit_occs: occs });
+        allUnitOccs[sp.id] = occs;
+        perFileEntries.push({ fi, uid: sp.id, occs });
       }
+    }
+
+    const rec = {
+      family: famId,
+      key: f.key,
+      sites: localSites.length,
+      files: touchedFiles,
+      cross_file: touchedFiles.length > 1,
+      ...(aliasHint ? { alias_hint: aliasHint } : {}),
+      ...(sample ? { sample: sample.length > 180 ? sample.slice(0, 177) + '...' : sample } : {}),
+      ...(Object.keys(allUnitOccs).length ? { unit_occs: allUnitOccs } : {}),
+    };
+    families.push(rec);
+
+    for (const { fi, uid, occs } of perFileEntries) {
+      if (!byFileUnit[fi][uid]) byFileUnit[fi][uid] = [];
+      byFileUnit[fi][uid].push({ ...rec, unit_occs: { [uid]: occs } });
     }
   });
 

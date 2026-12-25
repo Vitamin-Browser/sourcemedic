@@ -1095,12 +1095,48 @@ function findTopLevelKeyValueStart(src, keyName) {
 }
 
 /**
- * Structurally salvage completed `rename`, `merge`, and `split` entries when a large Architect
- * JSON response truncates at `max_tokens` (accepting arbitrary key order inside objects).
+ * Structurally salvage completed `rename`, `merge`, and `split` entries (or Stage-A `subsystems`
+ * entries) when a large Architect JSON response truncates at `max_tokens` (accepting arbitrary key
+ * order inside objects).
  */
 export function salvageTruncatedArchitectJson(text) {
   const raw = String(text || '').trim();
-  if (!raw || !raw.includes('"rename"')) return null;
+  if (!raw) return null;
+
+  // Stage-A Subsystem Grouping salvage: `{"subsystems":{"sub_0":{"dir":"src/...","summary":"..."},...}}`
+  if (!raw.includes('"rename"') && raw.includes('"subsystems"')) {
+    const subsystems = {};
+    const subStart = findTopLevelKeyValueStart(raw, 'subsystems');
+    if (subStart >= 0 && raw[subStart] === '{') {
+      let i = subStart + 1;
+      while (i < raw.length) {
+        i = skipWs(raw, i);
+        if (i >= raw.length || raw[i] === '}') break;
+        if (raw[i] === ',') { i++; continue; }
+        if (raw[i] !== '"') break;
+        const keyTok = scanJsonString(raw, i);
+        if (!keyTok) break;
+        let j = skipWs(raw, keyTok.nextIdx);
+        if (raw[j] !== ':') break;
+        j = skipWs(raw, j + 1);
+        if (raw[j] !== '{') break;
+        const closeObj = findMatchingClose(raw, j, '{', '}');
+        if (closeObj < 0) break;
+        try {
+          const obj = JSON.parse(raw.slice(j, closeObj + 1));
+          if (obj && typeof obj === 'object' && typeof obj.dir === 'string' && obj.dir.trim()) {
+            const entry = { dir: obj.dir.trim() };
+            if (typeof obj.summary === 'string' && obj.summary.trim()) entry.summary = obj.summary.trim();
+            subsystems[keyTok.value] = entry;
+          }
+        } catch { /* skip malformed entry */ }
+        i = closeObj + 1;
+      }
+    }
+    return Object.keys(subsystems).length ? { subsystems } : null;
+  }
+
+  if (!raw.includes('"rename"')) return null;
 
   const rename = {};
   const renameStart = findTopLevelKeyValueStart(raw, 'rename');
@@ -1209,8 +1245,8 @@ function parseJsonLoose(text) {
 /** Fraction of non-library input modules addressed by `plan` (via `rename`, `merge`, or `split`). */
 export function architectPlanCoverage(modules, plan) {
   const nonLib = (Array.isArray(modules) ? modules : []).filter((m) => m && !m.library);
-  if (!nonLib.length) return { covered: 0, total: 0, coverage: 1.0 };
-  if (!plan || typeof plan !== 'object') return { covered: 0, total: nonLib.length, coverage: 0.0 };
+  if (!nonLib.length) return { covered: 0, total: 0, coverage: 1.0, missing: [] };
+  if (!plan || typeof plan !== 'object') return { covered: 0, total: nonLib.length, coverage: 0.0, missing: nonLib.map((m) => m.id) };
   const addressed = new Set();
   if (plan.rename && typeof plan.rename === 'object') {
     for (const [mid, info] of Object.entries(plan.rename)) {
@@ -1225,8 +1261,9 @@ export function architectPlanCoverage(modules, plan) {
       addressed.add(sp.mod_id);
     }
   }
-  const covered = nonLib.filter((m) => addressed.has(m.id)).length;
-  return { covered, total: nonLib.length, coverage: covered / nonLib.length };
+  const missing = nonLib.filter((m) => !addressed.has(m.id)).map((m) => m.id);
+  const covered = nonLib.length - missing.length;
+  return { covered, total: nonLib.length, coverage: covered / nonLib.length, missing };
 }
 
 /**
@@ -1557,7 +1594,8 @@ export function rebuildSkeletonModule(mod, { filename = 'app.js', unitSnippets =
 
 /**
  * Validate a parsed Architect plan against the input modules and target extension, returning exact
- * violation strings (`groups.length < 2`, unknown `mod_id`/`unit_id`/`subgroup_id`, or wrong extension).
+ * violation strings (`groups.length < 2`, unknown `mod_id`/`unit_id`/`subgroup_id`, wrong extension,
+ * self-merge, traversal, empty split group, or duplicate target paths).
  */
 export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
   const violations = [];
@@ -1569,20 +1607,17 @@ export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
   const allFullUnitIds = new Set(list.flatMap((m) => m.unitIds || []));
   const modUnitSets = new Map(list.map((m) => [m.id, new Set(m.unitIds || [])]));
 
-  if (plan.rename && typeof plan.rename === 'object') {
-    for (const [mid, info] of Object.entries(plan.rename)) {
-      if (!validModIds.has(mid)) {
-        violations.push(`rename references unknown mod_id "${mid}"`);
-        continue;
-      }
-      if (info && typeof info === 'object' && typeof info.path === 'string' && info.path.trim()) {
-        const p = info.path.trim();
-        if (!p.toLowerCase().endsWith(targetExt)) {
-          violations.push(`rename["${mid}"].path "${p}" does not end with "${targetExt}"`);
-        }
-      }
-    }
+  if (!plan.rename || typeof plan.rename !== 'object' || Array.isArray(plan.rename)) {
+    violations.push('plan.rename must be an object');
   }
+  if (plan.merge !== undefined && !Array.isArray(plan.merge)) {
+    violations.push('plan.merge must be an array');
+  }
+  if (plan.split !== undefined && !Array.isArray(plan.split)) {
+    violations.push('plan.split must be an array');
+  }
+
+  const droppedByMerge = new Set();
   if (Array.isArray(plan.merge)) {
     for (const pair of plan.merge) {
       if (!Array.isArray(pair) || pair.length !== 2) {
@@ -1591,8 +1626,54 @@ export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
       }
       if (!validModIds.has(pair[0])) violations.push(`merge references unknown mod_id "${pair[0]}"`);
       if (!validModIds.has(pair[1])) violations.push(`merge references unknown mod_id "${pair[1]}"`);
+      if (pair[0] === pair[1]) violations.push(`merge contains self-merge ["${pair[0]}", "${pair[1]}"]`);
+      else droppedByMerge.add(pair[1]);
     }
   }
+
+  const splitModIds = new Set();
+  if (Array.isArray(plan.split)) {
+    for (const sp of plan.split) {
+      if (sp && typeof sp === 'object' && typeof sp.mod_id === 'string' && Array.isArray(sp.groups) && sp.groups.length >= 2) {
+        splitModIds.add(sp.mod_id);
+      }
+    }
+  }
+
+  const seenPaths = new Map(); // normalized path -> owner label
+  const checkUniquePath = (rawP, owner) => {
+    const norm = sanitizeModulePath(rawP, { ext: targetExt });
+    const prev = seenPaths.get(norm);
+    if (prev && prev !== owner) {
+      violations.push(`duplicate target path "${norm}" used by both ${prev} and ${owner}`);
+    } else if (!prev) {
+      seenPaths.set(norm, owner);
+    }
+  };
+
+  if (plan.rename && typeof plan.rename === 'object' && !Array.isArray(plan.rename)) {
+    for (const [mid, info] of Object.entries(plan.rename)) {
+      if (!validModIds.has(mid)) {
+        violations.push(`rename references unknown mod_id "${mid}"`);
+        continue;
+      }
+      if (!info || typeof info !== 'object' || typeof info.path !== 'string' || !info.path.trim()) {
+        violations.push(`rename["${mid}"] must have a non-empty string path`);
+        continue;
+      }
+      const p = info.path.trim();
+      if (p.includes('..')) {
+        violations.push(`rename["${mid}"].path "${p}" contains forbidden path traversal ".."`);
+      }
+      if (!p.toLowerCase().endsWith(targetExt)) {
+        violations.push(`rename["${mid}"].path "${p}" does not end with "${targetExt}"`);
+      }
+      if (!droppedByMerge.has(mid) && !splitModIds.has(mid)) {
+        checkUniquePath(p, `rename["${mid}"]`);
+      }
+    }
+  }
+
   if (Array.isArray(plan.split)) {
     for (const sp of plan.split) {
       if (!sp || typeof sp !== 'object') {
@@ -1607,12 +1688,25 @@ export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
         violations.push(`split for "${modId}" has ${cnt} group(s) (must have >= 2 distinct groups; use "rename" instead of a 1-group split)`);
       }
       const modUids = modKnown ? modUnitSets.get(modId) : null;
-      for (const grp of (Array.isArray(sp.groups) ? sp.groups : [])) {
-        if (grp && typeof grp === 'object' && typeof grp.path === 'string' && grp.path.trim()) {
+      const groups = Array.isArray(sp.groups) ? sp.groups : [];
+      for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+        const grp = groups[gIdx];
+        const hasUids = Array.isArray(grp?.unit_ids) && grp.unit_ids.length > 0;
+        const hasSgs = Array.isArray(grp?.subgroup_ids) && grp.subgroup_ids.length > 0;
+        if (!grp || typeof grp !== 'object' || typeof grp.path !== 'string' || !grp.path.trim()) {
+          violations.push(`split["${modId}"] group ${gIdx} must have a non-empty string path`);
+        } else {
           const gp = grp.path.trim();
+          if (gp.includes('..')) {
+            violations.push(`split["${modId}"] group path "${gp}" contains forbidden path traversal ".."`);
+          }
           if (!gp.toLowerCase().endsWith(targetExt)) {
             violations.push(`split["${modId}"] group path "${gp}" does not end with "${targetExt}"`);
           }
+          checkUniquePath(gp, `split["${modId}"].groups[${gIdx}]`);
+        }
+        if (!hasUids && !hasSgs) {
+          violations.push(`split["${modId}"] group ${gIdx} must specify non-empty unit_ids or subgroup_ids`);
         }
         for (const rawUid of (Array.isArray(grp?.unit_ids) ? grp.unit_ids : [])) {
           const fullUid = aliasToId.get(rawUid) || rawUid;
@@ -1654,23 +1748,28 @@ export async function runModuleArchitect(client, modules, {
   const schema = buildArchitectResponseSchema(targetExt);
   const sharedUsed = usedPaths || new Set();
 
+  const hasPlanEntries = (p) => Boolean(
+    p && typeof p === 'object' && p.rename && typeof p.rename === 'object'
+    && (Object.keys(p.rename).length || (Array.isArray(p.split) && p.split.length)),
+  );
+
   // Helper: 1-shot targeted corrective retry when a parsed Architect plan violates schema/reference rules.
   const maybeCorrectPlan = async (targetMods, baseMsgs, rawText, plan, effMaxTokens) => {
     const violations = validateArchitectPlan(targetMods, plan, { ext: targetExt });
     if (!violations.length) return plan;
     const retryMsgs = [
       ...baseMsgs,
-      { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 1200) },
+      { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 4000) },
       {
         role: 'user',
         content: `Your previous Architect plan has validation violation(s):\n- ${violations.slice(0, 6).join('\n- ')}\n`
           + `Fix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} `
-          + `(every path must end with "${targetExt}", every split entry must have >= 2 distinct groups, and every mod_id/unit_id must exist in the input).`,
+          + `(every path must be unique and end with "${targetExt}", every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).`,
       },
     ];
     const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
     const retryPlan = parseJsonLoose(retryRaw);
-    if (retryPlan && typeof retryPlan === 'object' && retryPlan.rename && typeof retryPlan.rename === 'object' && Object.keys(retryPlan.rename).length) {
+    if (hasPlanEntries(retryPlan)) {
       const retryViolations = validateArchitectPlan(targetMods, retryPlan, { ext: targetExt });
       if (retryViolations.length < violations.length) return retryPlan;
     }
@@ -1679,26 +1778,28 @@ export async function runModuleArchitect(client, modules, {
 
   // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call (with dynamic token budget & retry)
   if (nonLib.length <= 48) {
-    const effMaxTokens = Math.min(4096, Math.max(maxTokens, nonLib.length * 95 + 600));
+    const effMaxTokens = Math.min(6144, Math.max(maxTokens, nonLib.length * 115 + 700));
     const messages = buildArchitectMessages(list, { filename, pageUrl, domSummary, bundleStem, ext: targetExt, siblingBundles });
     let rawText = await callArchitectClient(client, messages, { maxTokens: effMaxTokens, schema });
     let parsed = parseArchitectJson(rawText);
     let plan = parsed.plan;
-    const isUsablePlan = (p) => Boolean(p && typeof p === 'object' && p.rename && typeof p.rename === 'object' && Object.keys(p.rename).length);
-    const nonJsonOrTruncated = !isUsablePlan(plan);
+    const nonJsonOrTruncated = !hasPlanEntries(plan);
     // Only retry when the model returned unparseable/empty/truncated/low-coverage text (not when a mock/legacy server returned valid non-architect JSON)
     let wasValidOtherJson = false;
     if (nonJsonOrTruncated && rawText) {
       try { const o = JSON.parse(rawText.trim()); if (o && typeof o === 'object') wasValidOtherJson = true; } catch {}
     }
-    const cov0 = isUsablePlan(plan) ? architectPlanCoverage(list, plan).coverage : 0;
+    const covInfo0 = hasPlanEntries(plan) ? architectPlanCoverage(list, plan) : { coverage: 0, missing: nonLib.map((m) => m.id) };
+    const cov0 = covInfo0.coverage;
     const needsRetry = !wasValidOtherJson && (nonJsonOrTruncated || parsed.salvaged || cov0 < 0.8);
     if (needsRetry) {
+      const missingList = (covInfo0.missing || []).slice(0, 16);
+      const missingNote = missingList.length ? ` Missing modules: ${missingList.join(', ')}.` : '';
       const reasonHint = parsed.salvaged
-        ? 'Your previous reply was truncated mid-JSON.'
+        ? `Your previous reply was truncated mid-JSON.${missingNote}`
         : (nonJsonOrTruncated
           ? 'Your previous reply was truncated or invalid JSON.'
-          : `Your previous reply only covered ${Math.round(cov0 * 100)}% of non-library modules.`);
+          : `Your previous reply only covered ${Math.round(cov0 * 100)}% of non-library modules.${missingNote}`);
       const retryMsgs = [
         ...messages,
         { role: 'assistant', content: (rawText || '{}').slice(0, 400) },
@@ -1706,7 +1807,7 @@ export async function runModuleArchitect(client, modules, {
       ];
       const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
       const retryParsed = parseArchitectJson(retryRaw);
-      if (isUsablePlan(retryParsed.plan)) {
+      if (hasPlanEntries(retryParsed.plan)) {
         const retryCov = architectPlanCoverage(list, retryParsed.plan).coverage;
         if (nonJsonOrTruncated || (!retryParsed.salvaged && parsed.salvaged) || retryCov > cov0) {
           rawText = retryRaw;
@@ -1714,7 +1815,7 @@ export async function runModuleArchitect(client, modules, {
         }
       }
     }
-    if (!plan || typeof plan !== 'object' || !plan.rename || typeof plan.rename !== 'object') {
+    if (!hasPlanEntries(plan)) {
       return { applied: false, modules: list, plan: null };
     }
     plan = await maybeCorrectPlan(list, messages, rawText, plan, effMaxTokens);
@@ -1727,7 +1828,7 @@ export async function runModuleArchitect(client, modules, {
   const subsystems = clusterModulesIntoSubsystems(list, { targetSubsystems: 12, maxPerSubsystem: 22 });
   const stageAMsgs = buildSubsystemArchitectMessages(subsystems, { filename, pageUrl });
   const stageAPlan = parseJsonLoose(await callArchitectClient(client, stageAMsgs, {
-    maxTokens: 1200,
+    maxTokens: 1600,
     schema: SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
   }));
   const subDirs = stageAPlan?.subsystems && typeof stageAPlan.subsystems === 'object' ? stageAPlan.subsystems : {};
@@ -1742,32 +1843,33 @@ export async function runModuleArchitect(client, modules, {
     const results = await Promise.all(batch.map(async (sub) => {
       const assignedDir = String(subDirs[sub.id]?.dir || `src/${bundleStem || 'app'}/${sub.layer}`).replace(/\/+$/, '');
       const assignedStem = assignedDir.replace(/^src\//, '');
-      const subMaxTokens = Math.min(4096, Math.max(1800, sub.modules.length * 95 + 600));
+      const subMaxTokens = Math.min(6144, Math.max(1800, sub.modules.length * 115 + 700));
       const msgs = buildArchitectMessages(sub.modules, {
         filename, pageUrl, domSummary: '', bundleStem, ext: targetExt, subsystemDir: assignedDir, siblingBundles,
       });
       let subRaw = await callArchitectClient(client, msgs, { maxTokens: subMaxTokens, schema });
       let subParsed = parseArchitectJson(subRaw);
       let plan = subParsed.plan;
-      const isUsable = (p) => Boolean(p && typeof p === 'object' && p.rename && typeof p.rename === 'object' && Object.keys(p.rename).length);
-      const subCov0 = isUsable(plan) ? architectPlanCoverage(sub.modules, plan).coverage : 0;
-      if (!isUsable(plan) || subParsed.salvaged || subCov0 < 0.8) {
+      const subCovInfo0 = hasPlanEntries(plan) ? architectPlanCoverage(sub.modules, plan) : { coverage: 0, missing: sub.modules.map((m) => m.id) };
+      const subCov0 = subCovInfo0.coverage;
+      if (!hasPlanEntries(plan) || subParsed.salvaged || subCov0 < 0.8) {
+        const missingNote = (subCovInfo0.missing || []).length ? ` Missing modules: ${subCovInfo0.missing.slice(0, 16).join(', ')}.` : '';
         const retryMsgs = [
           ...msgs,
           { role: 'assistant', content: (subRaw || '{}').slice(0, 400) },
-          { role: 'user', content: 'Return ONLY valid compact JSON matching {"rename":{...},"merge":[],"split":[]} covering ALL modules in this subsystem with concise 1-sentence summaries.' },
+          { role: 'user', content: `Return ONLY valid compact JSON matching {"rename":{...},"merge":[],"split":[]} covering ALL modules in this subsystem with concise 1-sentence summaries.${missingNote}` },
         ];
         const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: subMaxTokens, schema });
         const retryParsed = parseArchitectJson(retryRaw);
-        if (isUsable(retryParsed.plan)) {
+        if (hasPlanEntries(retryParsed.plan)) {
           const retryCov = architectPlanCoverage(sub.modules, retryParsed.plan).coverage;
-          if (!isUsable(plan) || (!retryParsed.salvaged && subParsed.salvaged) || retryCov > subCov0) {
+          if (!hasPlanEntries(plan) || (!retryParsed.salvaged && subParsed.salvaged) || retryCov > subCov0) {
             subRaw = retryRaw;
             plan = retryParsed.plan;
           }
         }
       }
-      if (plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object') {
+      if (hasPlanEntries(plan)) {
         plan = await maybeCorrectPlan(sub.modules, msgs, subRaw, plan, subMaxTokens);
         anyApplied = true;
         return applyArchitectPlan(sub.modules, plan, { ext: targetExt, bundleStem: assignedStem, usedPaths: new Set() });

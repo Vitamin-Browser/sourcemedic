@@ -250,7 +250,7 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
     spec = json.loads((Path(__file__).resolve().parents[2] / "docs/openapi.json").read_text())
 
     def test_documented_paths_are_exactly_the_served_ones(self):
-        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/map", "/v1/map/verify", "/metrics", "/v1/index/lookup", "/v1/index/publish", "/v1/index/files"})
+        self.assertEqual(set(self.spec["paths"]), {"/v1/health", "/v1/skeleton", "/v1/map", "/v1/map/verify", "/metrics", "/v1/index/lookup", "/v1/index/publish", "/v1/index/files"})
 
     def test_documented_field_types_match_server_validation(self):
         _, url = self.start()
@@ -259,9 +259,18 @@ class OpenApiParityTests(HttpHarness, unittest.TestCase):
         for name, schema in props.items():
             if name == "code":
                 continue
-            types = {schema["type"]} if "type" in schema else {alt["type"] for alt in schema["oneOf"]}
+            if "type" in schema:
+                raw_types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+            else:
+                raw_types = [
+                    t
+                    for alt in schema["oneOf"]
+                    for t in (alt["type"] if isinstance(alt["type"], list) else [alt["type"]])
+                ]
+            types = set(raw_types)
+            non_null = sorted(t for t in types if t != "null")
             # A value of a type the field does not accept (`sourcemap` takes an object or a string).
-            value = wrong[sorted(types)[0]] if len(types) == 1 else next(v for k, v in {"number": 1.5, "boolean": True, "array": []}.items() if k not in types)
+            value = wrong[non_null[0]] if len(non_null) == 1 and non_null[0] in wrong else next(v for k, v in {"number": 1.5, "boolean": True, "array": []}.items() if k not in types)
             body = {"code": "function a(){return 1}", name: value}
             self.assertEqual(self.call(url + "/v1/map", body)[0], 400, name)
 

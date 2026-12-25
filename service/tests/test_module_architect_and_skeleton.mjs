@@ -787,3 +787,83 @@ test('Audit Fix #4: structural JSON salvage, low-coverage/post-retry validation,
   assert.equal(sp.ok, true);
   assert.equal(sp.path, 'src/evil/foo.mjs');
 });
+
+test('Review Fixes: Stage-A truncation salvage, strict validateArchitectPlan parity, and missing mod_id retry hints', async () => {
+  // 1. Stage-A `subsystems` truncated JSON salvage
+  const truncStageA = '{"subsystems":{"sub_0":{"dir":"src/player","summary":"Video player controls."},"sub_1":{"dir":"src/api","summary":"HTTP client."},"sub_2":{"dir":"src/st';
+  const salvagedStageA = salvageTruncatedArchitectJson(truncStageA);
+  assert.ok(salvagedStageA?.subsystems?.sub_0?.dir === 'src/player');
+  assert.ok(salvagedStageA?.subsystems?.sub_1?.dir === 'src/api');
+  assert.equal(Object.keys(salvagedStageA.subsystems).length, 2);
+
+  // 2. validateArchitectPlan catches self_merge, traversal, empty split group, and duplicate target paths
+  const mods = [
+    { id: 'mod_0', path: 'src/m0.ts', unitIds: ['uA', 'uB'], charCount: 2000 },
+    { id: 'mod_1', path: 'src/m1.ts', unitIds: ['uC'], charCount: 1500 },
+  ];
+  const badPlan = {
+    rename: {
+      mod_0: { path: 'src/shared/utils.ts', summary: 'One.' },
+      mod_1: { path: 'src/shared/utils.ts', summary: 'Two.' },
+    },
+    merge: [['mod_1', 'mod_1']],
+    split: [{
+      mod_id: 'mod_0',
+      groups: [
+        { path: '../escape.ts', unit_ids: ['u0'] },
+        { path: 'src/core/empty.ts', unit_ids: [] },
+      ],
+    }],
+  };
+  const viols = validateArchitectPlan(mods, badPlan, { ext: '.ts' });
+  assert.ok(viols.some((v) => v.includes('self-merge')), `expected self-merge violation: ${viols}`);
+  assert.ok(viols.some((v) => v.includes('path traversal')), `expected traversal violation: ${viols}`);
+  assert.ok(viols.some((v) => v.includes('non-empty unit_ids or subgroup_ids')), `expected empty group violation: ${viols}`);
+
+  const dupPlan = {
+    rename: {
+      mod_0: { path: 'src/shared/utils.ts', summary: 'One.' },
+      mod_1: { path: 'src/shared/utils.ts', summary: 'Two.' },
+    },
+    merge: [],
+    split: [],
+  };
+  const dupViols = validateArchitectPlan(mods, dupPlan, { ext: '.ts' });
+  assert.ok(dupViols.some((v) => v.includes('duplicate target path')), `expected duplicate path violation: ${dupViols}`);
+
+  // 3. architectPlanCoverage & architect-parse-validate expose missing_mod_ids and pass them into retry prompt
+  const pv = await dispatch('architect-parse-validate', {
+    modules: mods,
+    raw_text: '{"rename":{"mod_0":{"path":"src/a.ts","summary":"A."}},"merge":[],"split":[]}',
+    filename: 'app.ts',
+    ext: '.ts',
+  });
+  assert.deepEqual(pv.missing_mod_ids, ['mod_1']);
+  assert.equal(pv.needs_retry, true);
+
+  let seenRetryUser = '';
+  let callNum = 0;
+  const retryClient = {
+    async sampleJson({ messages }) {
+      callNum += 1;
+      if (callNum === 1) {
+        return [{ parsed: { rename: { mod_0: { path: 'src/a.ts', summary: 'A.' } }, merge: [], split: [] }, raw: '{}' }];
+      }
+      seenRetryUser = messages[messages.length - 1]?.content || '';
+      return [{
+        parsed: {
+          rename: {
+            mod_0: { path: 'src/a.ts', summary: 'A.' },
+            mod_1: { path: 'src/b.ts', summary: 'B.' },
+          },
+          merge: [],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const out = await runModuleArchitect(retryClient, mods, { filename: 'app.ts', ext: '.ts' });
+  assert.equal(out.applied, true);
+  assert.ok(seenRetryUser.includes('mod_1'), `expected retry prompt to list missing mod_1: ${seenRetryUser}`);
+});

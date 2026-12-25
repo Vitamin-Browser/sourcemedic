@@ -644,4 +644,55 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.ok(esmRes[0].code.includes('convertToUsd') && esmRes[0].code.includes('formatUsd'), `expected rank-3 provider sync names to win: ${esmRes[0].code}`);
 }
 
+// Review Fix: Family-ID `property_names` (rank 5, exact key_occs) outranks coarse unit-level inline `prop_proposals` (rank 4)
+{
+  const disjointPropCode = `
+    function computeSummary(a, b) {
+      const user = { t: a + "!" };
+      const event = { t: b + 100 };
+      console.log(user.t, event.t);
+    }
+    computeSummary("Alice", 5);
+  `;
+  let seenFamilyCount = 0;
+  const famRankClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const user = messages.find((m) => m.role === 'user')?.content || '';
+      const uid = (/### Unit `([^`]+)`/.exec(user) || [])[1];
+      const fams = [...user.matchAll(/"family":"(f\d+)","key":"t"[^}]*"sample":"((?:\\.|[^"\\])*)"/g)];
+      seenFamilyCount = fams.length;
+      const propNames = {};
+      for (const [, fid, sample] of fams) {
+        propNames[fid] = sample.includes('!') ? 'displayName' : 'timestamp';
+      }
+      return [{
+        parsed: {
+          module_path: 'src/summary.js',
+          module_summary: 'Summary.',
+          units: {
+            [uid]: {
+              restored_name: 'computeSummary',
+              summary: 'Prints user and event.',
+              // Rewrite mode inline rename uses `displayName` for both user.t and event.t (coarse inline prop_proposals rank 4)
+              // while `property_names` cleanly distinguishes BOTH families `f0` -> displayName and `f1` -> timestamp.
+              code: 'function computeSummary(label, offset) {\n  const user = { displayName: label + "!" };\n  const event = { displayName: offset + 100 };\n  console.log(user.displayName, event.displayName);\n}',
+            },
+          },
+          property_names: propNames,
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 50,
+        prompt_tokens: 50,
+      }];
+    },
+  };
+  const rFam = new StructuralRestorer(famRankClient, { maxRepairs: 0, maxRevisits: 1, clusterMode: 'rewrite' });
+  const famRes = await rFam.restoreAsset(disjointPropCode, { filename: 'summary.js' });
+  assert.equal(famRes.ok, true);
+  assert.equal(seenFamilyCount, 2, 'expected two disjoint property families for user.t and event.t');
+  assert.ok(famRes.code.includes('displayName') && famRes.code.includes('timestamp'), `expected family property_names (rank 5) to distinguish both families over inline rank-4 prop_proposals: ${famRes.code}`);
+}
+
 console.log('PASS test_structural_restorer_guards.mjs');

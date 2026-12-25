@@ -410,6 +410,7 @@ def assess_cluster_response(
             },
         )
         # Merge family-ID `property_names` proposals alongside inline `prop_proposals`
+        prop_renames_from_families = _unit_prop_renames_from_families(uid)
         if prop_renames_from_families:
             merged_props = dict(v.get("prop_proposals") or {})
             for mk, mv in prop_renames_from_families.items():

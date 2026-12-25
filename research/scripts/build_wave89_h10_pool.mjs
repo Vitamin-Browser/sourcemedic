@@ -487,8 +487,8 @@ async function searchGithubRepos(query, { perPage = 80, startPage = 1, pages = 1
 }
 
 const ENTRY_CANDIDATES_BY_BUCKET = {
-  tsx_spa: ['main.tsx', 'index.tsx', 'app.tsx', 'main.ts', 'index.ts'],
-  jsx_spa: ['main.jsx', 'index.jsx', 'app.jsx', 'main.js', 'index.js'],
+  tsx_spa: ['main.tsx', 'index.tsx', 'app.tsx', 'client.tsx', 'entry.tsx', 'main.ts', 'index.ts'],
+  jsx_spa: ['main.jsx', 'index.jsx', 'app.jsx', 'client.jsx', 'entry.jsx', 'main.js', 'index.js'],
   ts_lib: ['index.ts', 'main.ts', 'mod.ts', 'index.tsx'],
   mjs_lib: ['index.mjs', 'main.mjs', 'mod.mjs', 'index.js'],
   cjs_lib: ['index.cjs', 'main.cjs', 'index.js'],
@@ -507,7 +507,14 @@ async function inspectGithubRepo(fullName, bucket) {
   }
 
   const hasVite = ['ts', 'js', 'mjs', 'mts', 'cjs'].some((e) => names.has(`vite.config.${e}`));
-  const hasHtml = names.has('index.html');
+  let hasHtml = names.has('index.html');
+  // Match `extractStrictRealSpaContext`: many real React/Webpack/CRA SPAs place `index.html` under `public/`.
+  if (!hasHtml && names.get('public') === 'dir') {
+    const pubItems = await ghApi(`repos/${fullName}/contents/public`);
+    if (Array.isArray(pubItems) && pubItems.some((it) => it && it.type === 'file' && String(it.name) === 'index.html')) {
+      hasHtml = true;
+    }
+  }
   const hasTsconfig = names.has('tsconfig.json');
 
   if ((bucket === 'tsx_spa' || bucket === 'jsx_spa') && !hasHtml) return null;
@@ -536,7 +543,7 @@ async function inspectGithubRepo(fullName, bucket) {
   else if (hasHtml) framework = 'vanilla-spa';
 
   const dirsToCheck = (bucket === 'tsx_spa' || bucket === 'jsx_spa')
-    ? ['src']
+    ? ['src', 'app']
     : ['src', 'lib', 'source', '.'];
 
   for (const d of dirsToCheck) {
@@ -631,16 +638,19 @@ async function discoverWave89Repos({
     };
 
   const queries = [
-    // 1. TSX SPAs (React/Preact/Solid — great for .tsx Architect AND Harness-10 hook-state Cluster Prop RL!)
-    ['tsx_react_s1', 'topic:react topic:vite language:TypeScript license:mit stars:8..180 archived:false fork:false size:40..4200', 'tsx_spa'],
-    ['tsx_react_app', 'topic:react language:TypeScript license:mit canvas OR editor OR audio OR game stars:5..250 archived:false fork:false size:40..4200', 'tsx_spa'],
-    ['tsx_preact_solid', 'topic:preact OR topic:solidjs language:TypeScript license:mit stars:3..300 archived:false fork:false size:25..3800', 'tsx_spa'],
-    ['tsx_react_ap2', 'topic:react topic:vite language:TypeScript license:apache-2.0 stars:3..300 archived:false fork:false size:35..4200', 'tsx_spa'],
+    // 1. TSX SPAs (React/Preact/Solid — deep multi-page catalogs for .tsx Architect AND Harness-10 hook-state Cluster Prop RL!)
+    ['tsx_react_s1', 'topic:react topic:vite language:TypeScript license:mit stars:4..500 archived:false fork:false size:40..4500', 'tsx_spa'],
+    ['tsx_react_app', 'topic:react language:TypeScript license:mit canvas OR editor OR audio OR game OR visualizer stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
+    ['tsx_react_tools', 'topic:react language:TypeScript license:mit dashboard OR calendar OR kanban OR diagram OR music stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
+    ['tsx_preact_solid', 'topic:preact OR topic:solidjs language:TypeScript license:mit stars:2..500 archived:false fork:false size:25..4200', 'tsx_spa'],
+    ['tsx_react_ap2', 'topic:react language:TypeScript license:apache-2.0 stars:3..500 archived:false fork:false size:35..4500', 'tsx_spa'],
+    ['tsx_react_broad', 'topic:reactjs OR topic:react-app language:TypeScript license:mit stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
 
     // 2. JSX SPAs (React/Preact .jsx)
-    ['jsx_react_vite', 'topic:react topic:vite language:JavaScript license:mit stars:4..250 archived:false fork:false size:30..3800', 'jsx_spa'],
-    ['jsx_preact', 'topic:preact language:JavaScript license:mit stars:2..250 archived:false fork:false size:25..3500', 'jsx_spa'],
-    ['jsx_react_app', 'topic:react language:JavaScript license:mit editor OR game OR dashboard stars:5..200 archived:false fork:false size:35..3800', 'jsx_spa'],
+    ['jsx_react_vite', 'topic:react topic:vite language:JavaScript license:mit stars:2..500 archived:false fork:false size:30..4200', 'jsx_spa'],
+    ['jsx_preact', 'topic:preact language:JavaScript license:mit stars:2..400 archived:false fork:false size:25..3800', 'jsx_spa'],
+    ['jsx_react_app', 'topic:react language:JavaScript license:mit editor OR game OR dashboard OR player OR planner stars:2..400 archived:false fork:false size:35..4200', 'jsx_spa'],
+    ['jsx_react_broad', 'topic:reactjs OR topic:react-app language:JavaScript license:mit stars:2..400 archived:false fork:false size:30..4200', 'jsx_spa'],
 
     // 3. TS Libraries (state machines, parsers, engines, stores, routers, UI primitives — great for .ts Architect & Prop RL!)
     ['ts_engine', 'language:TypeScript license:mit parser OR compiler OR interpreter stars:10..350 archived:false fork:false size:30..3500', 'ts_lib'],
@@ -787,7 +797,9 @@ function makeExtPlugin(cloneDir, srcRoot) {
   return {
     name: 'ext-bare-with-aliases',
     setup(build) {
-      build.onResolve({ filter: /\.(css|scss|sass|less|styl|svg|png|jpg|jpeg|gif|webp|ico|woff2?|ttf|eot|wasm|mp3|wav|ogg|mp4|webm)(\?.*)?$/i }, (args) => ({
+      build.onResolve({
+        filter: /(?:\.(?:css|scss|sass|less|styl|svg|png|jpg|jpeg|gif|webp|avif|bmp|tiff?|ico|woff2?|ttf|eot|wasm|mp3|wav|ogg|mp4|webm|glsl|wgsl|vert|frag|txt|md|yaml|yml|toml|csv|xml|html|pdf|glb|gltf|obj|mtl|hdr|exr|bin)(\?.*)?|\?(?:raw|url|worker|sharedworker|inline|react))$/i,
+      }, (args) => ({
         path: args.path,
         external: true,
       }));
@@ -1700,7 +1712,7 @@ function hasInvalidMultiExtOrSplit(plan, preModules, unitGtPaths, ext) {
   return false;
 }
 
-async function extractArchitectRowsFromBundle(bundle, repoLabel, rinfo, { resolution = 1.0, rebalance = true, modeTag = 'standard', emitStageA = false, emitMain = true } = {}) {
+async function extractArchitectRowsFromBundle(bundle, repoLabel, rinfo, { resolution = 1.0, rebalance = true, modeTag = 'standard', emitStageA = false, emitMain = true, wavePrefix = 'w89' } = {}) {
   const shipped = bundle.code;
   const smap = bundle.map;
   if (shipped.length < MIN_BUNDLE_BYTES || shipped.length > MAX_BUNDLE_BYTES) return [];
@@ -1753,7 +1765,7 @@ async function extractArchitectRowsFromBundle(bundle, repoLabel, rinfo, { resolu
 
   const rows = [];
   const archKind = rinfo.arch_kind || (bundle.html ? 'spa' : 'js_lib');
-  const sourceKind = `w89_h10_${targetExt.slice(1)}_${archKind}`;
+  const sourceKind = `${wavePrefix}_h10_${targetExt.slice(1)}_${archKind}`;
 
   // 1. Stage-A Subsystem Grouping row (especially valuable for 8..32 module larger bundles!)
   if (emitStageA && nonLib.length >= 6 && nonLib.length <= MAX_NONLIB_MODS) {
@@ -2254,7 +2266,7 @@ async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug) {
   }
 }
 
-async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxClusters = 10 } = {}) {
+async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxClusters = 10, wavePrefix = 'w89' } = {}) {
   const { assetName, code, map, propMap, html } = propBundle;
   const nonLatinHits = (code.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff]/g) || []).length;
   if (nonLatinHits > 20) return [];
@@ -2315,7 +2327,7 @@ async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxCl
 
   const rows = [];
   let nonPropCount = 0;
-  const repoLabel = `w89prop__${slug}`;
+  const repoLabel = `${wavePrefix}prop__${slug}`;
 
   for (const { pack } of scoredPacks) {
     if (rows.length >= maxClusters) break;
@@ -2566,8 +2578,8 @@ async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxCl
       source_repo: rinfo.full_name,
       license: rinfo.license || '',
       domain: rinfo.domain || 'oss',
-      source_track: 'w89_h10_terser_mangle_props',
-      source_bucket: 'w89_h10_terser_mangle_props_manifest',
+      source_track: `${wavePrefix}_h10_terser_mangle_props`,
+      source_bucket: `${wavePrefix}_h10_terser_mangle_props_manifest`,
     });
   }
   return rows;
@@ -2622,6 +2634,7 @@ async function main() {
   const outDir = path.resolve(getArg('--out-dir', DEFAULT_OUT_DIR));
   const reposFile = path.resolve(getArg('--repos-file', path.join(outDir, 'discovered_repos.json')));
   const targetArchRepos = Number(getArg('--target-arch-repos', smokeMode ? '2' : '60'));
+  const minSpaArchRepos = Number(getArg('--min-spa-arch-repos', smokeMode ? '0' : String(Math.max(1, Math.floor(targetArchRepos * 0.25)))));
   const targetPropRepos = Number(getArg('--target-prop-repos', smokeMode ? '2' : '36'));
   const maxPropClustersPerRepo = Number(getArg('--max-prop-clusters-per-repo', smokeMode ? '6' : '10'));
   const sftAnchorFrac = Number(getArg('--sft-anchor-frac', '0.20'));
@@ -2686,6 +2699,7 @@ async function main() {
   const seenArchPromptHashes = new Set();
   const seenPropPromptHashes = new Set();
   const archQualifiedRepos = new Set();
+  const spaArchQualifiedRepos = new Set();
   const propQualifiedRepos = new Set();
 
   if (fs.existsSync(rawArchPath)) {
@@ -2695,6 +2709,7 @@ async function main() {
         const r = JSON.parse(line);
         archRowsAll.push(r);
         archQualifiedRepos.add(r.source_repo);
+        if (r.arch_kind === 'spa' || r.has_dom_context) spaArchQualifiedRepos.add(r.source_repo);
         const u = String((r.prompt_messages || []).find((m) => m.role === 'user')?.content || '');
         if (u) seenArchPromptHashes.add(sha256(u.trim()));
       } catch {}
@@ -2713,24 +2728,27 @@ async function main() {
     }
   }
 
-  console.log(`[w89-h10] Loaded ${interleaved.length} candidate repos (existing archRepos=${archQualifiedRepos.size}/${targetArchRepos}, propRepos=${propQualifiedRepos.size}/${targetPropRepos})`);
+  console.log(`[${waveTag}] Loaded ${interleaved.length} candidate repos (existing archRepos=${archQualifiedRepos.size}/${targetArchRepos}, spaArchRepos=${spaArchQualifiedRepos.size}/${minSpaArchRepos}, propRepos=${propQualifiedRepos.size}/${targetPropRepos})`);
 
   const bundlerCycle = ['esbuild_terser', 'esbuild', 'webpack5'];
   let bundlerIdx = 0;
   let attempted = 0;
+  const isSpaCandidate = (r) => Boolean(r && (r.arch_kind === 'spa' || r.has_index_html || r.bucket === 'tsx_spa' || r.bucket === 'jsx_spa'));
 
   // Step 2: Sequential clone -> bundle -> extract -> immediate rm -rf!
   for (let i = 0; i < interleaved.length; i++) {
-    if (archQualifiedRepos.size >= targetArchRepos && propQualifiedRepos.size >= targetPropRepos) {
-      console.log(`[w89-h10] Targets reached! archRepos=${archQualifiedRepos.size}, propRepos=${propQualifiedRepos.size}`);
+    const remainingSpaCands = interleaved.slice(i).some((r) => r?.full_name && !doneLog.repos[r.full_name] && isSpaCandidate(r));
+    const needSpaArch = spaArchQualifiedRepos.size < minSpaArchRepos && remainingSpaCands;
+    if (archQualifiedRepos.size >= targetArchRepos && !needSpaArch && propQualifiedRepos.size >= targetPropRepos) {
+      console.log(`[${waveTag}] Targets reached! archRepos=${archQualifiedRepos.size} (spa=${spaArchQualifiedRepos.size}), propRepos=${propQualifiedRepos.size}`);
       break;
     }
     if (repoLimit > 0 && attempted >= repoLimit && (archQualifiedRepos.size > 0 || propQualifiedRepos.size > 0)) {
-      console.log(`[w89-h10] Reached --limit ${repoLimit}`);
+      console.log(`[${waveTag}] Reached --limit ${repoLimit}`);
       break;
     }
     if (repoLimit > 0 && attempted >= repoLimit * 3) {
-      console.log(`[w89-h10] Reached max smoke attempts (${repoLimit * 3})`);
+      console.log(`[${waveTag}] Reached max smoke attempts (${repoLimit * 3})`);
       break;
     }
 
@@ -2738,10 +2756,17 @@ async function main() {
     const fn = rinfo.full_name;
     if (!fn || doneLog.repos[fn]) continue;
 
-    const needArch = archQualifiedRepos.size < targetArchRepos;
+    const repoIsSpa = isSpaCandidate(rinfo);
+    // Reserve slots for SPA Architect repos so pure library repos cannot crowd out SPA Arch rows.
+    const nonSpaArchCap = Math.max(0, targetArchRepos - minSpaArchRepos);
+    const nonSpaArchCount = Math.max(0, archQualifiedRepos.size - spaArchQualifiedRepos.size);
+    const needArch = repoIsSpa
+      ? (archQualifiedRepos.size < targetArchRepos || spaArchQualifiedRepos.size < minSpaArchRepos)
+      : (archQualifiedRepos.size < targetArchRepos && (!remainingSpaCands || nonSpaArchCount < nonSpaArchCap));
     const needProp = propQualifiedRepos.size < targetPropRepos;
+    if (!needArch && !needProp) continue;
     const slug = slugify(fn);
-    const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), `w89_${slug.slice(0, 14)}_`));
+    const cloneDir = fs.mkdtempSync(path.join(os.tmpdir(), `${wavePrefix}_${slug.slice(0, 14)}_`));
     const t0 = Date.now();
     let repoArchCount = 0;
     let repoPropCount = 0;
@@ -2761,7 +2786,7 @@ async function main() {
         const bnd = await bundleRepoForArchitect(cloneDir, rinfo, slug, prefBundler);
         if (bnd) {
           detectedExt = bnd.targetExt;
-          const repoLabel = `w89arch__${slug}`;
+          const repoLabel = `${wavePrefix}arch__${slug}`;
           const emitArch = (r) => {
             const u = String((r.prompt_messages || []).find((m) => m.role === 'user')?.content || '');
             const ph = sha256(u.trim());
@@ -2782,7 +2807,7 @@ async function main() {
             if (gotStd) break;
             try {
               const rows = await extractArchitectRowsFromBundle(bnd, repoLabel, rinfo, {
-                resolution: res, rebalance: true, modeTag: 'standard', emitStageA: !gotStageA, emitMain: true,
+                resolution: res, rebalance: true, modeTag: 'standard', emitStageA: !gotStageA, emitMain: true, wavePrefix,
               });
               for (const r of rows) {
                 if (r.task === 'subsystem_stage_a' && !gotStageA && emitArch(r)) gotStageA = true;
@@ -2795,7 +2820,7 @@ async function main() {
               if (gotStageA) break;
               try {
                 const rows = await extractArchitectRowsFromBundle(bnd, repoLabel, rinfo, {
-                  resolution: resA, rebalance: true, modeTag: 'standard', emitStageA: true, emitMain: false,
+                  resolution: resA, rebalance: true, modeTag: 'standard', emitStageA: true, emitMain: false, wavePrefix,
                 });
                 for (const r of rows) {
                   if (r.task === 'subsystem_stage_a' && !gotStageA && emitArch(r)) gotStageA = true;
@@ -2811,7 +2836,7 @@ async function main() {
             if (gotMerge) break;
             try {
               const rows = await extractArchitectRowsFromBundle(bnd, repoLabel, rinfo, {
-                ...cfg, modeTag: 'perturbed_merge', emitStageA: false, emitMain: true,
+                ...cfg, modeTag: 'perturbed_merge', emitStageA: false, emitMain: true, wavePrefix,
               });
               for (const r of rows) {
                 if (r.task === 'architect_v1_perturbed_merge' && !gotMerge && emitArch(r)) gotMerge = true;
@@ -2826,14 +2851,17 @@ async function main() {
             if (gotSplit) break;
             try {
               const rows = await extractArchitectRowsFromBundle(bnd, repoLabel, rinfo, {
-                ...cfg, modeTag: 'perturbed_split', emitStageA: false, emitMain: true,
+                ...cfg, modeTag: 'perturbed_split', emitStageA: false, emitMain: true, wavePrefix,
               });
               for (const r of rows) {
                 if (r.task === 'architect_v1_perturbed_split' && !gotSplit && emitArch(r)) gotSplit = true;
               }
             } catch {}
           }
-          if (repoArchCount > 0) archQualifiedRepos.add(fn);
+          if (repoArchCount > 0) {
+            archQualifiedRepos.add(fn);
+            if (repoIsSpa || bnd.html) spaArchQualifiedRepos.add(fn);
+          }
         }
       }
 
@@ -2843,6 +2871,7 @@ async function main() {
         if (propBnd) {
           const cRows = await extractPropClusterRowsFromBundle(propBnd, rinfo, slug, {
             maxClusters: maxPropClustersPerRepo,
+            wavePrefix,
           });
           for (const r of cRows) {
             const u = String((r.messages || []).find((m) => m.role === 'user')?.content || '');

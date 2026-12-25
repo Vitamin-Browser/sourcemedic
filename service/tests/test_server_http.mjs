@@ -286,13 +286,18 @@ try {
   // OpenAPI parity.
   {
     const spec = JSON.parse(fs.readFileSync(path.join(SERVICE, '..', 'docs', 'openapi.json'), 'utf8'));
-    assert.deepEqual(new Set(Object.keys(spec.paths)), new Set(['/v1/health', '/v1/map', '/v1/map/verify', '/metrics', '/v1/index/lookup', '/v1/index/publish', '/v1/index/files']));
+    assert.deepEqual(new Set(Object.keys(spec.paths)), new Set(['/v1/health', '/v1/skeleton', '/v1/map', '/v1/map/verify', '/metrics', '/v1/index/lookup', '/v1/index/publish', '/v1/index/files']));
     const { url } = await start();
     const wrong = { string: 7, boolean: 'yes', integer: 1.5, number: 'nan', object: [], array: {} };
     for (const [name, schema] of Object.entries(spec.components.schemas.MapRequest.properties)) {
       if (name === 'code') continue;
-      const types = new Set('type' in schema ? [schema.type] : schema.oneOf.map((alt) => alt.type));
-      const value = types.size === 1 ? wrong[[...types].sort()[0]]
+      const rawTypes = 'type' in schema
+        ? (Array.isArray(schema.type) ? schema.type : [schema.type])
+        : schema.oneOf.flatMap((alt) => (Array.isArray(alt.type) ? alt.type : [alt.type]));
+      const types = new Set(rawTypes);
+      const nonNull = [...types].filter((t) => t !== 'null').sort();
+      const value = nonNull.length === 1 && nonNull[0] in wrong
+        ? wrong[nonNull[0]]
         : Object.entries({ number: 1.5, boolean: true, array: [] }).find(([k]) => !types.has(k))[1];
       assert.equal((await call(`${url}/v1/map`, { code: 'function a(){return 1}', [name]: value })).status, 400, name);
     }

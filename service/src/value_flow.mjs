@@ -55,10 +55,26 @@ const PURE_FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'parseInt', 'pars
   'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape', 'clearTimeout', 'clearInterval', 'Symbol', 'BigInt', 'Object']);
 const PURE_STATICS = new Set(['Math', 'Number', 'Date', 'String', 'Array.isArray', 'Object.is']);
 const REACT_PKG_RE = /^(?:react|preact(?:\/hooks|\/compat)?)$/;
+const PREACT_SIGNALS_PKG_RE = /^@preact\/signals(?:-core|-react)?$/;
 const VUE_PKG_RE = /^(?:vue|@vue\/reactivity|@vue\/runtime-core)$/;
 const SOLID_PKG_RE = /^(?:solid-js(?:\/store)?)$/;
 const HOOK_KIND_BY_PKG = {
-  react: { useState: 'react_useState', useRef: 'react_useRef', useMemo: 'react_useMemo' },
+  react: {
+    useState: 'react_useState',
+    useRef: 'react_useRef',
+    useMemo: 'react_useMemo',
+    useCallback: 'react_useCallback',
+    useEffect: 'react_useEffect',
+    useLayoutEffect: 'react_useEffect',
+    useReducer: 'react_useReducer',
+    memo: 'react_memo',
+    forwardRef: 'react_memo',
+  },
+  preact_signals: {
+    signal: 'vue_ref',
+    computed: 'vue_computed',
+    effect: 'react_useEffect',
+  },
   vue: {
     reactive: 'vue_reactive',
     shallowReactive: 'vue_reactive',
@@ -66,18 +82,35 @@ const HOOK_KIND_BY_PKG = {
     ref: 'vue_ref',
     shallowRef: 'vue_ref',
     computed: 'vue_computed',
+    watchEffect: 'react_useEffect',
+    onMounted: 'react_useEffect',
+    onUnmounted: 'react_useEffect',
   },
-  solid: { createSignal: 'solid_createSignal', createStore: 'solid_createStore' },
+  solid: {
+    createSignal: 'solid_createSignal',
+    createStore: 'solid_createStore',
+    createMemo: 'solid_createMemo',
+    createEffect: 'react_useEffect',
+    onMount: 'react_useEffect',
+    onCleanup: 'react_useEffect',
+  },
 };
 const DISTINCTIVE_HOOK_KINDS = {
   useState: 'react_useState',
   useRef: 'react_useRef',
   useMemo: 'react_useMemo',
+  useCallback: 'react_useCallback',
+  useEffect: 'react_useEffect',
+  useLayoutEffect: 'react_useEffect',
+  useReducer: 'react_useReducer',
   createSignal: 'solid_createSignal',
   createStore: 'solid_createStore',
+  createMemo: 'solid_createMemo',
+  createEffect: 'react_useEffect',
   reactive: 'vue_reactive',
   shallowReactive: 'vue_reactive',
   computed: 'vue_computed',
+  watchEffect: 'react_useEffect',
 };
 // `input`: one file's AST, or the scripts of one app, `[{ast, path, editable}]`, parsed with
 // offsets that do not overlap (positions in the results are those offsets). In an app, classic
@@ -1296,30 +1329,106 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (fnPath.node.generator) add(f.retNode, generatorOf(fnPath));
   }
 
-  // JSX hands its attributes, children and components to the framework: all of them are external.
-  // An attribute name is a key of a props object (or a DOM attribute) the outside reads.
+  // JSX elements/fragments: host elements (`<div>`) escape their attributes and children to the
+  // DOM, while local component elements (`<Child item={state} />`) wire props into the component's
+  // parameter identically to `jsxFactory` so `liftJsx` never creates false escapes on internal
+  // component state! JSX attribute keys themselves are pinned (`node: null`) because JSX attributes
+  // are not edited by property renaming.
   function jsx(path) {
-    const element = (p) => {
-      const name = p.node.openingElement.name;
-      if (t.isJSXIdentifier(name) && /^[A-Z]/.test(name.name)) { const b = bindingOf(p, name.name); if (b) escapeNode(varNode(b)); }
-      else if (t.isJSXMemberExpression(name)) {
-        let root = name;
-        while (t.isJSXMemberExpression(root)) root = root.object;
-        const b = t.isJSXIdentifier(root) ? bindingOf(p, root.name) : null;
-        if (b) escapeNode(varNode(b));
+    if (path.isJSXFragment()) {
+      for (const ch of path.get('children')) {
+        if (ch.isJSXElement() || ch.isJSXFragment()) ev(ch);
+        else if (ch.isJSXExpressionContainer() && !ch.get('expression').isJSXEmptyExpression()) {
+          escapeNode(ev(ch.get('expression')));
+        }
       }
-    };
-    if (path.isJSXElement()) element(path);
-    path.traverse({
-      JSXAttribute(p) {
-        if (t.isJSXIdentifier(p.node.name)) sites.push({ key: p.node.name.name, recv: topNode, node: null });
-        const v = p.get('value');
-        if (v.isJSXExpressionContainer()) escapeNode(ev(v.get('expression')));
-      },
-      JSXSpreadAttribute(p) { escapeNode(ev(p.get('argument'))); },
-      JSXExpressionContainer(p) { if (!p.parentPath.isJSXAttribute() && !p.get('expression').isJSXEmptyExpression()) escapeNode(ev(p.get('expression'))); },
-      JSXElement(p) { element(p); },
-      Function(p) { p.skip(); },
+      return;
+    }
+    const opening = path.get('openingElement');
+    const namePath = opening.get('name');
+    const name = namePath.node;
+    let typeNode = null; // null => host element (`<div>`)
+    if (t.isJSXIdentifier(name)) {
+      if (/^[A-Z]/.test(name.name)) {
+        const b = bindingOf(namePath, name.name);
+        if (b) typeNode = varNode(b);
+        else if (scriptGlobals.has(name.name)) typeNode = varNode(scriptGlobals.get(name.name));
+        else typeNode = topNode;
+      }
+    } else if (t.isJSXMemberExpression(name)) {
+      let curNode = name;
+      while (t.isJSXMemberExpression(curNode)) curNode = curNode.object;
+      const b = t.isJSXIdentifier(curNode) ? bindingOf(namePath, curNode.name) : null;
+      if (b) escapeNode(varNode(b));
+      typeNode = topNode;
+    } else if (t.isJSXNamespacedName(name)) {
+      typeNode = topNode;
+    }
+
+    const attrs = opening.get('attributes');
+    const children = path.get('children');
+    if (typeNode === null) {
+      for (const attr of attrs) {
+        if (attr.isJSXAttribute()) {
+          if (t.isJSXIdentifier(attr.node.name)) sites.push({ key: attr.node.name.name, recv: topNode, node: null });
+          const v = attr.get('value');
+          if (v.isJSXExpressionContainer() && !v.get('expression').isJSXEmptyExpression()) escapeNode(ev(v.get('expression')));
+          else if (v.isJSXElement() || v.isJSXFragment()) ev(v);
+        } else if (attr.isJSXSpreadAttribute()) {
+          escapeNode(ev(attr.get('argument')));
+        }
+      }
+      for (const ch of children) {
+        if (ch.isJSXElement() || ch.isJSXFragment()) ev(ch);
+        else if (ch.isJSXExpressionContainer() && !ch.get('expression').isJSXEmptyExpression()) escapeNode(ev(ch.get('expression')));
+      }
+      return;
+    }
+
+    const props = alloc('object', path.node);
+    const pNode = node();
+    add(pNode, props);
+    for (const attr of attrs) {
+      if (attr.isJSXAttribute()) {
+        const attrKey = t.isJSXIdentifier(attr.node.name) ? attr.node.name.name : null;
+        const v = attr.get('value');
+        let valNode = null;
+        if (v.isJSXExpressionContainer() && !v.get('expression').isJSXEmptyExpression()) valNode = ev(v.get('expression'));
+        else if (v.isStringLiteral() || v.isJSXElement() || v.isJSXFragment()) valNode = ev(v);
+        if (attrKey === 'key') {
+          if (valNode != null) textUses.push(valNode);
+        } else if (attrKey === 'ref') {
+          if (valNode != null) escapeNode(valNode);
+        } else if (attrKey !== null) {
+          sites.push({ key: attrKey, recv: pNode, node: null });
+          if (valNode != null) edge(valNode, field(props, attrKey));
+        } else if (valNode != null) {
+          escapeNode(valNode);
+        }
+      } else if (attr.isJSXSpreadAttribute()) {
+        const argNode = ev(attr.get('argument'));
+        escapeNode(argNode);
+        copyInto(argNode, props);
+      }
+    }
+    for (const ch of children) {
+      if (ch.isJSXElement() || ch.isJSXFragment()) edge(ev(ch), field(props, 'children'));
+      else if (ch.isJSXExpressionContainer() && !ch.get('expression').isJSXEmptyExpression()) edge(ev(ch.get('expression')), field(props, 'children'));
+    }
+    whenValue(typeNode, (tv) => {
+      if (isObj(tv) && tv.fn && !tv.native && !tv.builtin) {
+        declareFn(tv);
+        if (tv.paramNodes[0] !== undefined) edge(pNode, tv.paramNodes[0]);
+        for (const p of tv.paramNodes.slice(1)) add(p, TOP);
+        escapeNode(tv.retNode);
+        if (!tv.fieldsEscape) { tv.fieldsEscape = true; for (const n of tv.fields.values()) escapeNode(n); }
+      } else if (isObj(tv) && tv.cls) {
+        wireOne(tv, { isNew: true, argNodes: [pNode, topNode], spreads: [], recv: null, out: node(), path, ctx: curCtx });
+        store(tv.instancesNode, 'props', pNode);
+        escapeValue(tv);
+      } else {
+        escapeNode(pNode);
+      }
     });
   }
 
@@ -1378,9 +1487,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   let hasVueImport = false;
   const pkgKindOf = (src) => (
     REACT_PKG_RE.test(src) ? 'react'
-      : VUE_PKG_RE.test(src) ? 'vue'
-        : SOLID_PKG_RE.test(src) ? 'solid'
-          : null
+      : PREACT_SIGNALS_PKG_RE.test(src) ? 'preact_signals'
+        : VUE_PKG_RE.test(src) ? 'vue'
+          : SOLID_PKG_RE.test(src) ? 'solid'
+            : null
   );
   const globalNamespacePkg = (name) => (
     name === 'React' || name === 'Preact' ? 'react'
@@ -1426,7 +1536,8 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       // Unbound free identifier: only match distinctive hook names with valid call shape.
       const k = DISTINCTIVE_HOOK_KINDS[c.name] || (c.name === 'ref' && hasVueImport ? 'vue_ref' : null);
       if (!k) return null;
-      if (k === 'react_useMemo' && args.length < 1) return null;
+      if ((k === 'react_useMemo' || k === 'react_useCallback' || k === 'react_useEffect' || k === 'solid_createMemo') && (args.length < 1 || args.length > 2)) return null;
+      if (k === 'react_useReducer' && (args.length < 2 || args.length > 3)) return null;
       if ((k === 'vue_reactive' || k === 'vue_computed' || k === 'solid_createStore') && args.length !== 1) return null;
       if ((k === 'react_useState' || k === 'react_useRef' || k === 'vue_ref') && args.length > 1) return null;
       if (k === 'solid_createSignal' && args.length > 2) return null;
@@ -1440,7 +1551,10 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         const k = HOOK_KIND_BY_PKG[pkg]?.[prop];
         if (k) return { kind: k, memberNode: c.property };
       }
-      if ((!ob || unresolvedImportNamespaces.has(ob)) && ['useState', 'useRef', 'useMemo', 'createSignal', 'createStore'].includes(prop)) {
+      if ((!ob || unresolvedImportNamespaces.has(ob)) && [
+        'useState', 'useRef', 'useMemo', 'useCallback', 'useEffect', 'useLayoutEffect', 'useReducer',
+        'createSignal', 'createStore', 'createMemo', 'createEffect',
+      ].includes(prop)) {
         return { kind: DISTINCTIVE_HOOK_KINDS[prop], memberNode: c.property };
       }
     }
@@ -1528,6 +1642,74 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       }
       case 'react_useMemo': {
         if (argNodes[0] != null) callbackOf(argNodes[0], [], out);
+        return true;
+      }
+      case 'react_useCallback':
+      case 'react_memo': {
+        if (argNodes[0] != null) edge(argNodes[0], out);
+        return true;
+      }
+      case 'react_useEffect': {
+        if (argNodes[0] != null) {
+          const cleanup = node();
+          callbackOf(argNodes[0], [], cleanup);
+          callbackOf(cleanup, [], node());
+        }
+        return true;
+      }
+      case 'react_useReducer': {
+        const reducerNode = argNodes[0];
+        const stateNode = node();
+        if (argNodes[2] != null) {
+          callbackOf(argNodes[2], [() => argNodes[1] ?? topNode], stateNode);
+        } else if (argNodes[1] != null) {
+          edge(argNodes[1], stateNode);
+        }
+        const actionParam = node();
+        if (reducerNode != null) {
+          whenValue(reducerNode, (rv) => {
+            if (rv === TOP) {
+              escapeNode(stateNode);
+              escapeNode(actionParam);
+              add(stateNode, TOP);
+              return;
+            }
+            if (isObj(rv) && (rv.fn || rv.builtin)) {
+              declareFn(rv);
+              if (rv.paramNodes[0] !== undefined) edge(stateNode, rv.paramNodes[0]);
+              if (rv.paramNodes[1] !== undefined) edge(actionParam, rv.paramNodes[1]);
+              edge(rv.retNode, stateNode);
+            }
+          });
+        }
+        const dispatch = alloc('function', e, {
+          fn: null,
+          paramNodes: [actionParam],
+          thisNode: node(),
+          retNode: node(),
+          argumentsNode: node(),
+          builtin: true,
+        });
+        const dispatchNode = node();
+        add(dispatchNode, dispatch);
+        const tuple = alloc('array', e, { tupleNodes: [stateNode, dispatchNode] });
+        edge(stateNode, field(tuple, '[]'));
+        edge(dispatchNode, field(tuple, '[]'));
+        add(out, tuple);
+        return true;
+      }
+      case 'solid_createMemo': {
+        const valNode = node();
+        if (argNodes[0] != null) callbackOf(argNodes[0], [() => argNodes[1] ?? valNode], valNode);
+        const getter = alloc('function', e, {
+          fn: null,
+          paramNodes: [],
+          thisNode: node(),
+          retNode: valNode,
+          argumentsNode: node(),
+          builtin: true,
+        });
+        add(out, getter);
         return true;
       }
       case 'vue_reactive': {
@@ -1702,9 +1884,12 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     if (t.isImport(callee)) { dynamicImport(path, args[0], args.slice(1), out); return; }
     // The runtime running a factory, and chunks pushing theirs, are modelled by `linkWebpackModules`.
     if (webpack && (path.node === webpack.call || webpack.pushCalls.has(path.node))) {
-      if ((t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) && !t.isPrivateName(callee.property)) {
-        const wk = keyOf(callee.property, callee.computed);
-        if (wk !== null) site(wk, topNode, callee.property, { pin: 'builtin_method' });
+      if (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) {
+        if (webpack.pushCalls.has(path.node)) ev(calleePath.get('object'));
+        if (!t.isPrivateName(callee.property)) {
+          const wk = keyOf(callee.property, callee.computed);
+          if (wk !== null) site(wk, topNode, callee.property, { pin: 'builtin_method' });
+        }
       }
       add(out, TOP);
       return;

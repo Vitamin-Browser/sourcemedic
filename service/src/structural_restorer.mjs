@@ -1142,10 +1142,10 @@ export class StructuralRestorer {
             const uOccs = dictOr(own(finfo, 'unit_occs'));
             if (truthy(uOccs)) {
               for (const [fUid, occs] of Object.entries(uOccs)) {
-                put(propMap, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, unit: fUid, family: pyStr(fid), key_occs: occs });
+                put(propMap, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: pyStr(fid), key_occs: occs });
               }
             } else {
-              put(propMap, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, family: pyStr(fid) });
+              put(propMap, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, family: pyStr(fid) });
             }
           }
         }
@@ -2304,13 +2304,13 @@ export class StructuralRestorer {
           const uOccs = dictOr(own(finfo, 'unit_occs'));
           if (truthy(uOccs)) {
             for (const [fUid, occs] of Object.entries(uOccs)) {
-              put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, unit: fUid, family: pyStr(fid), key_occs: occs });
+              put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: pyStr(fid), key_occs: occs });
             }
           } else {
-            put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, family: pyStr(fid) });
+            put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, family: pyStr(fid) });
           }
           put(knownPropNames, pyStr(fid), pname);
-          put(knownPropRank, pyStr(fid), 3);
+          put(knownPropRank, pyStr(fid), 5);
           // Propagate consistent naming across linked copy-through peer families at rank 2 (a direct
           // rank-3 proposal on the peer still takes precedence).
           for (const [otherFid, otherInfo] of Object.entries(familyInfo)) {
@@ -2491,13 +2491,13 @@ export class StructuralRestorer {
               const uOccs = dictOr(own(finfo, 'unit_occs'));
               if (truthy(uOccs)) {
                 for (const [fUid, occs] of Object.entries(uOccs)) {
-                  put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, unit: fUid, family: pyStr(fid), key_occs: occs });
+                  put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: pyStr(fid), key_occs: occs });
                 }
               } else {
-                put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 3, family: pyStr(fid) });
+                put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, family: pyStr(fid) });
               }
               put(knownPropNames, pyStr(fid), pname);
-              put(knownPropRank, pyStr(fid), 3);
+              put(knownPropRank, pyStr(fid), 5);
             }
           }
         }

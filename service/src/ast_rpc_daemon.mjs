@@ -588,6 +588,7 @@ export async function dispatch(method, params = {}) {
     }
     case 'architect-subsystem-messages': {
       const filename = String(params.filename || 'app.js');
+      const bundleStem = params.bundle_stem !== undefined ? String(params.bundle_stem) : deriveBundleStem(filename);
       const subsystems = clusterModulesIntoSubsystems(params.modules || [], {
         targetSubsystems: Number(params.target_subsystems || 12),
         maxPerSubsystem: Number(params.max_per_subsystem || 22),
@@ -598,6 +599,7 @@ export async function dispatch(method, params = {}) {
       });
       return {
         ok: true,
+        bundle_stem: bundleStem,
         subsystems: subsystems.map((s) => ({ id: s.id, layer: s.layer, module_ids: s.modules.map((m) => m.id) })),
         messages,
         schema: SUBSYSTEM_ARCHITECT_RESPONSE_SCHEMA,
@@ -630,21 +632,23 @@ export async function dispatch(method, params = {}) {
       const targetExt = String(params.ext || (extMatch ? `.${extMatch[1].toLowerCase()}` : '.js'));
       const list = Array.isArray(params.modules) ? params.modules : [];
       const rawText = typeof params.raw_text === 'string' ? params.raw_text : '';
-      let plan = (params.parsed && typeof params.parsed === 'object' && params.parsed.rename && typeof params.parsed.rename === 'object' && Object.keys(params.parsed.rename).length)
-        ? params.parsed
-        : null;
+      const hasPlanEntries = (p) => Boolean(
+        p && typeof p === 'object' && p.rename && typeof p.rename === 'object'
+        && (Object.keys(p.rename).length || (Array.isArray(p.split) && p.split.length)),
+      );
+      let plan = hasPlanEntries(params.parsed) ? params.parsed : null;
       let salvaged = false;
       if (!plan && rawText) {
         const res = parseArchitectJson(rawText);
         plan = res.plan;
         salvaged = res.salvaged;
       }
-      const usable = Boolean(plan && typeof plan === 'object' && plan.rename && typeof plan.rename === 'object' && Object.keys(plan.rename).length);
+      const usable = hasPlanEntries(plan);
       let wasValidOtherJson = false;
       if (!usable && rawText) {
         try { const o = JSON.parse(rawText.trim()); if (o && typeof o === 'object') wasValidOtherJson = true; } catch {}
       }
-      const cov = usable ? architectPlanCoverage(list, plan) : { covered: 0, total: list.filter((m) => m && !m.library).length, coverage: 0 };
+      const cov = usable ? architectPlanCoverage(list, plan) : { covered: 0, total: list.filter((m) => m && !m.library).length, coverage: 0, missing: list.filter((m) => m && !m.library).map((m) => m.id) };
       const violations = usable ? validateArchitectPlan(list, plan, { ext: targetExt }) : [];
       const needsRetry = !wasValidOtherJson && (!usable || salvaged || cov.coverage < 0.8);
       return {
@@ -656,6 +660,7 @@ export async function dispatch(method, params = {}) {
         coverage: cov.coverage,
         covered: cov.covered,
         total: cov.total,
+        missing_mod_ids: cov.missing || [],
         violations,
         needs_retry: needsRetry,
         ext: targetExt,
@@ -999,20 +1004,31 @@ export async function dispatch(method, params = {}) {
         pack.renamable_properties = clusterProps.slice(0, 24);
       }
       // Attach any orphan safe property families (not covered by any unitSpan, e.g. top-level literals/handlers)
-      // to the largest cluster pack so no safe property family is ever invisible to the model.
-      const orphanPropFams = (propInfo.families || []).filter((f) => f && !assignedPropFams.has(f.family));
+      // across cluster packs with available slots (starting with the largest pack) so safe property
+      // families are never silently dropped when capacity exists across clusters.
+      const orphanPropFams = (propInfo.families || [])
+        .filter((f) => f && !assignedPropFams.has(f.family))
+        .sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
       if (orphanPropFams.length && clusterPacks.length) {
-        const hostPack = clusterPacks.reduce((best, p) => ((p.units?.length || 0) > (best.units?.length || 0) ? p : best), clusterPacks[0]);
-        const existing = new Set((hostPack.renamable_properties || []).map((p) => p.family));
-        const merged = [...(hostPack.renamable_properties || [])];
-        for (const f of orphanPropFams) {
-          if (!existing.has(f.family)) {
-            merged.push(f);
-            existing.add(f.family);
+        const sortedPacks = [...clusterPacks].sort((a, b) => (b.units?.length || 0) - (a.units?.length || 0));
+        let remaining = orphanPropFams;
+        for (const hostPack of sortedPacks) {
+          if (!remaining.length) break;
+          const existing = new Set((hostPack.renamable_properties || []).map((p) => p.family));
+          const merged = [...(hostPack.renamable_properties || [])];
+          const nextRemaining = [];
+          for (const f of remaining) {
+            if (merged.length < 24 && !existing.has(f.family)) {
+              merged.push(f);
+              existing.add(f.family);
+            } else if (!existing.has(f.family)) {
+              nextRemaining.push(f);
+            }
           }
+          merged.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
+          hostPack.renamable_properties = merged.slice(0, 24);
+          remaining = nextRemaining;
         }
-        merged.sort((a, b) => b.sites - a.sites || a.key.localeCompare(b.key));
-        hostPack.renamable_properties = merged.slice(0, 24);
       }
       if (propInfo.takenNames?.length) {
         for (const pack of clusterPacks) {

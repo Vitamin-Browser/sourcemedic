@@ -107,7 +107,7 @@ def _run_architect_group_via_rpc(
         return None
     messages = list(arch_req["messages"])
     schema = arch_req.get("schema")
-    eff_max_tokens = min(4096, max(min_tokens, len(non_lib) * 95 + 600))
+    eff_max_tokens = min(6144, max(min_tokens, len(non_lib) * 115 + 700))
 
     def _sample_once(msgs: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
         samples = client.sample_json(
@@ -138,13 +138,15 @@ def _run_architect_group_via_rpc(
     salvaged0 = bool(pv.get("salvaged"))
 
     if pv.get("needs_retry"):
+        missing_ids = [str(m) for m in (pv.get("missing_mod_ids") or [])][:16]
+        missing_note = f" Missing modules: {', '.join(missing_ids)}." if missing_ids else ""
         reason_hint = (
-            "Your previous reply was truncated mid-JSON."
+            f"Your previous reply was truncated mid-JSON.{missing_note}"
             if salvaged0
             else (
                 "Your previous reply was truncated or invalid JSON."
                 if plan is None
-                else f"Your previous reply only covered {round(cov0 * 100)}% of non-library modules."
+                else f"Your previous reply only covered {round(cov0 * 100)}% of non-library modules.{missing_note}"
             )
         )
         retry_msgs = [
@@ -182,14 +184,14 @@ def _run_architect_group_via_rpc(
     if violations:
         corr_msgs = [
             *messages,
-            {"role": "assistant", "content": (raw_text or json.dumps(plan))[:1200]},
+            {"role": "assistant", "content": (raw_text or json.dumps(plan))[:4000]},
             {
                 "role": "user",
                 "content": (
                     "Your previous Architect plan has validation violation(s):\n- "
                     + "\n- ".join(violations[:6])
                     + '\nFix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} '
-                    + f'(every path must end with "{target_ext}", every split entry must have >= 2 distinct groups, and every mod_id/unit_id must exist in the input).'
+                    + f'(every path must be unique and end with "{target_ext}", every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).'
                 ),
             },
         ]
@@ -267,7 +269,7 @@ def run_architect_via_rpc(
                 messages=sub_req["messages"],
                 json_schema=sub_req.get("schema"),
                 temperature=temperature,
-                max_tokens=1200,
+                max_tokens=1600,
                 num_samples=1,
             )
             sa_first = stage_a_samples[0] if stage_a_samples else {}
@@ -280,11 +282,12 @@ def run_architect_via_rpc(
         mod_lookup = {str(m["id"]): m for m in modules}
         resolved_mods: list[dict[str, Any]] = [m for m in modules if m.get("library")]
         any_applied = False
+        sub_bundle_stem = str(sub_req.get("bundle_stem") or "app") or "app"
         for sub in sub_req["subsystems"]:
             sub_mods = [mod_lookup[mid] for mid in (sub.get("module_ids") or []) if mid in mod_lookup]
             if not sub_mods:
                 continue
-            assigned_dir = str((sub_dirs.get(sub["id"]) or {}).get("dir") or f"src/app/{sub.get('layer') or 'core'}").rstrip("/")
+            assigned_dir = str((sub_dirs.get(sub["id"]) or {}).get("dir") or f"src/{sub_bundle_stem}/{sub.get('layer') or 'core'}").rstrip("/")
             plan = _run_architect_group_via_rpc(
                 rpc,
                 client,
@@ -1469,10 +1472,10 @@ class StructuralRestorer:
                         if u_occs:
                             for f_uid, occs in u_occs.items():
                                 prop_map[f"fam|{fid}|{f_uid}|{orig_k}"] = {
-                                    "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                    "from": orig_k, "to": pname, "rank": 5, "unit": f_uid, "family": str(fid), "key_occs": occs,
                                 }
                         else:
-                            prop_map[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+                            prop_map[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": str(fid)}
 
         if isinstance(sym_map, dict):
             c_ctx["assemble"]["symbol_renames"] = list(sym_map.values())
@@ -2666,12 +2669,12 @@ class StructuralRestorer:
                     if u_occs:
                         for f_uid, occs in u_occs.items():
                             property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
-                                "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                "from": orig_k, "to": pname, "rank": 5, "unit": f_uid, "family": str(fid), "key_occs": occs,
                             }
                     else:
-                        property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+                        property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": str(fid)}
                     known_prop_names[str(fid)] = pname
-                    known_prop_rank[str(fid)] = 3
+                    known_prop_rank[str(fid)] = 5
                     # Propagate consistent naming across linked copy-through peer families (e.g. `{ i: b.i }` <-> `{ i: "PIER-A4" }`)
                     # at rank 2 (so a direct rank-3 proposal on the peer still takes precedence).
                     for other_fid, other_info in family_info.items():
@@ -2875,12 +2878,12 @@ class StructuralRestorer:
                                 if u_occs:
                                     for f_uid, occs in u_occs.items():
                                         property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
-                                            "from": orig_k, "to": pname, "rank": 3, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                            "from": orig_k, "to": pname, "rank": 5, "unit": f_uid, "family": str(fid), "key_occs": occs,
                                         }
                                 else:
-                                    property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 3, "family": str(fid)}
+                                    property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": str(fid)}
                                 known_prop_names[str(fid)] = pname
-                                known_prop_rank[str(fid)] = 3
+                                known_prop_rank[str(fid)] = 5
 
         def _has_top_level_unit(nm: str) -> bool:
             return any(str((unit_spans.get(uid) or {}).get("scope") or "").endswith("::0") for uid in (name_to_uids.get(nm) or []))

@@ -1,6 +1,6 @@
 // What the structural restorer keeps from a model's rewrite, and what it tells the model.
 import assert from 'node:assert/strict';
-import { assessUnit, unitFeedback, applyProgramRenames, applyScopedRenames, checkWholeFile, extractUnitIdentifiers, applyUnitRenameManifest } from '../src/structural_rename.mjs';
+import { assessUnit, unitFeedback, applyProgramRenames, applyScopedRenames, checkWholeFile, extractUnitIdentifiers, applyUnitRenameManifest, analyzeRenamableProperties, analyzeAppRenamableProperties } from '../src/structural_rename.mjs';
 
 const orig = 'function a(b){if(!b)return 0;c.log(b.id);b.seen=!0;return b.id*2}';
 
@@ -1327,4 +1327,42 @@ console.log('PASS structural restorer keeps proven, tested and named code, and e
   assert.equal(asmEsm.whole_file.rename_check, 'passed');
 
   console.log('PASS Regression: Duplicate declaration "_ctx7" collision & scope-crawl guard');
+}
+
+// Review Fixes: bounded property sample lengths + consistent unit_occs dict shape in analyzeAppRenamableProperties
+{
+  const longStr = 'VeryLongDomainDescriptionStringThatWouldOtherwiseBlowUpCompactJsonPromptBudget'.repeat(3);
+  const srcSample = `
+    function build() {
+      const item = { h: "${longStr}", k: 1 };
+      const copy = { h: item.h };
+      console.log("<dt>Heading Label</dt><dd>" + item.h + "</dd>", copy.h, item.k);
+    }
+    build();
+  `;
+  const info = analyzeRenamableProperties(srcSample, {
+    'app.js::build@5': { id: 'app.js::build@5', start: 0, end: srcSample.length },
+  });
+  assert.ok(info.families.length >= 2, 'expected renamable families for h and k');
+  for (const f of info.families) {
+    assert.ok((f.sample || '').length <= 220, `expected bounded sample <= 220 chars, got ${(f.sample || '').length}`);
+  }
+
+  const f0 = 'export function mk(){ return { q: 1 }; }';
+  const f1 = 'import { mk } from "./a.js"; function run(){ const x = mk(); return x.q + 1; } run();';
+  const appProps = analyzeAppRenamableProperties(
+    [{ code: f0, path: 'a.js', editable: true }, { code: f1, path: 'b.js', editable: true }],
+    [
+      { 'a.js::mk@0': { id: 'a.js::mk@0', start: 0, end: f0.length } },
+      { 'b.js::run@0': { id: 'b.js::run@0', start: 0, end: f1.length } },
+    ],
+  );
+  const qFam = appProps.families.find((f) => f.key === 'q');
+  assert.ok(qFam, 'expected cross-file family for q');
+  assert.ok(qFam.unit_occs && !Array.isArray(qFam.unit_occs), 'app family unit_occs must be a uid->occs map');
+  assert.ok(Array.isArray(qFam.unit_occs['a.js::mk@0']) && Array.isArray(qFam.unit_occs['b.js::run@0']));
+  const bRec = (appProps.byFileUnit[1]['b.js::run@0'] || []).find((f) => f.key === 'q');
+  assert.ok(bRec && !Array.isArray(bRec.unit_occs) && Array.isArray(bRec.unit_occs['b.js::run@0']));
+
+  console.log('PASS Review Fixes: bounded property sample lengths & cross-file unit_occs dict parity');
 }

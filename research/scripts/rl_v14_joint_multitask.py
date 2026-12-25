@@ -379,7 +379,10 @@ def main() -> None:
             for g in arch_grades:
                 reason = str(g.get("reason") or "")
                 if not g.get("valid"):
-                    if args.split_invalid_penalty > 0.0 and reason == "invalid_split_entry":
+                    if args.split_invalid_penalty > 0.0 and (
+                        reason in ("invalid_split_entry", "invalid_split_group")
+                        or reason.startswith(("unknown_split_unit_id:", "unknown_split_subgroup_id:"))
+                    ):
                         g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
                     elif args.ext_invalid_penalty > 0.0 and (
                         reason.startswith("wrong_extension:")

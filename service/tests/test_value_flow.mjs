@@ -680,3 +680,98 @@ console.log('PASS strings compiled as code protect the bindings they can see');
 
   console.log('PASS Audit Fix #2 + Bonus #2: built-in member calls & React/Vue/Solid state hook precision + soundness');
 }
+
+// Review Fixes: Lifted JSX local component prop flow + useEffect/useCallback/useReducer/memo/createMemo precision & soundness
+{
+  // 1. Lifted JSX `<Child item={s} />` + `useEffect(..., [s])` + `useCallback(..., [s])` + `React.memo` keep `s` internal.
+  const jsxHookSafe = `
+    import React, { useState, useEffect, useCallback, useReducer, memo } from "react";
+    const Child = memo(function Child(p) {
+      return <div className="row">{p.item.a}:{p.item.b}</div>;
+    });
+    function reducer(st, act) {
+      return act.k === "inc" ? { q: st.q + 1 } : st;
+    }
+    function App() {
+      const [s, setS] = useState({ a: 1, b: "ok" });
+      const [rs, dispatch] = useReducer(reducer, { q: 0 });
+      const bump = useCallback(() => {
+        setS((prev) => ({ a: prev.a + 1, b: prev.b }));
+        dispatch({ k: "inc" });
+      }, [s, rs]);
+      useEffect(() => {
+        console.log(s.a, rs.q);
+        return () => console.log(s.b);
+      }, [s, rs]);
+      return <section><Child item={s} /><button onClick={bump}>{rs.q}</button></section>;
+    }
+    export function mount() {
+      return <App />;
+    }
+  `;
+  const jsxRen = renameFileProperties(jsxHookSafe, [
+    { from: 'a', to: 'count', rank: 3 },
+    { from: 'b', to: 'label', rank: 3 },
+    { from: 'q', to: 'total', rank: 3 },
+    { from: 'k', to: 'kind', rank: 3 },
+  ]);
+  assert.equal(jsxRen.applied.a, 'count', 'lifted JSX local component + useEffect/useCallback deps must keep state.a renamable');
+  assert.equal(jsxRen.applied.b, 'label', 'lifted JSX local component + cleanup must keep state.b renamable');
+  assert.equal(jsxRen.applied.q, 'total', 'useReducer state.q must stay renamable when internal');
+  assert.equal(jsxRen.applied.k, 'kind', 'useReducer action.k must stay renamable when internal');
+
+  // 2. Soundness: passing state to an EXTERNAL component (`<ExternalComp item={s} />`) or host element MUST block renaming!
+  const jsxExternalComp = `
+    import { useState } from "react";
+    import { ExternalCard } from "ui-kit";
+    function App() {
+      const [s] = useState({ a: 1 });
+      return <ExternalCard item={s} />;
+    }
+    App();
+  `;
+  const jsxExtRen = renameFileProperties(jsxExternalComp, [{ from: 'a', to: 'count', rank: 3 }]);
+  assert.equal(jsxExtRen.applied.a, undefined, 'state passed to external JSX component must NOT be renamed');
+
+  const jsxHostEscape = `
+    import { useState } from "react";
+    function App() {
+      const [s] = useState({ a: 1 });
+      return <div data-raw={s} />;
+    }
+    App();
+  `;
+  const jsxHostRen = renameFileProperties(jsxHostEscape, [{ from: 'a', to: 'count', rank: 3 }]);
+  assert.equal(jsxHostRen.applied.a, undefined, 'state passed to host DOM element attribute must NOT be renamed');
+
+  const jsxChildLeaks = `
+    import { useState } from "react";
+    function Child(p) {
+      window.__leak = p.item;
+      return <span>{p.item.a}</span>;
+    }
+    function App() {
+      const [s] = useState({ a: 1 });
+      return <Child item={s} />;
+    }
+    App();
+  `;
+  const jsxLeakRen = renameFileProperties(jsxChildLeaks, [{ from: 'a', to: 'count', rank: 3 }]);
+  assert.equal(jsxLeakRen.applied.a, undefined, 'state leaked by local JSX child to window must NOT be renamed');
+
+  // 3. Solid createMemo / createEffect & Preact signals keep internal properties renamable.
+  const solidEffectSafe = `
+    import { createSignal, createMemo, createEffect } from "solid-js";
+    const [sig] = createSignal({ a: 2 });
+    const doubled = createMemo(() => ({ d: sig().a * 2 }));
+    createEffect(() => { console.log(doubled().d); });
+  `;
+  const solidEffRen = renameFileProperties(solidEffectSafe, [
+    { from: 'a', to: 'amount', rank: 3 },
+    { from: 'd', to: 'doubledAmount', rank: 3 },
+  ]);
+  assert.equal(solidEffRen.applied.a, 'amount');
+  assert.equal(solidEffRen.applied.d, 'doubledAmount');
+
+  console.log('PASS Review Fixes: lifted JSX component prop flow & expanded React/Solid/Vue hook precision + soundness');
+}

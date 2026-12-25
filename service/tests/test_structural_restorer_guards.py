@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -745,6 +746,61 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             self.assertIn(kept, esm_res[0]["code"])
         self.assertIn("convertToUsd", esm_res[0]["code"])
         self.assertIn("formatUsd", esm_res[0]["code"])
+
+    def test_family_property_names_outrank_coarse_inline_prop_proposals(self):
+        disjoint_prop_code = """
+        function computeSummary(a, b) {
+          const user = { t: a + "!" };
+          const event = { t: b + 100 };
+          console.log(user.t, event.t);
+        }
+        computeSummary("Alice", 5);
+        """
+        seen = {"count": 0}
+
+        class _FamRankClient:
+            guided_decoding = False
+
+            def sample_json(self, *, messages, **kwargs):
+                user = next((m["content"] for m in messages if m.get("role") == "user"), "")
+                m_uid = re.search(r"### Unit `([^`]+)`", user)
+                uid = m_uid.group(1) if m_uid else "summary.js::computeSummary@0"
+                fams = re.findall(r'"family":"(f\d+)","key":"t"[^}]*"sample":"((?:\\.|[^"\\])*)"', user)
+                seen["count"] = len(fams)
+                prop_names = {}
+                for fid, sample in fams:
+                    prop_names[fid] = "displayName" if "!" in sample else "timestamp"
+                return [{
+                    "parsed": {
+                        "module_path": "src/summary.js",
+                        "module_summary": "Summary.",
+                        "units": {
+                            uid: {
+                                "restored_name": "computeSummary",
+                                "summary": "Prints user and event.",
+                                "code": (
+                                    'function computeSummary(label, offset) {\n'
+                                    '  const user = { displayName: label + "!" };\n'
+                                    '  const event = { displayName: offset + 100 };\n'
+                                    '  console.log(user.displayName, event.displayName);\n'
+                                    '}'
+                                ),
+                            }
+                        },
+                        "property_names": prop_names,
+                        "callee_hints": {},
+                        "type_names": {},
+                    },
+                    "tokens": 50,
+                    "prompt_tokens": 50,
+                }]
+
+        r_fam = StructuralRestorer(_FamRankClient(), max_repairs=0, max_revisits=1, cluster_mode="rewrite")
+        fam_res = r_fam.restore_asset(disjoint_prop_code, filename="summary.js")
+        self.assertTrue(fam_res["ok"])
+        self.assertEqual(seen["count"], 2)
+        self.assertIn("displayName", fam_res["code"])
+        self.assertIn("timestamp", fam_res["code"])
 
 
 if __name__ == "__main__":
