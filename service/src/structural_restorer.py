@@ -2351,7 +2351,7 @@ class StructuralRestorer:
                     a = assessed[uid]
                     t_cur = tier_of(a)
                     if is_giant_gap_pass:
-                        if t_cur in ("proven", "partial", "names_only"):
+                        if t_cur in ("proven", "tested", "partial", "names_only"):
                             missed, _leaked, total_min, _missed_top = _missed_minified(uid, a)
                             if total_min >= 20 and len(missed) >= 1:
                                 weak.append(uid)
@@ -2360,7 +2360,7 @@ class StructuralRestorer:
                     if t_cur in ("names_only", "original", "partial") and a.get("feedback"):
                         weak.append(uid)
                         continue
-                    if t_cur == "proven":
+                    if t_cur in ("proven", "tested"):
                         missed, _leaked, _total_min, _missed_top = _missed_minified(uid, a)
                         if len(missed) >= 1:
                             weak.append(uid)
@@ -2435,7 +2435,7 @@ class StructuralRestorer:
                         if uid in weak:
                             continue
                         a = assessed[uid]
-                        if tier_of(a) == "proven":
+                        if tier_of(a) in ("proven", "tested"):
                             missed, _leaked, _total_min, _missed_top = _missed_minified(uid, a)
                             if missed:
                                 weak.append(uid)

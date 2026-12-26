@@ -888,10 +888,72 @@ function filterReadableDataGlobalOwnRenames(origCode, own) {
         const rebPropSet = reboundAst ? new Set(propertySites(reboundAst).names) : new Set();
         const extraProps = [...rebPropSet].filter((k) => !origPropSet.has(k));
         const newSelfRec = functions.filter((fnName) => !hasSelfRecursiveReference(origAstForGuard, fnName) && hasSelfRecursiveReference(reboundAst, fnName));
+        // Soundness guard: reject any `tested` candidate that introduces duplicate var/binding
+        // declarations in a function/block scope, loses unique local bindings relative to the
+        // original scope, or maps two distinct original bindings to the same target name in one scope.
+        const detectTestedBindingCollision = () => {
+          if (!origAstForGuard || !reboundAst) return 'missing_ast';
+          // 1. Two distinct original bindings mapped to the same target name in the same scope.
+          const targetsByOrigScope = new Map();
+          for (const item of (salvage.local || [])) {
+            const sc = item?.binding?.scope;
+            if (!sc || !item.from || !item.to) continue;
+            let m = targetsByOrigScope.get(sc);
+            if (!m) { m = new Map(); targetsByOrigScope.set(sc, m); }
+            const prevFrom = m.get(item.to);
+            if (prevFrom && prevFrom !== item.from) return `duplicate_target:${item.to}`;
+            m.set(item.to, item.from);
+          }
+          // 2. Duplicate var/param/function/block binding declarations in any scope of `reboundAst`.
+          const declsByScope = new Map();
+          let dupDecl = null;
+          const recordDecl = (scope, name) => {
+            if (!scope || !name || dupDecl) return;
+            let seen = declsByScope.get(scope);
+            if (!seen) { seen = new Set(); declsByScope.set(scope, seen); }
+            if (seen.has(name)) { dupDecl = name; return; }
+            seen.add(name);
+          };
+          traverse(reboundAst, {
+            Function(fnPath) {
+              if (dupDecl) return;
+              for (const param of fnPath.node.params || []) {
+                for (const nm of Object.keys(t.getBindingIdentifiers(param))) recordDecl(fnPath.scope, nm);
+              }
+            },
+            VariableDeclarator(dPath) {
+              if (dupDecl) return;
+              const declKind = dPath.parent?.kind;
+              const owner = declKind === 'var'
+                ? (dPath.scope.getFunctionParent() || dPath.scope.getProgramParent())
+                : dPath.scope;
+              for (const nm of Object.keys(t.getBindingIdentifiers(dPath.node.id))) recordDecl(owner, nm);
+            },
+            FunctionDeclaration(fdPath) {
+              if (dupDecl || !fdPath.node.id?.name) return;
+              const owner = fdPath.parentPath?.scope;
+              recordDecl(owner, fdPath.node.id.name);
+            },
+            ClassDeclaration(cdPath) {
+              if (dupDecl || !cdPath.node.id?.name) return;
+              const owner = cdPath.parentPath?.scope;
+              recordDecl(owner, cdPath.node.id.name);
+            },
+            CatchClause(ccPath) {
+              if (dupDecl || !ccPath.node.param) return;
+              for (const nm of Object.keys(t.getBindingIdentifiers(ccPath.node.param))) recordDecl(ccPath.scope, nm);
+            },
+          });
+          if (dupDecl) return `duplicate_decl:${dupDecl}`;
+          return null;
+        };
+        const bindingCollision = detectTestedBindingCollision();
         if (extraProps.length) {
           result.issues.push({ kind: 'property', message: `Kept un-reverted property key(s) ${extraProps.slice(0, 5).map((k) => `\`${k}\``).join(', ')} not present in the original unit.` });
         } else if (newSelfRec.length) {
           result.issues.push({ kind: 'structure', message: `Introduced self-recursive reference to ${newSelfRec.slice(0, 5).map((k) => `\`${k}\``).join(', ')} that was not recursive in the original unit.` });
+        } else if (bindingCollision) {
+          result.issues.push({ kind: 'binding', message: 'Your rewrite has duplicate or collapsed local/var bindings in the same scope; give each distinct variable its own unique name.' });
         } else {
           const diff = verifyUnitDifferential(origCode, rebound, { functions, stubs: [...known] });
           if (diff.ok) return finalize({ ...result, tier: 'tested', proof: 'differential', code: rebound, verified_code: merged ? merged.code : named.code, issues: [], tested: diff.functions.map((f) => ({ name: f.name, runs: f.runs })) });
@@ -1481,7 +1543,7 @@ export function checkWholeFile(original, candidate, options = {}) {
 const UNMANGLED_SHORT_PROPS = new Set(['id']);
 export function looksMangledProp(name) {
   return typeof name === 'string' && IDENTIFIER.test(name) && !PROTO_AND_RUNTIME_PROPS.has(name) && !UNMANGLED_SHORT_PROPS.has(name)
-    && (name.length <= 2 || /^_0x[0-9a-f]{3,}$/i.test(name) || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name) || /^[a-z]_$/i.test(name));
+    && (name.length <= 2 || /^_0x[0-9a-f]{3,}$/i.test(name) || /^[$_][A-Za-z0-9]{0,2}\$?$/.test(name) || /^[a-z]_$/i.test(name) || /^[a-z]{2}_$/.test(name) || /^[a-z]\$[a-z]$/.test(name));
 }
 
 /**
@@ -1661,7 +1723,7 @@ export function hasMangledPropertySites(code) {
  * Used by `structural-prepare` so cluster prompts tell the model exactly which short property
  * keys are safe internal keys vs. escaped/DOM/API keys.
  */
-export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 15_000_000, cap = 96, maxPerCluster = 24 } = {}) {
+export function analyzeRenamableProperties(code, unitSpans = {}, { budget = 40_000_000, cap = 96, maxPerCluster = 24 } = {}) {
   const ast = parse(code);
   const empty = { families: [], byUnit: {} };
   if (!ast) return empty;
@@ -2805,8 +2867,8 @@ function resolveModuleTarget(specifier, fromPath, paths) {
  * Unlike single-file `analyzeRenamableProperties`, objects allocated in File A and consumed in
  * File B stay inside the closed app boundary and surface in `byFileUnit` BEFORE LLM inference.
  */
-export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], { budget = 20_000_000, cap = 96 } = {}) {
-  const empty = { families: [], byFileUnit: files.map(() => ({})) };
+export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], { budget = 40_000_000, cap = 96 } = {}) {
+  const empty = { families: [], byFileUnit: files.map(() => ({})), takenNames: [] };
   if (!Array.isArray(files) || !files.length) return empty;
   const asts = files.map((f) => parse(String(f?.code || '')));
   const bases = [];
@@ -2833,7 +2895,7 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
   });
   if (!programs.length) return empty;
 
-  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), jsxAttributes: new Set() }));
+  const infos = asts.map((a) => (a ? propertySites(a) : { sites: [], names: new Set(), otherStrings: new Set(), dynamicKeyStrings: new Set(), jsxAttributes: new Set() }));
   if (!infos.some((info) => info.sites.some((s) => looksMangledProp(s.name)))) return empty;
 
   const flow = analyzeValueFlow(programs, { closed: files.length > 1, budget, cap });
@@ -2869,6 +2931,59 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
     return map;
   });
 
+  const sampleForAppFamily = (localSites, key) => {
+    const escKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const copyPat = new RegExp(`\\b${escKey}\\s*:\\s*[A-Za-z_$][\\w$]*\\.${escKey}\\b`);
+    const litValPat = new RegExp(`\\b${escKey}\\s*:\\s*(?:"[^"]*"|'[^']*'|-?(?:\\d|\\.\\d)|\\[|\\{|true\\b|false\\b)`);
+    const uiCluePat = /<dt>|<th\b|<label\b|<h[1-6]\b|aria-label|placeholder|class=|innerHTML|textContent|["'`][A-Za-z][A-Za-z0-9 _.:/-]{2,}["'`]/;
+    const methodCluePat = /\.(?:find|filter|map|includes|get|set|sort|join|toFixed|slice|replace|match|test|toLowerCase|split|flat|reduce)\b|Math\.(?:round|floor|ceil|max|min)\b|"\+"\s*\+/;
+    const opCluePat = /===|!==|[=!<>]=|\+=|-=|[*/]/;
+    let bestText = '';
+    let bestScore = -1;
+    let bestUsageText = '';
+    let bestUsageScore = -1;
+    let getterHint = '';
+    for (const s of localSites) {
+      const code = String(files[s.file]?.code || '');
+      const m = siteMetaByFile[s.file].get(s.localStart);
+      let text;
+      let sc = 0;
+      if (m?.isObjLit) {
+        const st = Math.max(m.objStart, s.localStart - 14);
+        const en = Math.min(m.objEnd, s.localStart + 64);
+        text = code.slice(st, en).replace(/\s+/g, ' ').trim();
+        sc = 2;
+        if (m.getterTargetRange && !getterHint) {
+          const g = m.getterTargetRange;
+          const gSnippet = code.slice(g.start, Math.min(g.end, g.start + 120)).replace(/\s+/g, ' ').trim();
+          if (gSnippet) getterHint = `exports ${g.name}: ${gSnippet}`;
+          sc = 4;
+        } else if (litValPat.test(text)) sc = 5;
+        else if (copyPat.test(text)) sc = 1;
+        if (sc > bestScore) { bestScore = sc; bestText = text; }
+      } else {
+        const st = Math.max(0, s.localStart - 48);
+        const en = Math.min(code.length, s.localStart + 48);
+        text = code.slice(st, en).replace(/\s+/g, ' ').trim();
+        let uSc = 0;
+        if (uiCluePat.test(text)) uSc += 5;
+        if (methodCluePat.test(text)) uSc += 2;
+        if (opCluePat.test(text)) uSc += 1;
+        if (uSc > bestUsageScore) { bestUsageScore = uSc; bestUsageText = text; }
+        if (sc > bestScore) { bestScore = sc; bestText = text; }
+      }
+    }
+    if (bestScore < 2 && bestUsageText) {
+      bestText = bestUsageText;
+    } else if (getterHint) {
+      bestText = `${bestText}  // ${getterHint}`;
+    } else if (bestScore >= 2 && bestUsageScore >= 2 && bestUsageText && !bestText.includes(bestUsageText.slice(0, 28))) {
+      bestText = `${bestText}  // used: ${bestUsageText}`;
+    }
+    if (bestText.length > 180) bestText = bestText.slice(0, 177) + '...';
+    return { sample: bestText, isCopyThrough: bestScore === 1, hasConcreteLiteral: bestScore >= 5 };
+  };
+
   const sitesByFileUnitKey = files.map((_, fi) => {
     const m = new Map();
     const spans = Object.values(unitSpansByFile[fi] || {}).filter((sp) => sp && sp.end > sp.start);
@@ -2886,7 +3001,9 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
     return m;
   });
 
+  const renamableComps = new Set();
   const families = [];
+  const pendingUnitEntries = [];
   const byFileUnit = files.map(() => ({}));
 
   found.forEach((f, idx) => {
@@ -2897,22 +3014,13 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
     });
     // Any family touching a read-only file cannot be renamed.
     if (localSites.some((s) => files[s.file]?.editable === false)) return;
+    for (const c of (f.components || [])) renamableComps.add(c);
     const touchedFiles = [...new Set(localSites.map((s) => s.file))].sort((a, b) => a - b);
     let aliasHint = null;
     const av = aliasVotes.get(idx);
     if (av && av.size) aliasHint = [...av.entries()].sort((a, b) => b[1] - a[1])[0][0];
 
-    let chosen = localSites[0];
-    let chosenMeta = siteMetaByFile[chosen.file].get(chosen.localStart) || null;
-    for (const s of localSites) {
-      const m = siteMetaByFile[s.file].get(s.localStart);
-      if (m?.isObjLit) { chosen = s; chosenMeta = m; break; }
-    }
-    const chosenCode = String(files[chosen.file]?.code || '');
-    const sample = chosenMeta?.isObjLit
-      ? chosenCode.slice(Math.max(chosenMeta.objStart, chosen.localStart - 14), Math.min(chosenMeta.objEnd, chosen.localStart + 58)).replace(/\s+/g, ' ').trim()
-      : chosenCode.slice(Math.max(0, chosen.localStart - 16), Math.min(chosenCode.length, chosen.localStart + 24)).replace(/\s+/g, ' ').trim();
-
+    const sInfo = sampleForAppFamily(localSites, f.key);
     const famId = `af${idx}`;
     const allUnitOccs = {};
     const perFileEntries = [];
@@ -2940,19 +3048,55 @@ export function analyzeAppRenamableProperties(files = [], unitSpansByFile = [], 
       sites: localSites.length,
       files: touchedFiles,
       cross_file: touchedFiles.length > 1,
+      _isCopyThrough: sInfo.isCopyThrough,
+      _hasConcreteLiteral: sInfo.hasConcreteLiteral,
       ...(aliasHint ? { alias_hint: aliasHint } : {}),
-      ...(sample ? { sample: sample.length > 180 ? sample.slice(0, 177) + '...' : sample } : {}),
+      ...(sInfo.sample ? { sample: sInfo.sample } : {}),
       ...(Object.keys(allUnitOccs).length ? { unit_occs: allUnitOccs } : {}),
     };
     families.push(rec);
+    pendingUnitEntries.push({ rec, perFileEntries });
+  });
 
+  // Link copy-through families (`{ i: b.i }`) to a concrete-literal peer family of the same mangled key.
+  const concreteByKey = new Map();
+  for (const rec of families) {
+    if (rec._hasConcreteLiteral && !concreteByKey.has(rec.key)) concreteByKey.set(rec.key, rec);
+  }
+  for (const rec of families) {
+    if (rec._isCopyThrough) {
+      const peer = concreteByKey.get(rec.key);
+      if (peer && peer !== rec) {
+        rec.peer_family = peer.family;
+        const linked = `${rec.sample || ''}  // from ${peer.family}: ${peer.sample || ''}`;
+        rec.sample = linked.length > 220 ? linked.slice(0, 217) + '...' : linked;
+      }
+    }
+    delete rec._isCopyThrough;
+    delete rec._hasConcreteLiteral;
+  }
+
+  for (const { rec, perFileEntries } of pendingUnitEntries) {
     for (const { fi, uid, occs } of perFileEntries) {
       if (!byFileUnit[fi][uid]) byFileUnit[fi][uid] = [];
       byFileUnit[fi][uid].push({ ...rec, unit_occs: { [uid]: occs } });
     }
-  });
+  }
 
-  return { families, byFileUnit };
+  const takenOnComps = new Set();
+  for (const info of infos) {
+    for (const dk of (info.dynamicKeyStrings || [])) takenOnComps.add(dk);
+  }
+  for (const g of found) {
+    if ((g.components || []).some((c) => renamableComps.has(c))) {
+      takenOnComps.add(g.key);
+    }
+  }
+  const takenNames = [...takenOnComps]
+    .filter((n) => typeof n === 'string' && /^[A-Za-z_$][\w$]{2,40}$/.test(n) && !looksMangledProp(n))
+    .sort();
+
+  return { families, byFileUnit, takenNames };
 }
 
 /**

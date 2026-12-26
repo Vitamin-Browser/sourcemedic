@@ -464,6 +464,29 @@ def score_cluster_rollout(
     renamable_keys = extract_renamable_keys_from_row(row)
     family_to_key = extract_renamable_families_from_row(row)
     family_to_sites = extract_renamable_family_sites_from_row(row)
+    family_peer_of: dict[str, str] = {}
+    if isinstance(row.get("renamable_properties"), list):
+        for p in row["renamable_properties"]:
+            if isinstance(p, dict) and p.get("family") and p.get("peer_family"):
+                family_peer_of[str(p["family"])] = str(p["peer_family"])
+    else:
+        for m in (row.get("messages") or []):
+            if m.get("role") == "user":
+                c = m.get("content")
+                utxt = c if isinstance(c, str) else "\n".join(str(p.get("text") or "") for p in (c or []) if isinstance(p, dict) and p.get("type") == "text")
+                mm = RENAMABLE_PROPS_RE.search(utxt)
+                if mm:
+                    try:
+                        for p in json.loads(mm.group(1)):
+                            if isinstance(p, dict) and p.get("family") and p.get("peer_family"):
+                                family_peer_of[str(p["family"])] = str(p["peer_family"])
+                    except Exception:
+                        pass
+                break
+    taken_prop_names: set[str] = {
+        str(x).strip() for x in (row.get("taken_prop_names") or [])
+        if isinstance(x, str) and x.strip()
+    }
     prompt_callees = extract_prompt_callees_from_row(row)
     target_family_props: dict[str, str] = target.get("property_names") if isinstance(target.get("property_names"), dict) else {}
     pred_family_props: dict[str, str] = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
@@ -489,6 +512,9 @@ def score_cluster_rollout(
     bare_str_prop_hits = 0
     bare_str_prop_total = 0
     bad_prop_hits = 0
+    dup_prop_family_hits = 0
+    taken_prop_hits = 0
+    scope_collision_count = 0
     local_generic_hits = 0
     clean_rename_hits = 0
     placeholder_hits = 0
@@ -511,7 +537,21 @@ def score_cluster_rollout(
         local_renames = a.get("local_renames") or {}
         own_renames = a.get("own_renames") or {}
         n_renames = len(local_renames) + len(own_renames)
-        n_rejected = len([k for k in (a.get("rejected_names") or {}) if k != "*"])
+        rejected_map = a.get("rejected_names") or {}
+        n_rejected = len([k for k in rejected_map if k != "*"])
+
+        # Per-binding scope collision count: count each binding rejected due to scope collision
+        # or capture, plus any binding-kind issues reported when rejected_names is empty (rewrite mode).
+        unit_scope_collisions = 0
+        for rk, rv in rejected_map.items():
+            if rk == "*":
+                continue
+            reason_s = str(rv.get("reason") if isinstance(rv, dict) else rv).lower()
+            if any(tok in reason_s for tok in ("name_in_use", "capture", "shadow", "collision", "duplicate", "free_global", "escaped_to_free")):
+                unit_scope_collisions += 1
+        if unit_scope_collisions == 0:
+            unit_scope_collisions = sum(1 for iss in (a.get("issues") or []) if (iss or {}).get("kind") == "binding")
+        scope_collision_count += unit_scope_collisions
 
         gold_renames = (tspec.get("renames") if isinstance(tspec.get("renames"), dict) else None) or gold_locals_by_unit.get(uid) or {}
         if mode == "rename_manifest":
@@ -574,6 +614,11 @@ def score_cluster_rollout(
         unsafe_proposed = bool(renamable_keys and any(k not in renamable_keys and k not in gold_props for k in pred_props))
         if has_prop_issue or unsafe_proposed:
             bad_prop_hits += 1
+        if taken_prop_names and pred_props:
+            for mk, pval in pred_props.items():
+                ps = str(pval or "").strip()
+                if ps and ps != str(mk) and ps in taken_prop_names:
+                    taken_prop_hits += 1
 
         t_sc = TIER_SCORE.get(eff_tier, 0.0)
         if is_lazy_copy and n_renames == 0 and not pred_props and not pred_family_props:
@@ -652,6 +697,36 @@ def score_cluster_rollout(
         if unknown_fams:
             bad_prop_hits += 1
 
+    # Explicit penalties for duplicate target names across distinct non-peer property families
+    # (`f0 == f1`) and target names colliding with `taken_prop_names`.
+    if pred_family_props:
+        fams_by_target: dict[str, list[str]] = {}
+        for fid, raw_p in pred_family_props.items():
+            sfid = str(fid)
+            pval = str(raw_p.get("name") if isinstance(raw_p, dict) else (raw_p or "")).strip()
+            if not pval:
+                continue
+            mkey = family_to_key.get(sfid, "")
+            if mkey and pval == mkey:
+                continue
+            if taken_prop_names and pval in taken_prop_names:
+                taken_prop_hits += 1
+            fams_by_target.setdefault(pval, []).append(sfid)
+
+        def _peer_root(fid_s: str) -> str:
+            cur = fid_s
+            seen_p: set[str] = set()
+            while cur in family_peer_of and cur not in seen_p:
+                seen_p.add(cur)
+                cur = family_peer_of[cur]
+            return cur
+
+        for _pval, fids in fams_by_target.items():
+            if len(fids) >= 2:
+                distinct_roots = {_peer_root(f) for f in fids}
+                if len(distinct_roots) >= 2:
+                    dup_prop_family_hits += len(distinct_roots) - 1
+
     mean_tier = sum(tier_scores) / total
     proven_tested_frac = proven_or_tested / total
     pass_frac = non_original / total
@@ -728,6 +803,10 @@ def score_cluster_rollout(
     disambig_leak_rate = disambig_leak_hits / total
     bare_str_prop_bonus = 0.08 * (bare_str_prop_hits / bare_str_prop_total) if bare_str_prop_total else 0.0
 
+    dup_prop_family_penalty = min(0.45, 0.15 * dup_prop_family_hits)
+    taken_prop_penalty = min(0.45, 0.15 * taken_prop_hits)
+    scope_collision_penalty = min(0.50, 0.10 * scope_collision_count)
+
     reward = (
         1.10 * mean_tier
         + 0.80 * blended_name_f1
@@ -746,6 +825,9 @@ def score_cluster_rollout(
         - 0.45 * copy_rate
         - 0.35 * rejected_rate
         - 0.35 * bad_prop_rate
+        - dup_prop_family_penalty
+        - taken_prop_penalty
+        - scope_collision_penalty
         - empty_prop_penalty
         - excess_callee_penalty
     )
@@ -769,6 +851,9 @@ def score_cluster_rollout(
         "prop_f1": round(mean_prop_f1, 4),
         "soft_prop_f1": round(mean_soft_prop_f1, 4),
         "bad_prop_rate": round(bad_prop_rate, 4),
+        "dup_prop_family_hits": dup_prop_family_hits,
+        "taken_prop_hits": taken_prop_hits,
+        "scope_collision_count": scope_collision_count,
         "callee_f1": round(callee_f1, 4),
         "type_f1": round(type_f1, 4),
         "path_score": round(path_score, 4),

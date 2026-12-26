@@ -137,8 +137,9 @@ def main() -> None:
     ap.add_argument("--max-arch-chars", type=int, default=80000)
     ap.add_argument("--max-arch-target-chars", type=int, default=6000, help="Skip Architect RL rows whose GT JSON exceeds this char count (prevents max_tokens truncation noise)")
     ap.add_argument("--arch-adv-scale", type=float, default=0.35, help="Relative advantage multiplier for Architect rollouts vs Cluster naming rollouts")
-    ap.add_argument("--arch-all-invalid-neg-adv", type=float, default=0.0, help="Uniform negative advantage applied to all-invalid Arch groups (e.g. 0.35) instead of skipping them")
-    ap.add_argument("--no-arch-length-norm", action="store_true", help="Disable token-length normalization for Architect rollouts so multi-group splits are not penalized vs short no-split outputs")
+    ap.add_argument("--arch-all-invalid-neg-adv", type=float, default=0.0, help="Uniform negative advantage applied to all-invalid Arch groups (default: 0.0 so all-invalid groups do not uniformly penalize valid JSON tokens)")
+    ap.add_argument("--no-arch-length-norm", dest="no_arch_length_norm", action="store_true", default=True, help="Disable token-length normalization for Architect rollouts & SFT anchors (default: on) so multi-group splits are not penalized vs short no-split outputs")
+    ap.add_argument("--arch-length-norm", dest="no_arch_length_norm", action="store_false", help="Re-enable token-length normalization for Architect rollouts & SFT anchors")
     ap.add_argument("--no-length-norm", action="store_true", help="Disable Dr.GRPO-style per-sequence token-length normalization of advantages")
     ap.add_argument("--length-norm-ref", type=float, default=256.0, help="Reference completion token count for length normalization (scale = min(1.5, ref / len(toks)))")
     ap.add_argument("--no-clamp-invalid-positive-adv", action="store_true", help="Disable anti-collapse clamping of positive advantages on invalid or max_tokens-truncated rollouts")
@@ -282,8 +283,21 @@ def main() -> None:
             si += 1
         return stream
 
+    def _extract_arch_sft_messages(r: dict[str, Any]) -> list[dict[str, Any]]:
+        msgs = list(r.get("messages") or [])
+        if len(msgs) >= 2 and msgs[-1].get("role") == "assistant" and str(msgs[-1].get("content") or "").strip():
+            return msgs
+        pmsgs = list(r.get("prompt_messages") or [m for m in msgs if m.get("role") != "assistant"])
+        tgt = str(r.get("assistant_target") or "").strip()
+        if not tgt and isinstance(r.get("gt_plan"), dict) and r["gt_plan"]:
+            tgt = json.dumps(r["gt_plan"], ensure_ascii=False)
+        if pmsgs and tgt:
+            return pmsgs + [{"role": "assistant", "content": tgt}]
+        return []
+
     arch_stream = _build_interleaved_arch_stream(arch_rows)
-    arch_sft_stream = _build_interleaved_arch_stream(arch_sft_rows) if args.arch_sft_batch_size > 0 else []
+    eligible_sft_rows = [r for r in arch_sft_rows if _extract_arch_sft_messages(r)]
+    arch_sft_stream = _build_interleaved_arch_stream(eligible_sft_rows) if (eff_sft_anchor_weight > 0.0 and eligible_sft_rows) else []
 
     prop_stream = [r for r in cluster_rows if _has_props(r)]
     other_cluster_stream = [r for r in cluster_rows if not _has_props(r)]
@@ -321,7 +335,7 @@ def main() -> None:
             prop_cursor += want_prop
             other_cursor += want_other
 
-        if not arch_batch and not cluster_batch:
+        if not arch_batch and not cluster_batch and not (eff_sft_anchor_weight > 0.0 and arch_sft_stream):
             print(json.dumps({"event": "streams_exhausted", "step": step}), flush=True)
             break
 
@@ -380,8 +394,13 @@ def main() -> None:
                 reason = str(g.get("reason") or "")
                 if not g.get("valid"):
                     if args.split_invalid_penalty > 0.0 and (
-                        reason in ("invalid_split_entry", "invalid_split_group")
-                        or reason.startswith(("unknown_split_unit_id:", "unknown_split_subgroup_id:"))
+                        reason in ("invalid_split_entry", "invalid_split_shape", "invalid_split_group")
+                        or reason.startswith((
+                            "unknown_split_mod_id:",
+                            "split_too_few_groups:",
+                            "unknown_split_unit_id:",
+                            "unknown_split_subgroup_id:",
+                        ))
                     ):
                         g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
                     elif args.ext_invalid_penalty > 0.0 and (
@@ -472,29 +491,17 @@ def main() -> None:
         # Prepare gold Architect SFT anchor batch to fold as clean off-policy positive-advantage
         # datums into the SINGLE GRPO `importance_sampling` step (zero shared-Adam moment corruption).
         arch_sft_items: list[tuple[Any, list[int], Any]] = []
-        if eff_sft_anchor_weight > 0.0:
-            if args.arch_sft_batch_size > 0:
-                arch_sft_batch = arch_sft_stream[arch_sft_cursor : arch_sft_cursor + args.arch_sft_batch_size]
-                arch_sft_cursor += len(arch_sft_batch)
-            else:
-                arch_sft_batch = arch_batch
+        if eff_sft_anchor_weight > 0.0 and (arch_sft_stream or arch_batch):
             from tinker_cookbook.renderers import TrainOnWhat
 
-            for r in arch_sft_batch:
-                msgs = list(r.get("messages") or [])
-                if not msgs or msgs[-1].get("role") != "assistant":
-                    pmsgs = list(r.get("prompt_messages") or msgs)
-                    tgt = str(r.get("assistant_target") or "").strip()
-                    if pmsgs and tgt:
-                        msgs = pmsgs + [{"role": "assistant", "content": tgt}]
-                    else:
-                        msgs = []
+            def _try_enqueue_sft_row(r: dict[str, Any]) -> bool:
+                msgs = _extract_arch_sft_messages(r)
                 if len(msgs) < 2:
-                    continue
+                    return False
                 pmsgs = msgs[:-1]
                 pmi_sft = renderer.build_generation_prompt(pmsgs, effort=0.0)
                 if pmi_sft.length > args.max_prompt_tokens:
-                    continue
+                    return False
                 mi_full, wts = renderer.build_supervised_example(
                     msgs,
                     train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
@@ -508,10 +515,34 @@ def main() -> None:
                 if not comp_toks:
                     comp_toks = [int(t) for t in all_toks[pmi_sft.length :]]
                 if not comp_toks:
-                    continue
+                    return False
                 full_sft_mi = types.ModelInput(chunks=list(pmi_sft.chunks) + [types.EncodedTextChunk(tokens=comp_toks)])
                 lp_fut = sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
                 arch_sft_items.append((pmi_sft, comp_toks, lp_fut))
+                return True
+
+            want_sft_n = (
+                args.arch_sft_batch_size
+                if args.arch_sft_batch_size > 0
+                else max(1, len(arch_batch) if arch_batch else args.arch_batch_size)
+            )
+            use_dedicated_sft = (args.arch_sft_batch_size > 0 or args.arch_sft_anchor is not None) and bool(arch_sft_stream)
+            if not use_dedicated_sft:
+                for r in arch_batch:
+                    _try_enqueue_sft_row(r)
+            # Draw from the cycling anchor stream when dedicated anchor mode is enabled OR if
+            # reusing `arch_batch` yielded 0 eligible items (so anchor never drops to 0/step).
+            if arch_sft_stream and (use_dedicated_sft or not arch_sft_items):
+                attempts = 0
+                max_attempts = len(arch_sft_stream)
+                while len(arch_sft_items) < want_sft_n and attempts < max_attempts:
+                    if arch_sft_cursor >= len(arch_sft_stream):
+                        arch_sft_stream = _build_interleaved_arch_stream(eligible_sft_rows)
+                        arch_sft_cursor = 0
+                    row_sft = arch_sft_stream[arch_sft_cursor]
+                    arch_sft_cursor += 1
+                    attempts += 1
+                    _try_enqueue_sft_row(row_sft)
 
         # Reference logprobs for all non-zero-advantage rollouts (both tasks in parallel)
         ref_futs: list[Any | None] = []

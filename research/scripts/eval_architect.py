@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import copy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -32,6 +34,100 @@ def grade_batch(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         timeout=120,
     )
     return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+
+_EXT_RE = re.compile(r"\.(?:m?js|cjs|jsx|tsx?)$", re.IGNORECASE)
+_VALID_TARGET_EXT_RE = re.compile(r"^\.(?:m?js|cjs|jsx|tsx?)$", re.IGNORECASE)
+
+
+def effective_max_tokens(row: dict[str, Any], cli_max_tokens: int) -> int:
+    """Match production `module_architect.mjs` dynamic budget when `--max-tokens 0`."""
+    if cli_max_tokens > 0:
+        return int(cli_max_tokens)
+    if row.get("task") == "subsystem_stage_a":
+        return 1600
+    non_lib = [m for m in (row.get("pre_modules") or []) if isinstance(m, dict) and not m.get("library")]
+    return min(6144, max(3600, len(non_lib) * 115 + 700))
+
+
+def _parse_json_loose_py(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict):
+        return copy.deepcopy(raw)
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*```\s*$", "", s)
+    try:
+        obj = json.loads(s)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    lo = s.find("{")
+    hi = s.rfind("}")
+    if lo >= 0 and hi > lo:
+        try:
+            obj = json.loads(s[lo : hi + 1])
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+    return None
+
+
+def normalize_plan_for_runtime_effective(raw_plan: Any, row: dict[str, Any]) -> Any:
+    """Apply production `applyArchitectPlan` extension sanitization & 1-group-split normalization."""
+    if row.get("task") == "subsystem_stage_a":
+        return raw_plan
+    plan = _parse_json_loose_py(raw_plan)
+    if not isinstance(plan, dict) or not isinstance(plan.get("rename"), dict):
+        return raw_plan
+
+    raw_ext = str(row.get("ext") or ".js").strip().lower()
+    target_ext = raw_ext if _VALID_TARGET_EXT_RE.match(raw_ext) else ".js"
+
+    def _fix_ext(p: Any) -> Any:
+        if not isinstance(p, str):
+            return p
+        s = p.strip()
+        if not s or ".." in s:
+            return p
+        if _EXT_RE.search(s):
+            return _EXT_RE.sub(target_ext, s)
+        return s + target_ext
+
+    rename = copy.deepcopy(plan["rename"])
+    for mid, info in list(rename.items()):
+        if isinstance(info, dict) and isinstance(info.get("path"), str) and info["path"].strip():
+            info["path"] = _fix_ext(info["path"])
+
+    new_splits: list[Any] = []
+    if isinstance(plan.get("split"), list):
+        for sp in plan["split"]:
+            if isinstance(sp, dict) and isinstance(sp.get("mod_id"), str) and isinstance(sp.get("groups"), list):
+                groups = sp["groups"]
+                if len(groups) == 1:
+                    grp = groups[0]
+                    if isinstance(grp, dict) and isinstance(grp.get("path"), str) and grp["path"].strip():
+                        if sp["mod_id"] not in rename:
+                            entry: dict[str, Any] = {"path": _fix_ext(grp["path"])}
+                            if isinstance(grp.get("summary"), str) and grp["summary"].strip():
+                                entry["summary"] = grp["summary"].strip()
+                            rename[sp["mod_id"]] = entry
+                    continue
+                sp_copy = copy.deepcopy(sp)
+                for grp in sp_copy["groups"]:
+                    if isinstance(grp, dict) and isinstance(grp.get("path"), str) and grp["path"].strip():
+                        grp["path"] = _fix_ext(grp["path"])
+                new_splits.append(sp_copy)
+            else:
+                new_splits.append(sp)
+        plan["split"] = new_splits
+
+    plan["rename"] = rename
+    return plan
 
 
 def deterministic_plan_for(row: dict[str, Any]) -> dict[str, Any]:
@@ -104,7 +200,7 @@ def main() -> None:
     ap.add_argument("--model", type=str, default=DEFAULT_MODEL)
     ap.add_argument("--deterministic-only", action="store_true")
     ap.add_argument("--effort", type=float, default=0.0)
-    ap.add_argument("--max-tokens", type=int, default=2600)
+    ap.add_argument("--max-tokens", type=int, default=0, help="Max output tokens (0 = dynamic production budget min(6144, max(3600, N*115+700)))")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -136,7 +232,6 @@ def main() -> None:
             base_model=None if args.checkpoint else args.model,
         )
         stop_seqs = renderer.get_stop_sequences()
-        params = tinker.SamplingParams(max_tokens=args.max_tokens, temperature=0.0, stop=stop_seqs)
 
         # Fire in small concurrent batches of 6 to keep throughput high and memory low
         BATCH = 6
@@ -147,7 +242,12 @@ def main() -> None:
             for r in batch:
                 pmsgs = r.get("prompt_messages") or (r.get("messages") or [])[:-1]
                 model_input = renderer.build_generation_prompt(pmsgs, effort=args.effort)
-                futs.append(sampler.sample(prompt=model_input, num_samples=1, sampling_params=params))
+                row_params = tinker.SamplingParams(
+                    max_tokens=effective_max_tokens(r, args.max_tokens),
+                    temperature=0.0,
+                    stop=stop_seqs,
+                )
+                futs.append(sampler.sample(prompt=model_input, num_samples=1, sampling_params=row_params))
             for fut in futs:
                 resp = fut.result(timeout=180)
                 dt = time.monotonic() - t0
@@ -178,11 +278,33 @@ def main() -> None:
     summary = summarize_results(rows, grades, latencies)
     summary["label"] = "deterministic" if args.deterministic_only else (args.checkpoint or args.model)
 
+    runtime_grade_inputs = [
+        {
+            **item,
+            "raw_plan": normalize_plan_for_runtime_effective(p, r),
+        }
+        for item, r, p in zip(grade_inputs, rows, raw_plans)
+    ]
+    runtime_grades = grade_batch(runtime_grade_inputs)
+    runtime_summary = summarize_results(rows, runtime_grades, latencies)
+    summary["runtime_effective"] = runtime_summary
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps({"summary": summary, "rows": [
-        {"repo": r.get("repo"), "task": r.get("task"), "source_kind": r.get("source_kind"), "grade": g, "latency_s": round(l, 3)}
-        for r, g, l in zip(rows, grades, latencies)
-    ]}, indent=2), encoding="utf-8")
+    args.out.write_text(json.dumps({
+        "summary": summary,
+        "runtime_effective": runtime_summary,
+        "rows": [
+            {
+                "repo": r.get("repo"),
+                "task": r.get("task"),
+                "source_kind": r.get("source_kind"),
+                "grade": g,
+                "runtime_grade": rg,
+                "latency_s": round(l, 3),
+            }
+            for r, g, rg, l in zip(rows, grades, runtime_grades, latencies)
+        ],
+    }, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
 
 

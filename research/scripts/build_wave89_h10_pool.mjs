@@ -978,6 +978,37 @@ function detectRepoTargetExt(map, fallbackExt = '.js') {
   return ranked[0]?.[0] || '.js';
 }
 
+/** Deterministic 0..99 FNV-1a bucket for a repo identifier. */
+function deterministicRepoPct(key) {
+  const s = String(key || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 100;
+}
+
+/**
+ * Resolve training target extension: deterministically assign `.js` to ~45% of TypeScript-authored
+ * repos (`ts_lib`, `tsx_spa`, or `.ts`/`.tsx` source-map extensions) so Athelas obeys the
+ * requested prompt extension instead of overfitting a spurious `TS => .ts` prior.
+ */
+function resolveTrainingTargetExt(detectedExt, repoKey, rinfo = {}) {
+  const baseExt = ALLOWED_EXTS.has(detectedExt) ? detectedExt : '.js';
+  const isTsAuthored = (
+    rinfo?.bucket === 'ts_lib'
+    || rinfo?.bucket === 'tsx_spa'
+    || rinfo?.arch_kind === 'ts_lib'
+    || baseExt === '.ts'
+    || baseExt === '.tsx'
+  );
+  if (isTsAuthored && (baseExt === '.ts' || baseExt === '.tsx') && deterministicRepoPct(repoKey) < 45) {
+    return '.js';
+  }
+  return baseExt;
+}
+
 function normalizeGtSourcePath(rawSource, { ext = '.js' } = {}) {
   let s = String(rawSource || '').trim().replace(/\\/g, '/');
   if (!s) return null;
@@ -1720,7 +1751,7 @@ async function extractArchitectRowsFromBundle(bundle, repoLabel, rinfo, { resolu
   const nonLatinHits = (shipped.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff]/g) || []).length;
   if (nonLatinHits > 20) return [];
 
-  const targetExt = ALLOWED_EXTS.has(bundle.targetExt) ? bundle.targetExt : '.js';
+  const targetExt = resolveTrainingTargetExt(bundle.targetExt, rinfo?.full_name || repoLabel, rinfo);
   const skel = await dispatch('structural-skeleton', {
     code: shipped,
     filename: bundle.filename,

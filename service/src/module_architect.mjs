@@ -867,8 +867,9 @@ export function buildUnitAliasTables(modules) {
   const idToAlias = new Map();
   const aliasToId = new Map();
   const subgroupToUnits = new Map(); // `modId:sgIdx` and `sgK` -> full unitIds[]
+  const subgroupIdsByMod = new Map(); // `modId` -> [sgAlias, ...] aligned with candidateSubgroups.slice(0, 6)
   let uIdx = 0;
-  let sgIdx = 0;
+  // Pass 1: collect all unitIds across all modules before resolving candidateSubgroups.
   for (const m of (modules || [])) {
     for (const uid of (m.unitIds || [])) {
       if (!idToAlias.has(uid)) {
@@ -877,16 +878,23 @@ export function buildUnitAliasTables(modules) {
         aliasToId.set(alias, uid);
       }
     }
+  }
+  // Pass 2: assign deterministic sg aliases now that every unitId is indexed.
+  let sgIdx = 0;
+  for (const m of (modules || [])) {
     if (Array.isArray(m.candidateSubgroups)) {
+      const modSgIds = [];
       for (const sg of m.candidateSubgroups.slice(0, 6)) {
         const sgAlias = `sg${sgIdx++}`;
         const fullIds = (sg.unit_ids || []).filter((u) => idToAlias.has(u));
         subgroupToUnits.set(sgAlias, fullIds);
         subgroupToUnits.set(`${m.id}:${sgAlias}`, fullIds);
+        modSgIds.push(sgAlias);
       }
+      subgroupIdsByMod.set(m.id, modSgIds);
     }
   }
-  return { idToAlias, aliasToId, subgroupToUnits };
+  return { idToAlias, aliasToId, subgroupToUnits, subgroupIdsByMod };
 }
 
 function summarizeModuleForArchitect(m, aliasTables = null) {
@@ -945,14 +953,16 @@ function summarizeModuleForArchitect(m, aliasTables = null) {
   if (sampleUnits.length) summary.sample_units = sampleUnits;
 
   if (Array.isArray(m.candidateSubgroups) && m.candidateSubgroups.length >= 2) {
-    // Re-derive deterministic sg aliases matching `buildUnitAliasTables` order
-    summary.candidate_subgroups = m.candidateSubgroups.slice(0, 6).map((sg) => {
+    // Use deterministic sg aliases aligned by module & order from `buildUnitAliasTables`.
+    const modSgIds = aliasTables?.subgroupIdsByMod?.get(m.id) || null;
+    summary.candidate_subgroups = m.candidateSubgroups.slice(0, 6).map((sg, sgOrderIdx) => {
       const mapped = (sg.unit_ids || []).map(mapUid);
-      let sgId = null;
-      if (aliasTables?.subgroupToUnits) {
+      let sgId = modSgIds?.[sgOrderIdx] || null;
+      if (!sgId && aliasTables?.subgroupToUnits) {
+        const targetIds = (sg.unit_ids || []).filter((u) => !idToAlias || idToAlias.has(u));
         for (const [k, fullList] of aliasTables.subgroupToUnits.entries()) {
-          if (k.startsWith(`${m.id}:sg`) && fullList.length === (sg.unit_ids || []).length
-            && fullList.every((u, idx) => u === sg.unit_ids[idx])) {
+          if (k.startsWith(`${m.id}:sg`) && fullList.length === targetIds.length
+            && fullList.every((u, idx) => u === targetIds[idx])) {
             sgId = k.slice(m.id.length + 1);
             break;
           }
@@ -995,7 +1005,7 @@ export function buildArchitectMessages(modules, {
     '## Partitioned Modules To Name & Organize',
     summaries.map((s) => JSON.stringify(s)).join('\n'),
     '',
-    'Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}',
+    `Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}. Every "path" MUST end with "${ext}".`,
   ];
 
   return [

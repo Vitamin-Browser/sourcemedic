@@ -1978,7 +1978,7 @@ export class StructuralRestorer {
           const a = assessed[uid];
           const tCur = tierOf(a);
           if (isGiantGapPass) {
-            if (['proven', 'partial', 'names_only'].includes(tCur)) {
+            if (['proven', 'tested', 'partial', 'names_only'].includes(tCur)) {
               const [missed, _leaked, totalMin] = missedMinified(uid, a);
               if (totalMin >= 20 && missed.length >= 1) {
                 weak.push(uid);
@@ -1991,7 +1991,7 @@ export class StructuralRestorer {
             weak.push(uid);
             continue;
           }
-          if (tCur === 'proven') {
+          if (['proven', 'tested'].includes(tCur)) {
             const [missed] = missedMinified(uid, a);
             if (missed.length >= 1) {
               weak.push(uid);
@@ -2073,7 +2073,7 @@ export class StructuralRestorer {
           for (const uid of unitIds) {
             if (weak.includes(uid)) continue;
             const a = assessed[uid];
-            if (tierOf(a) === 'proven') {
+            if (['proven', 'tested'].includes(tierOf(a))) {
               const [missed] = missedMinified(uid, a);
               if (missed.length) {
                 weak.push(uid);

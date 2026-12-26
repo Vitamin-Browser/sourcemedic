@@ -53,7 +53,10 @@ const PURE_METHODS = new Set(['includes', 'indexOf', 'lastIndexOf', 'join', 'has
 // Global functions modelled as values: `String(k)` is k's text, `Object(o)` is o, `Number(x)` a number.
 const PURE_FUNCTIONS = new Set(['Number', 'String', 'Boolean', 'parseInt', 'parseFloat', 'isNaN', 'isFinite', 'encodeURIComponent',
   'decodeURIComponent', 'encodeURI', 'decodeURI', 'escape', 'unescape', 'clearTimeout', 'clearInterval', 'Symbol', 'BigInt', 'Object']);
-const PURE_STATICS = new Set(['Math', 'Number', 'Date', 'String', 'Array.isArray', 'Object.is']);
+const PURE_STATICS = new Set([
+  'Math', 'Number', 'Date', 'String', 'Array.isArray', 'Object.is',
+  'Object.isFrozen', 'Object.isSealed', 'Object.isExtensible',
+]);
 const REACT_PKG_RE = /^(?:react|preact(?:\/hooks|\/compat)?)$/;
 const PREACT_SIGNALS_PKG_RE = /^@preact\/signals(?:-core|-react)?$/;
 const VUE_PKG_RE = /^(?:vue|@vue\/reactivity|@vue\/runtime-core)$/;
@@ -1484,6 +1487,7 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
   const externalHookBindings = new Map(); // Babel Binding -> hookKind
   const externalHookNamespaces = new Map(); // Babel Binding -> 'react' | 'vue' | 'solid'
   const unresolvedImportNamespaces = new Set(); // Babel Binding for external default/ns imports
+  const builtinAliasBindings = new Map(); // Babel Binding -> 'Object.defineProperty' | 'Object.getOwnPropertyDescriptor' | 'Object.getOwnPropertyNames' | 'Object.prototype.hasOwnProperty'
   let hasVueImport = false;
   const pkgKindOf = (src) => (
     REACT_PKG_RE.test(src) ? 'react'
@@ -1498,6 +1502,40 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         : name === 'Solid' ? 'solid'
           : null
   );
+  const UNRESOLVED_NS_HOOK_KINDS = {
+    ...DISTINCTIVE_HOOK_KINDS,
+    memo: 'react_memo',
+    forwardRef: 'react_memo',
+    onMounted: 'react_useEffect',
+    onUnmounted: 'react_useEffect',
+    onMount: 'react_useEffect',
+    onCleanup: 'react_useEffect',
+    signal: 'vue_ref',
+    effect: 'react_useEffect',
+  };
+  const unwrapNamespaceBase = (expr) => {
+    let cur = expr;
+    let depth = 0;
+    while (
+      depth < 4
+      && (t.isMemberExpression(cur) || t.isOptionalMemberExpression(cur))
+      && !cur.computed
+      && t.isIdentifier(cur.property)
+      && (cur.property.name === 'default' || cur.property.name === 'exports')
+    ) {
+      cur = cur.object;
+      depth++;
+    }
+    return t.isIdentifier(cur) ? cur : null;
+  };
+  const isLocalObjectLiteralBinding = (b) => {
+    if (!b) return false;
+    if (b.path?.isVariableDeclarator() && t.isObjectExpression(b.path.node.init)) return true;
+    for (const cv of (b.constantViolations || [])) {
+      if (cv.isAssignmentExpression() && t.isObjectExpression(cv.node.right)) return true;
+    }
+    return false;
+  };
   const detectFrameworkHook = (calleePath, args) => {
     let c = calleePath.node;
     if (t.isSequenceExpression(c)) c = c.expressions[c.expressions.length - 1];
@@ -1510,10 +1548,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
         const declPath = b.path;
         if (declPath?.isVariableDeclarator()) {
           const init = declPath.node.init;
-          if (t.isIdentifier(init)) {
-            const initB = declPath.scope.getBinding(init.name);
-            const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(init.name);
-            if (pkg && t.isObjectPattern(declPath.node.id)) {
+          const initBase = unwrapNamespaceBase(init);
+          if (initBase && t.isObjectPattern(declPath.node.id)) {
+            const initB = declPath.scope.getBinding(initBase.name);
+            const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(initBase.name);
+            if (pkg) {
               for (const prop of declPath.node.id.properties || []) {
                 if (t.isObjectProperty(prop) && !prop.computed && t.isIdentifier(prop.key)) {
                   const valId = t.isAssignmentPattern(prop.value) ? prop.value.left : prop.value;
@@ -1524,11 +1563,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
                 }
               }
             }
-          } else if (t.isMemberExpression(init) && !init.computed && t.isIdentifier(init.object) && t.isIdentifier(init.property)) {
-            const initB = declPath.scope.getBinding(init.object.name);
-            const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(init.object.name);
-            const k = pkg ? HOOK_KIND_BY_PKG[pkg]?.[init.property.name] : null;
-            if (k) return { kind: k, memberNode: null };
+          } else if (t.isMemberExpression(init) && !init.computed && t.isIdentifier(init.property)) {
+            const objBase = unwrapNamespaceBase(init.object);
+            if (objBase) {
+              const initB = declPath.scope.getBinding(objBase.name);
+              const pkg = initB ? externalHookNamespaces.get(initB) : globalNamespacePkg(objBase.name);
+              const k = pkg ? HOOK_KIND_BY_PKG[pkg]?.[init.property.name] : null;
+              if (k) return { kind: k, memberNode: null };
+            }
           }
         }
         return null;
@@ -1543,19 +1585,28 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       if (k === 'solid_createSignal' && args.length > 2) return null;
       return { kind: k, memberNode: null };
     }
-    if ((t.isMemberExpression(c) || t.isOptionalMemberExpression(c)) && !c.computed && t.isIdentifier(c.property) && t.isIdentifier(c.object)) {
+    if ((t.isMemberExpression(c) || t.isOptionalMemberExpression(c)) && !c.computed && t.isIdentifier(c.property)) {
+      const baseId = unwrapNamespaceBase(c.object);
+      if (!baseId) return null;
       const prop = c.property.name;
-      const ob = bindingOf(calleePath, c.object.name);
-      const pkg = ob ? externalHookNamespaces.get(ob) : globalNamespacePkg(c.object.name);
+      const ob = bindingOf(calleePath, baseId.name);
+      const pkg = ob ? externalHookNamespaces.get(ob) : globalNamespacePkg(baseId.name);
       if (pkg) {
         const k = HOOK_KIND_BY_PKG[pkg]?.[prop];
         if (k) return { kind: k, memberNode: c.property };
       }
-      if ((!ob || unresolvedImportNamespaces.has(ob)) && [
-        'useState', 'useRef', 'useMemo', 'useCallback', 'useEffect', 'useLayoutEffect', 'useReducer',
-        'createSignal', 'createStore', 'createMemo', 'createEffect',
-      ].includes(prop)) {
-        return { kind: DISTINCTIVE_HOOK_KINDS[prop], memberNode: c.property };
+      const isChainedInterop = baseId !== c.object && (!ob || !isLocalObjectLiteralBinding(ob));
+      if (!ob || unresolvedImportNamespaces.has(ob) || isChainedInterop) {
+        const k = UNRESOLVED_NS_HOOK_KINDS[prop];
+        if (k) {
+          if (k === 'react_memo' && (args.length < 1 || args.length > 2)) return null;
+          if ((k === 'react_useMemo' || k === 'react_useCallback' || k === 'react_useEffect' || k === 'solid_createMemo') && (args.length < 1 || args.length > 2)) return null;
+          if (k === 'react_useReducer' && (args.length < 2 || args.length > 3)) return null;
+          if ((k === 'vue_reactive' || k === 'vue_computed' || k === 'solid_createStore') && args.length !== 1) return null;
+          if ((k === 'react_useState' || k === 'react_useRef' || k === 'vue_ref') && args.length > 1) return null;
+          if (k === 'solid_createSignal' && args.length > 2) return null;
+          return { kind: k, memberNode: c.property };
+        }
       }
     }
     return null;
@@ -1915,8 +1966,11 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
       return;
     }
 
-    const memberName = (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) ? keyOf(callee.property, callee.computed) : null;
-    const staticOf = (t.isMemberExpression(callee) && t.isIdentifier(callee.object) && !bindingOf(calleePath, callee.object.name)) ? callee.object.name : null;
+    const aliasedBuiltin = (t.isIdentifier(callee) && !isNew) ? builtinAliasBindings.get(bindingOf(calleePath, callee.name)) : null;
+    const aliasedStaticObj = aliasedBuiltin && aliasedBuiltin.startsWith('Object.') && aliasedBuiltin !== 'Object.prototype.hasOwnProperty' ? 'Object' : null;
+    const aliasedStaticMethod = aliasedStaticObj ? aliasedBuiltin.slice('Object.'.length) : null;
+    const memberName = (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) ? keyOf(callee.property, callee.computed) : aliasedStaticMethod;
+    const staticOf = (t.isMemberExpression(callee) && t.isIdentifier(callee.object) && !bindingOf(calleePath, callee.object.name)) ? callee.object.name : aliasedStaticObj;
     const isMember = t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee);
     // The receiver is passed whether or not the method's key can be read (`o[Symbol.iterator]()`).
     const recv = isMember ? ev(calleePath.get('object')) : null;
@@ -2314,9 +2368,14 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     }
   }
 
-  // `Object.prototype.X`, `Array.prototype.X`, `{}.X`, `[].X`: the name of a built-in method.
+  // `Object.prototype.X`, `Array.prototype.X`, `{}.X`, `[].X`, or a constant alias of `Object.prototype.hasOwnProperty`.
   function builtinMethod(path) {
     const n = path.node;
+    if (t.isIdentifier(n)) {
+      const ab = builtinAliasBindings.get(bindingOf(path, n.name));
+      if (ab === 'Object.prototype.hasOwnProperty') return 'hasOwnProperty';
+      return null;
+    }
     if (!t.isMemberExpression(n) || n.computed || !t.isIdentifier(n.property)) return null;
     const o = n.object;
     if (t.isObjectExpression(o) && !o.properties.length) return n.property.name;
@@ -2992,8 +3051,31 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
     // Parameters, bodies and nested expressions are reached through the statements above.
     Function(path) { functionOf(path); declareParams(path); },
   };
-  // Pre-index external framework imports (React/Preact/Vue/Solid) before evaluating statements so
-  // hoisted functions calling hooks see their exact import bindings regardless of declaration order.
+  // Pre-index external framework imports (React/Preact/Vue/Solid) and immutable top-level/module
+  // aliases of `Object.defineProperty`, `Object.getOwnPropertyDescriptor`, `Object.getOwnPropertyNames`,
+  // and `Object.prototype.hasOwnProperty` (esbuild hoisted helpers) before evaluating statements.
+  const TRACKED_OBJECT_STATICS = new Set(['defineProperty', 'getOwnPropertyDescriptor', 'getOwnPropertyNames']);
+  const reassignedClassicGlobals = new Set();
+  if (programs.length > 1) {
+    for (const prog of programs) {
+      if (prog.ns) continue;
+      traverse(prog.ast, {
+        AssignmentExpression(path) {
+          for (const nm of Object.keys(t.getBindingIdentifiers(path.node.left))) {
+            const b = bindingOf(path, nm);
+            if (!b || b.scope.path.isProgram()) reassignedClassicGlobals.add(nm);
+          }
+        },
+        UpdateExpression(path) {
+          if (t.isIdentifier(path.node.argument)) {
+            const nm = path.node.argument.name;
+            const b = bindingOf(path, nm);
+            if (!b || b.scope.path.isProgram()) reassignedClassicGlobals.add(nm);
+          }
+        },
+      });
+    }
+  }
   for (const prog of programs) {
     traverse(prog.ast, {
       ImportDeclaration(path) {
@@ -3013,6 +3095,27 @@ export function analyzeValueFlow(input, { budget = 40_000_000, cap = 96, closed 
             const kind = HOOK_KIND_BY_PKG[pkg]?.[impName];
             if (kind) externalHookBindings.set(b, kind);
           }
+        }
+      },
+      VariableDeclarator(path) {
+        if (!t.isIdentifier(path.node.id) || !path.node.init) return;
+        const name = path.node.id.name;
+        const b = path.scope.getBinding(name);
+        if (!b || !b.constant || (b.constantViolations?.length || 0) > 0) return;
+        // Only alias top-level/module/outer-wrapper bindings, never cross-script reassigned classic globals.
+        if (programs.length > 1 && b.scope.path.isProgram() && !prog.ns && reassignedClassicGlobals.has(name)) return;
+        const init = path.node.init;
+        if (
+          t.isMemberExpression(init)
+          && !init.computed
+          && t.isIdentifier(init.object, { name: 'Object' })
+          && !bindingOf(path, 'Object')
+          && t.isIdentifier(init.property)
+          && TRACKED_OBJECT_STATICS.has(init.property.name)
+        ) {
+          builtinAliasBindings.set(b, `Object.${init.property.name}`);
+        } else if (builtinMethod(path.get('init')) === 'hasOwnProperty') {
+          builtinAliasBindings.set(b, 'Object.prototype.hasOwnProperty');
         }
       },
     });

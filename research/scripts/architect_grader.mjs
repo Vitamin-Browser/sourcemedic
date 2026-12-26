@@ -180,8 +180,14 @@ export function gradeArchitectPlan({
   }
   const { aliasToId, subgroupToUnits } = buildUnitAliasTables(preModules);
   for (const sp of (plan.split || [])) {
-    if (!sp || typeof sp !== 'object' || !preModIds.has(sp.mod_id) || !Array.isArray(sp.groups) || sp.groups.length < 2) {
-      return fail('invalid_split_entry');
+    if (!sp || typeof sp !== 'object' || typeof sp.mod_id !== 'string' || !Array.isArray(sp.groups)) {
+      return fail('invalid_split_shape');
+    }
+    if (!preModIds.has(sp.mod_id)) {
+      return fail(`unknown_split_mod_id:${sp.mod_id}`);
+    }
+    if (sp.groups.length < 2) {
+      return fail(`split_too_few_groups:${sp.mod_id}:${sp.groups.length}`);
     }
     for (const grp of sp.groups) {
       const hasUids = Array.isArray(grp?.unit_ids) && grp.unit_ids.length > 0;

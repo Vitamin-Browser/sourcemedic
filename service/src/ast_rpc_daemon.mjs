@@ -1446,7 +1446,7 @@ function prepareAssembly(params) {
   let finalDisplayCode = renamed ? rd.code : display.code;
   let bindingMap = renamed ? rd.map : (o) => o;
   const dedup = deduplicateDisjointNumericSuffixes(finalDisplayCode, {
-    origCode: params.shipped || undefined,
+    origCode: liftedCode || undefined,
   });
   if (dedup.ok && dedup.edits.length) {
     finalDisplayCode = dedup.code;
@@ -1456,9 +1456,21 @@ function prepareAssembly(params) {
   const where = {};
   for (const [id, w] of Object.entries(display.where)) where[id] = { start: bindingMap(w.start), end: bindingMap(w.end) };
   // Property names: each proposal votes for the key families with a site in the unit that
-  // proposed it (its range in the display code).
+  // proposed it (its range in the display code). For nested units that were spliced inside an
+  // enclosing outermost unit, resolve to the enclosing unit's span rather than dropping `{start, end}`
+  // and voting file-wide.
+  const resolveUnitWhere = (uid) => {
+    if (!uid) return null;
+    if (where[uid]) return where[uid];
+    const sp = unitSpans[uid];
+    if (sp && Number.isInteger(sp.start) && Number.isInteger(sp.end)) {
+      const enc = chosen.find((c) => c.start <= sp.start && c.end >= sp.end);
+      if (enc && where[enc.id]) return where[enc.id];
+    }
+    return null;
+  };
   const propertyProposals = (params.property_renames || []).filter(Boolean).map((p) => {
-    const w = p.unit ? where[p.unit] : null;
+    const w = resolveUnitWhere(p.unit);
     return w ? { ...p, start: w.start, end: w.end } : p;
   });
   return {
