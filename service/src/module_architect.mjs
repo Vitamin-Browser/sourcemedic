@@ -1064,42 +1064,50 @@ function scanJsonString(src, quoteIdx) {
 
 /** Locate the start index of a top-level property value (e.g. `"rename": {`, `"merge": [`, `"split": [`). */
 function findTopLevelKeyValueStart(src, keyName) {
-  const rootStart = src.indexOf('{');
-  if (rootStart < 0) return -1;
-  let i = rootStart + 1;
-  let depth = 1;
-  let inStr = false;
-  let esc = false;
-  while (i < src.length && depth > 0) {
-    const ch = src[i];
-    if (inStr) {
-      if (esc) { esc = false; i++; continue; }
-      if (ch === '\\') { esc = true; i++; continue; }
-      if (ch === '"') inStr = false;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      if (depth === 1) {
-        const str = scanJsonString(src, i);
-        if (!str) return -1;
-        const afterKey = skipWs(src, str.nextIdx);
-        if (src[afterKey] === ':') {
-          const valStart = skipWs(src, afterKey + 1);
-          if (str.value === keyName) return valStart;
-          i = valStart;
-          continue;
-        }
-        i = str.nextIdx;
+  let searchFrom = 0;
+  while (searchFrom < src.length) {
+    const rootStart = src.indexOf('{', searchFrom);
+    if (rootStart < 0) return -1;
+    let i = rootStart + 1;
+    let depth = 1;
+    let inStr = false;
+    let esc = false;
+    while (i < src.length && depth > 0) {
+      const ch = src[i];
+      if (inStr) {
+        if (esc) { esc = false; i++; continue; }
+        if (ch === '\\') { esc = true; i++; continue; }
+        if (ch === '"') inStr = false;
+        i++;
         continue;
       }
-      inStr = true;
+      if (ch === '"') {
+        if (depth === 1) {
+          const str = scanJsonString(src, i);
+          if (!str) return -1;
+          const afterKey = skipWs(src, str.nextIdx);
+          if (src[afterKey] === ':') {
+            const valStart = skipWs(src, afterKey + 1);
+            if (str.value === keyName) return valStart;
+            i = valStart;
+            continue;
+          }
+          i = str.nextIdx;
+          continue;
+        }
+        inStr = true;
+        i++;
+        continue;
+      }
+      if (ch === '{' || ch === '[') depth++;
+      else if (ch === '}' || ch === ']') depth--;
       i++;
+    }
+    if (depth === 0) {
+      searchFrom = i;
       continue;
     }
-    if (ch === '{' || ch === '[') depth++;
-    else if (ch === '}' || ch === ']') depth--;
-    i++;
+    return -1;
   }
   return -1;
 }
@@ -1536,6 +1544,8 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       const uidSet = new Set(uids);
       const grpSlots = Array.isArray(orig.slots) ? orig.slots.filter((s) => uidSet.has(s?.unitId)) : undefined;
       const grpSampleUnits = Array.isArray(orig.sampleUnits) ? orig.sampleUnits.filter((s) => uidSet.has(s?.id)) : undefined;
+      const origChars = Number(orig.charCount) || 0;
+      const origUnitLen = Math.max(1, (orig.unitIds || []).length);
       newMods.push({
         ...orig,
         id: `${orig.id}_s${gIdx}`,
@@ -1543,6 +1553,7 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
         summary: typeof grp.summary === 'string' && grp.summary.trim() ? grp.summary.trim().slice(0, 200) : orig.summary,
         unitIds: uids,
         unitCount: uids.length,
+        charCount: Math.round(origChars * (uids.length / origUnitLen)),
         _originIds: [...(orig._originIds || [orig.id])],
         ...(grpSlots !== undefined ? { slots: grpSlots } : {}),
         ...(grpSampleUnits !== undefined ? { sampleUnits: grpSampleUnits } : {}),
@@ -1554,8 +1565,11 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       if (leftovers.length) {
         const lastMod = newMods[newMods.length - 1];
         const leftSet = new Set(leftovers);
+        const origChars = Number(orig.charCount) || 0;
+        const origUnitLen = Math.max(1, (orig.unitIds || []).length);
         lastMod.unitIds.push(...leftovers);
         lastMod.unitCount = lastMod.unitIds.length;
+        lastMod.charCount = Math.round(origChars * (lastMod.unitIds.length / origUnitLen));
         if (Array.isArray(orig.slots)) {
           lastMod.slots = [...(lastMod.slots || []), ...orig.slots.filter((s) => leftSet.has(s?.unitId))];
         }
@@ -1829,7 +1843,7 @@ export async function runModuleArchitect(client, modules, {
       return { applied: false, modules: list, plan: null };
     }
     plan = await maybeCorrectPlan(list, messages, rawText, plan, effMaxTokens);
-    const updated = applyArchitectPlan(list, plan, { ext: targetExt, usedPaths: new Set(sharedUsed) });
+    const updated = applyArchitectPlan(list, plan, { ext: targetExt, bundleStem, usedPaths: new Set(sharedUsed) });
     const out = reindexAndRemapModuleGraph(updated, { ext: targetExt, usedPaths: sharedUsed });
     return { applied: true, modules: out, plan };
   }

@@ -39,6 +39,7 @@ sys.path.insert(0, str(REPO_ROOT / "research" / "benchmarks" / "source_project")
 
 from cluster_prompt import build_repair_message, parse_cluster_json  # noqa: E402
 from frontier_curriculum import FrontierCurriculum  # noqa: E402
+from guided_inference import extract_rendered_text  # noqa: E402
 from node_rpc_pool import get_rpc_pool  # noqa: E402
 from semantic_naming_metrics import soft_ident_f1  # noqa: E402
 from structural_restorer import TIER_RANK, tier_of  # noqa: E402
@@ -1048,12 +1049,8 @@ def _make_grpo_datum(
     return datum, (kl_sum / kl_cnt if kl_cnt else 0.0)
 
 
-def _decode_completion(renderer: Any, tokens: list[int]) -> str:
-    parsed_msg, _ = renderer.parse_response(tokens)
-    content = parsed_msg.get("content", "")
-    if isinstance(content, list):
-        return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-    return str(content or "")
+def _decode_completion(renderer: Any, tokens: list[int], tokenizer: Any = None) -> str:
+    return extract_rendered_text(renderer, tokens, tokenizer=tokenizer)
 
 
 def _rl_call_with_retry(fn: Any, *, timeout: float = 1200.0, attempts: int = 3, label: str = "tinker_rl") -> Any:

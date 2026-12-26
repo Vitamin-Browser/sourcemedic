@@ -2250,21 +2250,22 @@ export function extractUnitIdentifiers(origCode) {
   };
 
   const firstStmt = ast.program.body[0];
+  const declStmt = firstStmt?.type === 'ExportNamedDeclaration' && firstStmt.declaration ? firstStmt.declaration : firstStmt;
   let rootFn = null;
-  if (firstStmt?.type === 'FunctionDeclaration') rootFn = firstStmt;
-  else if (firstStmt?.type === 'VariableDeclaration' && firstStmt.declarations[0]?.init &&
-    (firstStmt.declarations[0].init.type === 'FunctionExpression' || firstStmt.declarations[0].init.type === 'ArrowFunctionExpression')) {
-    rootFn = firstStmt.declarations[0].init;
-  } else if (firstStmt?.type === 'ClassDeclaration' && firstStmt.id?.name === '__SM_Class__' && firstStmt.body?.body?.length === 1) {
-    const m = firstStmt.body.body[0];
+  if (declStmt?.type === 'FunctionDeclaration') rootFn = declStmt;
+  else if (declStmt?.type === 'VariableDeclaration' && declStmt.declarations[0]?.init &&
+    (declStmt.declarations[0].init.type === 'FunctionExpression' || declStmt.declarations[0].init.type === 'ArrowFunctionExpression')) {
+    rootFn = declStmt.declarations[0].init;
+  } else if (declStmt?.type === 'ClassDeclaration' && declStmt.id?.name === '__SM_Class__' && declStmt.body?.body?.length === 1) {
+    const m = declStmt.body.body[0];
     if (m?.type === 'ClassMethod') rootFn = m;
-  } else if (firstStmt?.type === 'ExpressionStatement' && firstStmt.expression?.type === 'ObjectExpression' && firstStmt.expression.properties?.length === 1) {
-    const p = firstStmt.expression.properties[0];
+  } else if (declStmt?.type === 'ExpressionStatement' && declStmt.expression?.type === 'ObjectExpression' && declStmt.expression.properties?.length === 1) {
+    const p = declStmt.expression.properties[0];
     if (p?.type === 'ObjectMethod') rootFn = p;
     else if (p?.type === 'ObjectProperty' && (p.value?.type === 'FunctionExpression' || p.value?.type === 'ArrowFunctionExpression')) rootFn = p.value;
-  } else if (firstStmt?.type === 'ExpressionStatement' && firstStmt.expression?.type === 'AssignmentExpression'
-    && (firstStmt.expression.right?.type === 'FunctionExpression' || firstStmt.expression.right?.type === 'ArrowFunctionExpression')) {
-    rootFn = firstStmt.expression.right;
+  } else if (declStmt?.type === 'ExpressionStatement' && declStmt.expression?.type === 'AssignmentExpression'
+    && (declStmt.expression.right?.type === 'FunctionExpression' || declStmt.expression.right?.type === 'ArrowFunctionExpression')) {
+    rootFn = declStmt.expression.right;
   }
   if (rootFn) {
     for (const p of rootFn.params || []) {
@@ -2313,7 +2314,7 @@ export function extractUnitIdentifiers(origCode) {
       own = progEntries[0]?.[0] || assignedFunctionUnitOwnName(ast);
       // Multi-declaration top-level `__top_*` chunks bind multiple module/script vars in one unit.
       // Expose all of them in `ordered_bindings` and `locals` so manifest mode names every one.
-      if (progEntries.length > 1 || (progEntries.length === 1 && !rootFn && firstStmt?.type === 'VariableDeclaration')) {
+      if (progEntries.length > 1 || (progEntries.length === 1 && !rootFn && declStmt?.type === 'VariableDeclaration')) {
         for (const [bname, b] of progEntries) {
           if (!orderedSeen.has(b)) {
             orderedSeen.add(b);
@@ -2563,9 +2564,10 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
   const propProposals = {};
 
   const firstStmt = ast.program.body[0];
-  const isNonFnTopVar = firstStmt?.type === 'VariableDeclaration' && !(
-    firstStmt.declarations?.length === 1 &&
-    (firstStmt.declarations[0].init?.type === 'ArrowFunctionExpression' || firstStmt.declarations[0].init?.type === 'FunctionExpression')
+  const declStmt = firstStmt?.type === 'ExportNamedDeclaration' && firstStmt.declaration ? firstStmt.declaration : firstStmt;
+  const isNonFnTopVar = declStmt?.type === 'VariableDeclaration' && !(
+    declStmt.declarations?.length === 1 &&
+    (declStmt.declarations[0].init?.type === 'ArrowFunctionExpression' || declStmt.declarations[0].init?.type === 'FunctionExpression')
   );
   // Matches `extractUnitIdentifiers`'s `top_binding` emission condition: multi-declaration chunks or
   // non-function top-level variable units present program bindings in `ordered_bindings`, so entries
@@ -2601,15 +2603,42 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
   }
 
   const chosenByBinding = new Map(); // Binding -> newName
-  const usedInScope = new Map(); // Scope -> Set<string>
-  const scopeNames = (sc) => {
-    let s = usedInScope.get(sc);
-    if (!s) {
-      s = new Set(Object.keys(sc.bindings || {}));
-      usedInScope.set(sc, s);
+  const nameOf = (b) => chosenByBinding.get(b) ?? b.identifier?.name;
+  const byScopeName = new Map(); // Scope -> Map<currentName, Binding>
+  const scopeMap = (sc) => {
+    let m = byScopeName.get(sc);
+    if (!m) {
+      m = new Map();
+      for (const b of Object.values(sc.bindings || {})) {
+        if (b) m.set(nameOf(b), b);
+      }
+      byScopeName.set(sc, m);
     }
-    return s;
+    return m;
   };
+  const setBindingName = (b, newName) => {
+    const m = scopeMap(b.scope);
+    const prev = nameOf(b);
+    if (m.get(prev) === b) m.delete(prev);
+    chosenByBinding.set(b, newName);
+    m.set(newName, b);
+  };
+  // Track local bindings that are eligible to leave their original name in `rawRenames` so swap
+  // and chain renames (e.g. `e -> id, id -> itemId` or `a -> b, b -> a`) are allowed cleanly
+  // (mirroring `applyScopedRenames`).
+  const leavingBindings = new Set();
+  for (const [orig, rawTo] of Object.entries(rawRenames)) {
+    const to = typeof rawTo === 'string' ? rawTo.trim() : '';
+    if (!orig || !to || orig === to || !isUsableName(to)) continue;
+    if (isTopBindingManifest && progBindingNames.has(orig) && !ownRenames[orig]) continue;
+    const locals = localBindingsByName.get(orig);
+    if (!locals || !locals.length || freeRefs.has(to)) continue;
+    for (const b of locals) {
+      if (observed.has(b) || aliased.has(b)) continue;
+      if (!allowUnusedParamRenames && isUnreferencedSimpleParam(b) && !NEUTRAL_UNUSED_PARAM_RE.test(to)) continue;
+      leavingBindings.add(b);
+    }
+  }
   const isScopeDescendantOrEqual = (childSc, ancSc) => {
     let cur = childSc;
     while (cur) {
@@ -2618,7 +2647,7 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
     }
     return false;
   };
-  const shadowsReferencedOuter = (sc, targetName, selfBinding) => {
+  const shadowsReferencedOuter = (sc, targetName, selfBinding, finalCheck = false) => {
     for (let anc = sc.parent; anc; anc = anc.parent) {
       for (const otherB of Object.values(anc.bindings || {})) {
         if (!otherB || otherB === selfBinding) continue;
@@ -2626,8 +2655,10 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
         const renamedOuter = chosenByBinding.get(otherB);
         const ownOuter = otherB.scope?.path?.isProgram() ? ownRenames[origOuter] : null;
         // Block if `targetName` matches the outer binding's live name inside this unit
-        // (either its unrenamed name, its chosen local rename, or its pending own rename).
-        const matchesLive = renamedOuter ? (renamedOuter === targetName) : (origOuter === targetName || ownOuter === targetName);
+        // (either its unrenamed name unless leaving, its chosen local rename, or its pending own rename).
+        const matchesLive = renamedOuter
+          ? (renamedOuter === targetName)
+          : (((origOuter === targetName) && (finalCheck || !leavingBindings.has(otherB))) || ownOuter === targetName);
         if (!matchesLive) continue;
         const outerPaths = refsByBinding.get(otherB) || [];
         for (const op of outerPaths) {
@@ -2666,23 +2697,30 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
         }
         const sc = b.scope;
         // Check no reference of `b` sits inside a child scope that already binds `to`, `sc` doesn't
-        // already use `to`, and `to` does not shadow a referenced outer binding from an ancestor scope.
-        const scSet = scopeNames(sc);
-        if (scSet.has(to) && to !== orig) { rejectedNames[orig] = { proposed: to, reason: 'scope_collision' }; continue; }
+        // already use `to` (unless the occupant is itself leaving), and `to` does not shadow a
+        // referenced outer binding from an ancestor scope.
+        const occupant = scopeMap(sc).get(to);
+        if (occupant && occupant !== b && !(leavingBindings.has(occupant) && !chosenByBinding.has(occupant))) {
+          rejectedNames[orig] = { proposed: to, reason: 'scope_collision' };
+          continue;
+        }
         if (shadowsReferencedOuter(sc, to, b)) { rejectedNames[orig] = { proposed: to, reason: 'shadows_outer_binding' }; continue; }
         const paths = refsByBinding.get(b) || [];
         let blocked = false;
         for (const p of paths) {
           let cur = p.scope;
           while (cur && cur !== sc) {
-            if (cur.hasOwnBinding(to) || scopeNames(cur).has(to)) { blocked = true; break; }
+            const innerOcc = scopeMap(cur).get(to);
+            if (innerOcc && !(leavingBindings.has(innerOcc) && !chosenByBinding.has(innerOcc))) {
+              blocked = true;
+              break;
+            }
             cur = cur.parent;
           }
           if (blocked) break;
         }
         if (blocked) { rejectedNames[orig] = { proposed: to, reason: 'inner_shadow' }; continue; }
-        scSet.add(to);
-        chosenByBinding.set(b, to);
+        setBindingName(b, to);
         appliedAny = true;
       }
       if (appliedAny) localRenames[orig] = to;
@@ -2693,6 +2731,48 @@ export function applyUnitRenameManifest(origCode, manifest = {}, { allowUnusedPa
         rejectedNames[orig] = { proposed: to, reason: 'readable_data_global' };
       } else {
         ownRenames[orig] = to;
+      }
+    }
+  }
+
+  // Final consistency pass: if an optimistically-allowed swap/chain partner failed to leave its
+  // original name, roll back any rename that now collides with an unmoved binding.
+  if (chosenByBinding.size) {
+    let rolledBack = true;
+    while (rolledBack) {
+      rolledBack = false;
+      for (const [b, to] of [...chosenByBinding.entries()]) {
+        const sc = b.scope;
+        let failReason = null;
+        for (const other of Object.values(sc.bindings || {})) {
+          if (other && other !== b && nameOf(other) === to) { failReason = 'scope_collision'; break; }
+        }
+        if (!failReason && shadowsReferencedOuter(sc, to, b, true)) {
+          failReason = 'shadows_outer_binding';
+        }
+        if (!failReason) {
+          for (const p of refsByBinding.get(b) || []) {
+            let cur = p.scope;
+            while (cur && cur !== sc) {
+              for (const other of Object.values(cur.bindings || {})) {
+                if (other && other !== b && nameOf(other) === to) { failReason = 'inner_shadow'; break; }
+              }
+              if (failReason) break;
+              cur = cur.parent;
+            }
+            if (failReason) break;
+          }
+        }
+        if (failReason) {
+          chosenByBinding.delete(b);
+          const origName = b.identifier?.name;
+          if (origName) {
+            rejectedNames[origName] = { proposed: to, reason: failReason };
+            const stillApplied = (localBindingsByName.get(origName) || []).some((lb) => chosenByBinding.has(lb));
+            if (!stillApplied) delete localRenames[origName];
+          }
+          rolledBack = true;
+        }
       }
     }
   }

@@ -1164,6 +1164,8 @@ export class StructuralRestorer {
     externalPropFamilies = null, externalByUnitProps = null, crossFileCallers = null, crossFileCallersByUid = null,
     crossFileProviderPreviews = null, crossFileDomTriggers = null, crossFileDomTriggersByUid = null, externalInbox = null,
   } = {}) {
+    const assetStarted = now();
+    const budgetS = pyFloatOf(or(process.env.SOURCEMEDIC_ASSET_BUDGET_S, 210.0));
     const defaultVp = defaultVirtualPath(filename);
     if (prep === null || prep === undefined) {
       prep = await this.rpc.call('structural-prepare', {
@@ -1515,6 +1517,7 @@ export class StructuralRestorer {
     const propertyRenames = D();
     const knownPropNames = D(dictOr(externalPropNames));
     const knownPropRank = D();
+    const knownPropSites = D();
     for (const k of Object.keys(knownPropNames)) knownPropRank[k] = 3;
     const familyInfo = D();
     for (const f of [...listOr(own(prep, 'renamable_property_families')), ...listOr(externalPropFamilies)]) {
@@ -1971,6 +1974,7 @@ export class StructuralRestorer {
       const packProps = listOr(own(pack, 'renamable_properties')).filter((p) => isDict(p) && truthy(own(p, 'family')));
       const maxRepairRounds = this.maxRepairs + (this.maxRepairs >= 1 && this.clusterMode === 'auto' ? 1 : 0);
       for (let round = 0; round < maxRepairRounds; round++) {
+        if (budgetS > 0 && (now() - assetStarted) >= budgetS) break;
         const isGiantGapPass = round >= this.maxRepairs;
         const weak = [];
         const namingGaps = D();
@@ -2160,7 +2164,7 @@ export class StructuralRestorer {
           if (rcand === null || rcand === undefined) continue;
           const prevA = assessed[uid];
           const candsToTry = [rcand];
-          if (['proven', 'partial', 'names_only'].includes(tierOf(prevA)) && isDict(rcand) && !truthy(own(rcand, 'code'))) {
+          if (['proven', 'tested', 'partial', 'names_only'].includes(tierOf(prevA)) && isDict(rcand) && !truthy(own(rcand, 'code'))) {
             const prevLocals = dictOr(own(prevA, 'local_renames'));
             const prevOwnMap = dictOr(own(prevA, 'own_renames'));
             const prevProps = dictOr(own(prevA, 'prop_proposals'));
@@ -2230,12 +2234,10 @@ export class StructuralRestorer {
     };
 
     const waveWidth = clusters.length > 6 ? 6 : 3;
-    const waveStarted = now();
-    const budgetS = pyFloatOf(or(process.env.SOURCEMEDIC_ASSET_BUDGET_S, 270.0));
     let wavesDone = 0;
     const unitWaveIndex = D();
     while (dirty.size) {
-      if (wavesDone > 0 && budgetS > 0 && (now() - waveStarted) >= budgetS) {
+      if (wavesDone > 0 && budgetS > 0 && (now() - assetStarted) >= budgetS) {
         inc(stats, 'budget_cutoff');
         break;
       }
@@ -2295,22 +2297,44 @@ export class StructuralRestorer {
           }
         }
 
+        const resTakenProps = new Set(listOr(or(own(pack, 'taken_prop_names'), own(prep, 'taken_prop_names'))));
+        const packPropSites = new Map();
+        for (const p of listOr(own(pack, 'renamable_properties'))) {
+          if (isDict(p) && truthy(own(p, 'family'))) packPropSites.set(pyStr(p.family), pyInt(or(own(p, 'sites'), 0)));
+        }
         for (const [fid, rawPname] of Object.entries(dictOr(own(parsed, 'property_names')))) {
-          const finfo = own(familyInfo, pyStr(fid));
+          const fidS = pyStr(fid);
+          const finfo = own(familyInfo, fidS);
           const pname = isDict(rawPname) ? own(rawPname, 'name') : rawPname;
           if (!truthy(finfo) || !isStr(pname) || !IDENT_FULL_RE.test(pname)) continue;
           const origK = finfo.key;
           if (pname === origK) continue;
+          if (resTakenProps.size && resTakenProps.has(pname)) continue;
           const uOccs = dictOr(own(finfo, 'unit_occs'));
+          let clusterSites;
           if (truthy(uOccs)) {
-            for (const [fUid, occs] of Object.entries(uOccs)) {
-              put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: pyStr(fid), key_occs: occs });
+            clusterSites = 0;
+            for (const u of unitIds) {
+              if (!has(uOccs, u)) continue;
+              const v = uOccs[u];
+              clusterSites += Array.isArray(v) ? v.length : pyInt(or(v, 1));
             }
           } else {
-            put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, family: pyStr(fid) });
+            clusterSites = packPropSites.has(fidS) ? packPropSites.get(fidS) : pyInt(or(own(finfo, 'sites'), 1));
           }
-          put(knownPropNames, pyStr(fid), pname);
-          put(knownPropRank, pyStr(fid), 5);
+          const prevRank = has(knownPropRank, fidS) ? knownPropRank[fidS] : 0;
+          const prevSites = has(knownPropSites, fidS) ? knownPropSites[fidS] : -1;
+          if (prevRank >= 5 && clusterSites < prevSites) continue;
+          put(knownPropSites, fidS, Math.max(prevSites, clusterSites));
+          if (truthy(uOccs)) {
+            for (const [fUid, occs] of Object.entries(uOccs)) {
+              put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: fidS, key_occs: occs });
+            }
+          } else {
+            put(propertyRenames, `fam|${fid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, family: fidS });
+          }
+          put(knownPropNames, fidS, pname);
+          put(knownPropRank, fidS, 5);
           // Propagate consistent naming across linked copy-through peer families at rank 2 (a direct
           // rank-3 proposal on the peer still takes precedence).
           for (const [otherFid, otherInfo] of Object.entries(familyInfo)) {
@@ -2401,7 +2425,7 @@ export class StructuralRestorer {
     // and naming becomes more specific.
     const enableTdRefine = !['0', 'false', 'no'].includes(pyStrip(process.env.SOURCEMEDIC_TOP_DOWN_REFINE ?? '1').toLowerCase());
     const hasDecodedProps = len(knownPropNames) >= 3;
-    if (enableTdRefine && (wavesDone >= 2 || hasDecodedProps) && (budgetS <= 0 || (now() - waveStarted) < budgetS * 0.80)) {
+    if (enableTdRefine && (wavesDone >= 2 || hasDecodedProps) && (budgetS <= 0 || (now() - assetStarted) < budgetS * 0.80)) {
       const refineCands = [];
       for (const [cid, pk] of Object.entries(packsByCid)) {
         const pkUnits = listOr(own(pk, 'units'));

@@ -256,7 +256,7 @@ function loadsDict(text) {
   }
 }
 
-const SALVAGE_NONEMPTY_DICT_KEYS = ['units', 'property_names', 'callee_hints', 'type_names'];
+const SALVAGE_NONEMPTY_DICT_KEYS = ['units', 'property_names', 'callee_hints', 'type_names', 'subsystems'];
 
 function salvageTruncatedJson(text) {
   const start = text.indexOf('{');

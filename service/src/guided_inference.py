@@ -532,6 +532,79 @@ def _closing_suffixes(renderer: Any, tokenizer: Any) -> list[list[int]]:
     return suffixes
 
 
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _escape_surrogates(text: str) -> str:
+    if not _LONE_SURROGATE_RE.search(text):
+        return text
+    return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text)
+
+
+def _sanitize_utf8_obj(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _escape_surrogates(obj)
+    if isinstance(obj, list):
+        return [_sanitize_utf8_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_utf8_obj(v) for k, v in obj.items()}
+    return obj
+
+
+def _sanitize_utf8_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Escape lone UTF-16 surrogates (`\\ud800`..`\\udfff`) in message strings before UTF-8 tokenization."""
+    return [_sanitize_utf8_obj(m) for m in (messages or [])]
+
+
+def extract_rendered_text(renderer: Any, tokens: list[int], tokenizer: Any = None) -> str:
+    """Decode sampled tokens via `renderer.parse_response`, salvaging malformed/truncated replies
+    via `_closing_suffixes` + `_salvage_tml_response`."""
+    toks = [int(t) for t in tokens]
+    parsed, termination = renderer.parse_response(toks)
+    malformed = str(getattr(termination, "value", termination)).lower() == "malformed"
+
+    def _content_to_text(msg: Any) -> str:
+        content = msg.get("content", "") if isinstance(msg, dict) else ""
+        if isinstance(content, list):
+            return "\n".join(
+                str(p.get("text") or "")
+                for p in content
+                if isinstance(p, dict) and p.get("type") == "text"
+            )
+        return str(content or "")
+
+    txt = _content_to_text(parsed)
+    if malformed or (toks and not txt.strip()):
+        tok_obj = tokenizer if tokenizer is not None else getattr(renderer, "tokenizer", None)
+        suffixes = _closing_suffixes(renderer, tok_obj)
+        if suffixes and not (toks and toks[-1] == suffixes[0][0]):
+            for suffix in suffixes:
+                try:
+                    retry, retry_term = renderer.parse_response(toks + suffix)
+                except Exception:
+                    continue
+                if str(getattr(retry_term, "value", retry_term)).lower() != "malformed":
+                    retry_txt = _content_to_text(retry)
+                    if retry_txt.strip() or malformed:
+                        parsed, malformed, txt = retry, False, retry_txt
+                        break
+        if malformed or (toks and not txt.strip()):
+            raw = ""
+            if tok_obj is not None:
+                try:
+                    decoded = tok_obj.decode(toks)
+                    raw = decoded if isinstance(decoded, str) else "".join(decoded)
+                except Exception:
+                    raw = ""
+            source = raw or txt
+            if source:
+                texts, _thinking, _calls, _unparsed = _salvage_tml_response(source)
+                salvaged = "".join(texts).strip()
+                if salvaged:
+                    return salvaged
+    return txt
+
+
 def _text_tool_calls(text: str, tool_names: set[str]) -> list[dict[str, Any]]:
     """Tool calls a model wrote as plain text in the native payload form: the whole reply (optionally in a
     ```json fence) is `{"name": ..., "args": {...}}` (or `arguments`), or a list of them, naming only offered
@@ -998,8 +1071,8 @@ class RenderedChatClient(_ModelClient):
             raise error
         offered = None if tool_choice == "none" else tools
         eff = self.effort if effort is None else max(0.0, min(1.0, float(effort)))
-        conversation = openai_messages_to_cookbook(messages, offered, renderer=self._renderer)
-        pmi = self._renderer.build_generation_prompt(conversation, effort=eff)
+        conversation = openai_messages_to_cookbook(_sanitize_utf8_messages(messages), offered, renderer=self._renderer)
+        pmi = self._renderer.build_generation_prompt(_sanitize_utf8_messages(conversation), effort=eff)
         prompt_tokens = self._model_input_length(pmi)
         budget = int(max_tokens) if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0 \
             else DEFAULT_CHAT_MAX_TOKENS
@@ -1126,26 +1199,35 @@ class TinkerClient(RenderedChatClient):
         rgb = _image_rgb(image_path)
         if rgb is not None:
             messages = _attach_to_first_user(messages, [{"type": "image", "image": rgb}])
-        pmi = self._renderer.build_generation_prompt(messages, effort=self.effort)
+        pmi = self._renderer.build_generation_prompt(_sanitize_utf8_messages(messages), effort=self.effort)
         prompt_tokens = self._model_input_length(pmi)
+        eff_max_tokens = int(max_tokens)
+        ctx_win = getattr(self, "context_window", None)
+        if ctx_win:
+            if prompt_tokens >= ctx_win:
+                raise ContextWindowExceededError(prompt_tokens, ctx_win)
+            eff_max_tokens = min(eff_max_tokens, ctx_win - prompt_tokens)
         call_timeout = (
-            min(240.0, max(self.tinker_timeout_s, 60.0 + int(max_tokens) * 0.03))
+            min(120.0, max(self.tinker_timeout_s, 60.0 + int(eff_max_tokens) * 0.03))
             if self.tinker_timeout_s >= 30.0
             else self.tinker_timeout_s
         )
         attempts = max(2, int(getattr(self, "max_retries", 3)))
         sres = None
         for attempt in range(attempts):
+            attempt_t0 = time.monotonic()
             try:
                 sres = self._sampler.sample(
                     prompt=pmi,
                     num_samples=num_samples,
                     sampling_params=self._types.SamplingParams(
-                        max_tokens=max_tokens, temperature=temperature, stop=self._stop_seqs),
+                        max_tokens=eff_max_tokens, temperature=temperature, stop=self._stop_seqs),
                 ).result(timeout=call_timeout)
                 break
             except Exception as exc:
-                if not _is_transient_tinker_error(exc) or attempt + 1 >= attempts:
+                elapsed = time.monotonic() - attempt_t0
+                is_long_timeout = isinstance(exc, TimeoutError) and (call_timeout >= 30.0 or elapsed >= 25.0)
+                if is_long_timeout or not _is_transient_tinker_error(exc) or attempt + 1 >= attempts:
                     if isinstance(exc, TimeoutError):
                         raise
                     if _is_transient_tinker_error(exc):
@@ -1158,13 +1240,7 @@ class TinkerClient(RenderedChatClient):
             toks = list(seq.tokens)
             lps = list(seq.logprobs) if seq.logprobs is not None else [-0.3] * len(toks)
             pieces = [self._tokenizer.decode([tid]) for tid in toks]
-            parsed, _ = self._renderer.parse_response(toks)
-            content = parsed.get("content", "")
-            txt = (
-                "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-                if isinstance(content, list)
-                else str(content)
-            )
+            txt = extract_rendered_text(self._renderer, toks, tokenizer=self._tokenizer)
             obj, ok = parse_manifest_json(txt)
             out.append({
                 "manifest": obj, "json_ok": ok,

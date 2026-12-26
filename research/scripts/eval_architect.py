@@ -20,6 +20,8 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "research" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "service" / "src"))
+from guided_inference import extract_rendered_text  # noqa: E402
 from train_cluster_sft import DEFAULT_MODEL, load_api_key  # noqa: E402
 
 
@@ -252,12 +254,7 @@ def main() -> None:
                 resp = fut.result(timeout=180)
                 dt = time.monotonic() - t0
                 toks = list(resp.sequences[0].tokens) if resp.sequences else []
-                parsed_msg, _ = renderer.parse_response(toks)
-                content = parsed_msg.get("content", "")
-                if isinstance(content, list):
-                    text = "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
-                else:
-                    text = str(content or "")
+                text = extract_rendered_text(renderer, toks, tokenizer=tokenizer)
                 raw_plans.append(text)
                 latencies.append(dt / max(1, len(batch)))
             print(f"  sampled {min(start + BATCH, len(rows))}/{len(rows)}", flush=True)

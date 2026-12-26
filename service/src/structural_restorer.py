@@ -274,6 +274,8 @@ def run_architect_via_rpc(
             )
             sa_first = stage_a_samples[0] if stage_a_samples else {}
             sa_parsed = sa_first.get("parsed") if isinstance(sa_first, dict) else None
+            if not (isinstance(sa_parsed, dict) and isinstance(sa_parsed.get("subsystems"), dict)) and isinstance(sa_first, dict) and sa_first.get("raw"):
+                sa_parsed, _ = parse_cluster_json(str(sa_first.get("raw") or ""))
             if isinstance(sa_parsed, dict) and isinstance(sa_parsed.get("subsystems"), dict):
                 sub_dirs = sa_parsed["subsystems"]
         except Exception:
@@ -1508,6 +1510,8 @@ class StructuralRestorer:
         external_inbox: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Everything before assembly: lift, cluster, ask the model, assess every unit."""
+        asset_started = time.monotonic()
+        budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 210.0)
         default_vp = _default_virtual_path(filename)
         if prep is None:
             prep = self.rpc.call("structural-prepare", {**prepare_request(
@@ -1866,6 +1870,7 @@ class StructuralRestorer:
         property_renames: dict[str, dict[str, Any]] = {}
         known_prop_names: dict[str, str] = dict(external_prop_names or {})
         known_prop_rank: dict[str, int] = {k: 3 for k in known_prop_names}
+        known_prop_sites: dict[str, int] = {}
         family_info: dict[str, dict[str, Any]] = {
             f["family"]: f
             for f in [*(prep.get("renamable_property_families") or []), *(external_prop_families or [])]
@@ -2344,6 +2349,8 @@ class StructuralRestorer:
             pack_props = [p for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")]
             max_repair_rounds = self.max_repairs + (1 if self.max_repairs >= 1 and self.cluster_mode == "auto" else 0)
             for repair_round in range(max_repair_rounds):
+                if budget_s > 0 and (time.monotonic() - asset_started) >= budget_s:
+                    break
                 is_giant_gap_pass = repair_round >= self.max_repairs
                 weak = []
                 naming_gaps: dict[str, list[str]] = {}
@@ -2526,7 +2533,7 @@ class StructuralRestorer:
                         continue
                     prev_a = assessed[uid]
                     cands_to_try = [rcand]
-                    if tier_of(prev_a) in ("proven", "partial", "names_only") and isinstance(rcand, dict) and not rcand.get("code"):
+                    if tier_of(prev_a) in ("proven", "tested", "partial", "names_only") and isinstance(rcand, dict) and not rcand.get("code"):
                         prev_locals = prev_a.get("local_renames") or {}
                         prev_own_map = prev_a.get("own_renames") or {}
                         prev_props = prev_a.get("prop_proposals") or {}
@@ -2586,12 +2593,10 @@ class StructuralRestorer:
             }
 
         wave_width = 6 if len(clusters) > 6 else 3
-        wave_started = time.monotonic()
-        budget_s = float(os.environ.get("SOURCEMEDIC_ASSET_BUDGET_S") or 270.0)
         waves_done = 0
         unit_wave_index: dict[str, int] = {}
         while dirty:
-            if waves_done > 0 and budget_s > 0 and (time.monotonic() - wave_started) >= budget_s:
+            if waves_done > 0 and budget_s > 0 and (time.monotonic() - asset_started) >= budget_s:
                 stats["budget_cutoff"] += 1
                 break
             waves_done += 1
@@ -2657,24 +2662,45 @@ class StructuralRestorer:
                         newly_named_types.append(str(tname))
                         stats["types_named"] += 1
 
+                res_taken_props = set(pack.get("taken_prop_names") or prep.get("taken_prop_names") or [])
+                pack_prop_sites = {
+                    str(p["family"]): int(p.get("sites") or 0)
+                    for p in (pack.get("renamable_properties") or [])
+                    if isinstance(p, dict) and p.get("family")
+                }
                 for fid, raw_pname in (parsed.get("property_names") or {}).items():
-                    finfo = family_info.get(str(fid))
+                    fid_s = str(fid)
+                    finfo = family_info.get(fid_s)
                     pname = raw_pname.get("name") if isinstance(raw_pname, dict) else raw_pname
                     if not finfo or not isinstance(pname, str) or not re.fullmatch(r"[A-Za-z_$][\w$]*", pname):
                         continue
                     orig_k = finfo["key"]
                     if pname == orig_k:
                         continue
+                    if res_taken_props and pname in res_taken_props:
+                        continue
                     u_occs = finfo.get("unit_occs") or {}
+                    if isinstance(u_occs, dict) and u_occs:
+                        cluster_sites = sum(
+                            len(u_occs[u]) if isinstance(u_occs[u], (list, tuple)) else int(u_occs[u] or 1)
+                            for u in unit_ids if u in u_occs
+                        )
+                    else:
+                        cluster_sites = pack_prop_sites.get(fid_s, int(finfo.get("sites") or 1))
+                    prev_rank = known_prop_rank.get(fid_s, 0)
+                    prev_sites = known_prop_sites.get(fid_s, -1)
+                    if prev_rank >= 5 and cluster_sites < prev_sites:
+                        continue
+                    known_prop_sites[fid_s] = max(prev_sites, cluster_sites)
                     if u_occs:
                         for f_uid, occs in u_occs.items():
                             property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
-                                "from": orig_k, "to": pname, "rank": 5, "unit": f_uid, "family": str(fid), "key_occs": occs,
+                                "from": orig_k, "to": pname, "rank": 5, "unit": f_uid, "family": fid_s, "key_occs": occs,
                             }
                     else:
-                        property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": str(fid)}
-                    known_prop_names[str(fid)] = pname
-                    known_prop_rank[str(fid)] = 5
+                        property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": fid_s}
+                    known_prop_names[fid_s] = pname
+                    known_prop_rank[fid_s] = 5
                     # Propagate consistent naming across linked copy-through peer families (e.g. `{ i: b.i }` <-> `{ i: "PIER-A4" }`)
                     # at rank 2 (so a direct rank-3 proposal on the peer still takes precedence).
                     for other_fid, other_info in family_info.items():
@@ -2761,7 +2787,7 @@ class StructuralRestorer:
         })
         enable_td_refine = os.environ.get("SOURCEMEDIC_TOP_DOWN_REFINE", "1").strip().lower() not in ("0", "false", "no")
         has_decoded_props = len(known_prop_names) >= 3
-        if enable_td_refine and (waves_done >= 2 or has_decoded_props) and (budget_s <= 0 or (time.monotonic() - wave_started) < budget_s * 0.80):
+        if enable_td_refine and (waves_done >= 2 or has_decoded_props) and (budget_s <= 0 or (time.monotonic() - asset_started) < budget_s * 0.80):
             refine_cands: list[tuple[int, str, dict[str, list[str]]]] = []
             for cid, pk in packs_by_cid.items():
                 pk_units = pk.get("units") or []

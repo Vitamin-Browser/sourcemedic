@@ -138,13 +138,15 @@ def main() -> None:
     ap.add_argument("--max-arch-target-chars", type=int, default=6000, help="Skip Architect RL rows whose GT JSON exceeds this char count (prevents max_tokens truncation noise)")
     ap.add_argument("--arch-adv-scale", type=float, default=0.35, help="Relative advantage multiplier for Architect rollouts vs Cluster naming rollouts")
     ap.add_argument("--arch-all-invalid-neg-adv", type=float, default=0.0, help="Uniform negative advantage applied to all-invalid Arch groups (default: 0.0 so all-invalid groups do not uniformly penalize valid JSON tokens)")
-    ap.add_argument("--no-arch-length-norm", dest="no_arch_length_norm", action="store_true", default=True, help="Disable token-length normalization for Architect rollouts & SFT anchors (default: on) so multi-group splits are not penalized vs short no-split outputs")
-    ap.add_argument("--arch-length-norm", dest="no_arch_length_norm", action="store_false", help="Re-enable token-length normalization for Architect rollouts & SFT anchors")
+    ap.add_argument("--arch-length-norm-mode", dest="arch_len_norm_mode", choices=("sqrt", "linear", "none"), default="sqrt", help="Token-length normalization mode for Architect rollouts & SFT anchors (default: sqrt -> min(1.25, sqrt(512 / len(toks))))")
+    ap.add_argument("--no-arch-length-norm", dest="arch_len_norm_mode", action="store_const", const="none", help="Disable token-length normalization for Architect rollouts & SFT anchors (compat alias for --arch-length-norm-mode none)")
+    ap.add_argument("--arch-length-norm", dest="arch_len_norm_mode", action="store_const", const="linear", help="Use linear token-length normalization for Architect rollouts & SFT anchors (compat alias for --arch-length-norm-mode linear)")
     ap.add_argument("--no-length-norm", action="store_true", help="Disable Dr.GRPO-style per-sequence token-length normalization of advantages")
     ap.add_argument("--length-norm-ref", type=float, default=256.0, help="Reference completion token count for length normalization (scale = min(1.5, ref / len(toks)))")
     ap.add_argument("--no-clamp-invalid-positive-adv", action="store_true", help="Disable anti-collapse clamping of positive advantages on invalid or max_tokens-truncated rollouts")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
+    ap.add_argument("--consumed-out", type=Path, default=None, help="Optional JSONL path recording the exact rows actually sampled/trained across steps 1..N")
     args = ap.parse_args()
 
     if ":free" not in str(args.model):
@@ -312,9 +314,28 @@ def main() -> None:
 
     saved_checkpoints: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
+    consumed_row_ids: set[int] = set()
+    consumed_total = 0
+    if args.consumed_out is not None:
+        args.consumed_out.parent.mkdir(parents=True, exist_ok=True)
+        args.consumed_out.write_text("", encoding="utf-8")
+
+    def _record_consumed(row_obj: dict[str, Any], step_buf: list[dict[str, Any]]) -> None:
+        rid = id(row_obj)
+        if rid not in consumed_row_ids:
+            consumed_row_ids.add(rid)
+            step_buf.append(row_obj)
+
+    def _arch_len_scale(tok_len: int) -> float:
+        if args.no_length_norm or args.arch_len_norm_mode == "none":
+            return 1.0
+        if args.arch_len_norm_mode == "sqrt":
+            return min(1.25, math.sqrt(512.0 / max(1.0, float(tok_len))))
+        return min(1.5, float(args.length_norm_ref) / max(1.0, float(tok_len)))
 
     for step in range(1, args.steps + 1):
         t0 = time.monotonic()
+        step_consumed_rows: list[dict[str, Any]] = []
 
         # Draw strictly non-repeating batches from both pools
         arch_batch = arch_stream[arch_cursor : arch_cursor + args.arch_batch_size]
@@ -374,10 +395,11 @@ def main() -> None:
             except Exception as exc:
                 print(json.dumps({"event": "arch_sample_skip", "step": step, "error": str(exc)}), flush=True)
                 continue
+            _record_consumed(r, step_consumed_rows)
             for seq in (resp.sequences or []):
                 toks = list(seq.tokens)
                 lps = [float(x) for x in (seq.logprobs or [0.0] * len(toks))]
-                txt = _decode_completion(renderer, toks)
+                txt = _decode_completion(renderer, toks, tokenizer=tokenizer)
                 arch_rollouts.append((bi, pmi, toks, lps))
                 arch_grade_inputs.append({
                     "task": r.get("task"),
@@ -389,25 +411,30 @@ def main() -> None:
                     "sub_gt_dirs": r.get("sub_gt_dirs") or {},
                 })
         arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
-        if args.split_invalid_penalty > 0.0 or args.ext_invalid_penalty > 0.0:
-            for g in arch_grades:
+        for g in arch_grades:
+            if not g.get("valid"):
                 reason = str(g.get("reason") or "")
-                if not g.get("valid"):
-                    if args.split_invalid_penalty > 0.0 and (
-                        reason in ("invalid_split_entry", "invalid_split_shape", "invalid_split_group")
-                        or reason.startswith((
-                            "unknown_split_mod_id:",
-                            "split_too_few_groups:",
-                            "unknown_split_unit_id:",
-                            "unknown_split_subgroup_id:",
-                        ))
-                    ):
-                        g["reward"] = round(float(g.get("reward", 0.0)) - args.split_invalid_penalty, 4)
-                    elif args.ext_invalid_penalty > 0.0 and (
-                        reason.startswith("wrong_extension:")
-                        or reason.startswith("split_wrong_extension:")
-                    ):
-                        g["reward"] = round(float(g.get("reward", 0.0)) - args.ext_invalid_penalty, 4)
+                base_invalid_pen = 0.20
+                if args.split_invalid_penalty > 0.0 and (
+                    reason in ("invalid_split_entry", "invalid_split_shape", "invalid_split_group")
+                    or reason.startswith((
+                        "unknown_split_mod_id:",
+                        "split_too_few_groups:",
+                        "unknown_split_unit_id:",
+                        "unknown_split_subgroup_id:",
+                    ))
+                ):
+                    pen = max(base_invalid_pen, args.split_invalid_penalty)
+                elif args.ext_invalid_penalty > 0.0 and (
+                    reason.startswith("wrong_extension:")
+                    or reason.startswith("split_wrong_extension:")
+                ):
+                    pen = max(base_invalid_pen, args.ext_invalid_penalty)
+                elif reason == "missing_rename_object":
+                    pen = max(base_invalid_pen, args.split_invalid_penalty, args.ext_invalid_penalty)
+                else:
+                    pen = base_invalid_pen
+                g["reward"] = round(float(g.get("reward", 0.0)) - pen, 4)
 
         # Collect & grade Phase-2 Cluster rollouts
         pending_items: list[tuple[str, Any, list[int], list[float], float]] = []
@@ -450,8 +477,9 @@ def main() -> None:
             except Exception as exc:
                 print(json.dumps({"event": "cluster_sample_skip", "step": step, "error": str(exc)}), flush=True)
                 continue
+            _record_consumed(r, step_consumed_rows)
             seqs = list(resp.sequences or [])
-            raws = [_decode_completion(renderer, list(s.tokens)) for s in seqs]
+            raws = [_decode_completion(renderer, list(s.tokens), tokenizer=tokenizer) for s in seqs]
             scored = [
                 score_cluster_rollout(
                     txt,
@@ -519,6 +547,7 @@ def main() -> None:
                 full_sft_mi = types.ModelInput(chunks=list(pmi_sft.chunks) + [types.EncodedTextChunk(tokens=comp_toks)])
                 lp_fut = sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
                 arch_sft_items.append((pmi_sft, comp_toks, lp_fut))
+                _record_consumed(r, step_consumed_rows)
                 return True
 
             want_sft_n = (
@@ -572,10 +601,11 @@ def main() -> None:
                 except Exception:
                     ref_lps = None
             eff_adv = float(adv)
-            if not args.no_length_norm and not (kind == "arch" and args.no_arch_length_norm):
-                eff_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(toks))))
             if kind == "arch":
+                eff_adv *= _arch_len_scale(len(toks))
                 eff_adv *= float(args.arch_adv_scale)
+            elif not args.no_length_norm:
+                eff_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(toks))))
             d, kl_v = _make_grpo_datum(pmi, toks, lps, eff_adv, types, ref_logprobs=ref_lps, kl_coef=args.kl_coef)
             if d is not None:
                 datums.append(d)
@@ -599,9 +629,7 @@ def main() -> None:
                 cur_lps = [float(x) if x is not None else 0.0 for x in raw_cur_lps[-len(comp_toks) :]]
             except Exception:
                 continue
-            sft_adv = eff_sft_anchor_weight
-            if not args.no_length_norm and not args.no_arch_length_norm:
-                sft_adv *= min(1.5, float(args.length_norm_ref) / max(1.0, float(len(comp_toks))))
+            sft_adv = eff_sft_anchor_weight * _arch_len_scale(len(comp_toks))
             d_sft, _ = _make_grpo_datum(pmi_sft, comp_toks, cur_lps, sft_adv, types, ref_logprobs=None, kl_coef=0.0)
             if d_sft is not None:
                 datums.append(d_sft)
@@ -616,6 +644,12 @@ def main() -> None:
             opt = tc.optim_step(types.AdamParams(learning_rate=args.lr, beta1=0.9, beta2=0.95, eps=1e-8))
             fb.result(timeout=480.0)
             opt.result(timeout=480.0)
+
+        if args.consumed_out is not None and step_consumed_rows:
+            with args.consumed_out.open("a", encoding="utf-8") as cfh:
+                for crow in step_consumed_rows:
+                    cfh.write(json.dumps(crow, ensure_ascii=False) + "\n")
+            consumed_total += len(step_consumed_rows)
 
         tot_toks = arch_toks_sum + cluster_toks_sum
         rec = {
@@ -676,7 +710,7 @@ def main() -> None:
         "final_state_uri": state_uri,
         "checkpoints": saved_checkpoints,
         "history": history,
-        "consumed": {"arch": arch_cursor, "arch_sft": arch_sft_cursor, "cluster_prop": prop_cursor, "cluster_other": other_cursor},
+        "consumed": {"arch": arch_cursor, "arch_sft": arch_sft_cursor, "cluster_prop": prop_cursor, "cluster_other": other_cursor, "unique_sampled_rows": consumed_total},
     }
     args.log_out.parent.mkdir(parents=True, exist_ok=True)
     args.log_out.write_text(json.dumps(summary, indent=2), encoding="utf-8")

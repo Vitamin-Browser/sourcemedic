@@ -251,7 +251,7 @@ def build_cluster_messages(cluster_pack: dict[str, Any], *, mode: str = "rewrite
     ]
 
 
-_SALVAGE_NONEMPTY_DICT_KEYS = ("units", "property_names", "callee_hints", "type_names")
+_SALVAGE_NONEMPTY_DICT_KEYS = ("units", "property_names", "callee_hints", "type_names", "subsystems")
 
 
 def _salvage_truncated_json(text: str) -> dict[str, Any] | None:

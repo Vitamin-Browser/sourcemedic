@@ -123,7 +123,19 @@ const SKIP_DIRS = new Set([
 const BAD_NAME_RE = /(?:starter|template|boilerplate|example|demo|tutorial|awesome|course|learn|workshop|portfolio|resume|cv|blog|docs|website|homepage|landing|hello[-_]?world|vite[-_]?plugin|webpack[-_]?plugin|rollup[-_]?plugin|babel[-_]?plugin|eslint|prettier|create[-_]|shadcn[-_]?ui$|^vite$|^rollup$|^esbuild$|^terser$|interview|leetcode|algorithms[-_]?js|cheatsheet|notes|dotfiles|configs?|mirror|fork|clone[-_]|backup|zag[-_]?js|dexie|twind|vanilla[-_]?extract|tanstack[-_]?virtual)/i;
 const BAD_DESC_RE = /\b(?:starter|template|boilerplate|awesome list|curated list|tutorial|course|interview|cheatsheet|dotfiles|homework|mirror of|fork of)\b/i;
 
-const NON_ENGLISH_WORD_RE = /\b(?:para|como|quando|nao|sao|voce|este|esta|todos|todas|pode|pelo|pela|dos|das|uma|erro|conteudo|versao|arquivo|funcao|dados|usuario|con|sin|por|los|las|del|una|uno|archivo|funcion|datos|dans|avec|pour|sur|les|des|une|est|sont|fichier|donnees|und|der|die|das|mit|fuer|ein|eine|nicht|wird|datei|daten|van|het|een|voor|met|che|della|degli|sono|questo)\b/i;
+const NON_ENGLISH_WORD_RE = /\b(?:como|quando|nao|sao|voce|este|esta|todos|todas|pode|pelo|pela|das|uma|erro|conteudo|versao|arquivo|funcao|dados|usuario|por|los|las|una|uno|archivo|funcion|datos|dans|avec|pour|sur|les|des|une|sont|fichier|donnees|und|der|fuer|ein|eine|nicht|wird|datei|daten|het|een|voor|che|della|degli|sono|questo)\b/gi;
+const DIACRITIC_WORD_RE = /[A-Za-z]*[\u00c0-\u024f\u1e00-\u1eff][A-Za-z]*/;
+
+function isLikelyNonEnglishText(str) {
+  if (typeof str !== 'string' || !str) return false;
+  if (DIACRITIC_WORD_RE.test(str)) return true;
+  const hits = new Set();
+  for (const m of str.matchAll(NON_ENGLISH_WORD_RE)) {
+    hits.add(String(m[0]).toLowerCase());
+    if (hits.size >= 2) return true;
+  }
+  return false;
+}
 
 const PURE_JS_PARSE_OPTS = {
   sourceType: 'unambiguous',
@@ -460,7 +472,13 @@ async function ghApi(endpoint) {
         sleepSync(waitMs);
         continue;
       }
-      if (resp.status === 404 || resp.status === 422) return null;
+      if (resp.status === 404) return null;
+      if (resp.status === 422) {
+        let errBody = '';
+        try { errBody = (await resp.text()).slice(0, 240); } catch {}
+        console.error(`  [ghApi 422 Unprocessable Entity] ${endpoint.slice(0, 120)} -> ${errBody}`);
+        return null;
+      }
       if (!resp.ok) {
         sleepSync(1500);
         continue;
@@ -474,13 +492,19 @@ async function ghApi(endpoint) {
 }
 
 async function searchGithubRepos(query, { perPage = 80, startPage = 1, pages = 1, sort = 'stars' } = {}) {
+  const effPerPage = Math.max(1, Math.min(100, Number(perPage) || 80));
+  const maxPage = Math.floor(1000 / effPerPage);
   const out = [];
   for (let page = startPage; page < startPage + pages; page++) {
+    if (page * effPerPage > 1000 || page > maxPage) {
+      console.warn(`  [searchGithubRepos] clamping pagination: page ${page} * per_page ${effPerPage} > 1000 (GitHub Search API cap)`);
+      break;
+    }
     const q = encodeURIComponent(query);
-    const data = await ghApi(`search/repositories?q=${q}&sort=${sort}&order=desc&per_page=${perPage}&page=${page}`);
+    const data = await ghApi(`search/repositories?q=${q}&sort=${sort}&order=desc&per_page=${effPerPage}&page=${page}`);
     if (!data || !Array.isArray(data.items)) break;
     out.push(...data.items);
-    if (data.items.length < perPage) break;
+    if (data.items.length < effPerPage) break;
     sleepSync(2100);
   }
   return out;
@@ -753,6 +777,9 @@ function loadTsPathAliases(cloneDir, srcRoot) {
     { prefix: '@/', target: srcRoot },
     { prefix: '~/', target: srcRoot },
   ];
+  const seenPrefixes = new Set(aliases.map((a) => a.prefix));
+  const baseUrlFallbacks = [];
+  const seenBaseDirs = new Set();
   for (const cfgName of ['tsconfig.json', 'tsconfig.app.json', 'jsconfig.json']) {
     const p = path.join(cloneDir, cfgName);
     if (!fs.existsSync(p)) continue;
@@ -769,12 +796,33 @@ function loadTsPathAliases(cloneDir, srcRoot) {
         if (k.endsWith('/*') && String(vals[0]).endsWith('/*')) {
           const prefix = k.slice(0, -1);
           const target = path.resolve(base, String(vals[0]).slice(0, -1));
-          if (target.startsWith(cloneDir)) aliases.push({ prefix, target });
+          if (target.startsWith(cloneDir) && !seenPrefixes.has(prefix)) {
+            seenPrefixes.add(prefix);
+            aliases.push({ prefix, target });
+          }
         }
+      }
+      // Support `compilerOptions.baseUrl` even when `paths` is absent: expose immediate
+      // non-vendor subdirectories (for both esbuild and Webpack) plus a bare root fallback.
+      if (typeof co.baseUrl === 'string' && co.baseUrl.trim() && base.startsWith(cloneDir) && !seenBaseDirs.has(base)) {
+        seenBaseDirs.add(base);
+        try {
+          if (fs.existsSync(base) && fs.statSync(base).isDirectory()) {
+            for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+              if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+              const prefix = `${entry.name}/`;
+              if (!seenPrefixes.has(prefix)) {
+                seenPrefixes.add(prefix);
+                baseUrlFallbacks.push({ prefix, target: path.join(base, entry.name) });
+              }
+            }
+          }
+        } catch {}
+        baseUrlFallbacks.push({ prefix: '', target: base, isBaseUrl: true });
       }
     } catch {}
   }
-  return aliases;
+  return [...aliases, ...baseUrlFallbacks];
 }
 
 function resolveFileWithExtensions(basePath) {
@@ -1239,6 +1287,7 @@ async function bundleWithWebpack5(entryPath, cloneDir, srcRoot, tmpOut, slug, sp
   const wpAliases = {};
   for (const al of loadTsPathAliases(cloneDir, srcRoot)) {
     const key = al.prefix.replace(/\/$/, '');
+    if (!key) continue;
     const relTarget = path.relative(cloneDir, al.target);
     wpAliases[key] = path.join(mirrorDir, relTarget);
   }
@@ -1316,7 +1365,7 @@ function isCleanEnglishSummary(str) {
   if (s.length < 16 || s.length > 220) return false;
   if (/[^\x20-\x7e]/.test(s)) return false;
   if (!/[a-zA-Z]{3,}/.test(s)) return false;
-  if (NON_ENGLISH_WORD_RE.test(s)) return false;
+  if (isLikelyNonEnglishText(s)) return false;
   return true;
 }
 
@@ -1350,7 +1399,8 @@ function extractGroundedSummary(gtPath, sourceContent, modMeta) {
         norm.length >= 18
         && norm.length <= 180
         && !/copyright|license|mit\b|apache/i.test(norm)
-        && !NON_ENGLISH_WORD_RE.test(norm)
+        && !isLikelyNonEnglishText(raw)
+        && !isLikelyNonEnglishText(norm)
         && /[a-zA-Z]{3,}/.test(norm)
       ) {
         return norm.endsWith('.') ? norm : `${norm}.`;
@@ -2589,6 +2639,7 @@ async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxCl
       renamable_properties: renProps,
       property_families: renProps.filter((p) => p?.family && Object.prototype.hasOwnProperty.call(famProps, p.family)),
       gold_properties: famProps,
+      taken_prop_names: Array.isArray(pack.taken_prop_names) ? pack.taken_prop_names : (prep.taken_prop_names || []),
       max_unit_bindings: maxUnitBindings,
       total_ordered_bindings: totalOrderedBindings,
       max_unit_outer_refs: maxUnitOuterRefs,

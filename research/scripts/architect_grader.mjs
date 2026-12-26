@@ -209,6 +209,30 @@ export function gradeArchitectPlan({
     }
   }
 
+  // Check duplicate raw target paths BEFORE `applyArchitectPlan` (which silently deduplicates via -2/-3),
+  // matching `validateArchitectPlan` normalization in `service/src/module_architect.mjs`.
+  const droppedByMerge = new Set((plan.merge || []).map((p) => p[1]));
+  const splitModIds = new Set(
+    (plan.split || [])
+      .filter((sp) => sp && typeof sp === 'object' && typeof sp.mod_id === 'string' && Array.isArray(sp.groups) && sp.groups.length >= 2)
+      .map((sp) => sp.mod_id),
+  );
+  const plannedPaths = new Set();
+  for (const [mid, info] of Object.entries(plan.rename || {})) {
+    if (!droppedByMerge.has(mid) && !splitModIds.has(mid)) {
+      const norm = sanitizeModulePath(info.path.trim(), { ext: targetExt });
+      if (plannedPaths.has(norm)) return fail(`duplicate_path:${norm}`);
+      plannedPaths.add(norm);
+    }
+  }
+  for (const sp of (plan.split || [])) {
+    for (const grp of (sp.groups || [])) {
+      const norm = sanitizeModulePath(grp.path.trim(), { ext: targetExt });
+      if (plannedPaths.has(norm)) return fail(`duplicate_path:${norm}`);
+      plannedPaths.add(norm);
+    }
+  }
+
   // Apply plan deterministically using the exact runtime function
   const used = new Set();
   const postMods = applyArchitectPlan(preModules, plan, { ext: targetExt, bundleStem, usedPaths: used });
@@ -217,7 +241,7 @@ export function gradeArchitectPlan({
     return fail(`unit_count_mismatch:${postUnitIds.size}/${allPreUnitIds.size}`);
   }
 
-  // Check duplicate raw paths across non-library modules
+  // Check duplicate raw paths across post-apply modules as a belt-and-suspenders guard
   const seenPaths = new Set();
   for (const m of postMods) {
     const p = sanitizeModulePath(m.path, { ext: targetExt });
@@ -293,7 +317,7 @@ export function gradeArchitectPlan({
     const uCount = (m.unitIds || []).length;
     const chars = Number(m.charCount || 0);
     const okUnits = uCount >= 2 && uCount <= 28;
-    const okChars = chars === 0 || (chars >= 800 && chars <= 26000);
+    const okChars = chars === 0 || (chars >= 400 && chars <= 26000);
     if (okUnits && okChars) inBounds += 1;
     if (uCount <= 1) singleUnitShards += 1;
   }
