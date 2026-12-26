@@ -535,7 +535,10 @@ def make_handler_class(runtime: ModelServerRuntime) -> type[BaseHTTPRequestHandl
                        count: bool = True) -> None:
             if payload.get("ok") is False and isinstance(payload.get("error"), str):
                 self.error_code = payload["error"].split(":", 1)[0]
-            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            try:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            except UnicodeEncodeError:
+                raw = json.dumps(payload, ensure_ascii=True).encode("utf-8")
             self._send(status, raw, "application/json; charset=utf-8", route, close_conn, count)
 
         def _drain_body(self, length: int) -> None:

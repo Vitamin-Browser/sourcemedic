@@ -1269,6 +1269,10 @@ class PiClient(_ModelClient):
             req_id = self._next_id
             self._next_id += 1
             payload = json.dumps({"id": req_id, "method": method, "params": params}, ensure_ascii=False)
+            try:
+                payload.encode("utf-8")
+            except UnicodeEncodeError:
+                payload = json.dumps({"id": req_id, "method": method, "params": params}, ensure_ascii=True)
             reply_q: queue.Queue[str | Exception] = queue.Queue(maxsize=1)
 
             def _roundtrip() -> None:

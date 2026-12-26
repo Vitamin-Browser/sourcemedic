@@ -96,6 +96,10 @@ class _RpcWorker:
         request_id = self._next_id
         self._next_id += 1
         payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=False)
+        try:
+            payload.encode("utf-8")
+        except UnicodeEncodeError:
+            payload = json.dumps({"id": request_id, "method": method, "params": params}, ensure_ascii=True)
         reply = queue.Queue(maxsize=1)
         self._requests.put((payload, reply))
         try:
