@@ -666,15 +666,18 @@ async function discoverWave89Repos({
     ['tsx_react_s1', 'topic:react topic:vite language:TypeScript license:mit stars:4..500 archived:false fork:false size:40..4500', 'tsx_spa'],
     ['tsx_react_app', 'topic:react language:TypeScript license:mit canvas OR editor OR audio OR game OR visualizer stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
     ['tsx_react_tools', 'topic:react language:TypeScript license:mit dashboard OR calendar OR kanban OR diagram OR music stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
-    ['tsx_preact_solid', 'topic:preact OR topic:solidjs language:TypeScript license:mit stars:2..500 archived:false fork:false size:25..4200', 'tsx_spa'],
+    ['tsx_preact', 'topic:preact language:TypeScript license:mit stars:2..500 archived:false fork:false size:25..4200', 'tsx_spa'],
+    ['tsx_solid', 'topic:solidjs language:TypeScript license:mit stars:2..500 archived:false fork:false size:25..4200', 'tsx_spa'],
     ['tsx_react_ap2', 'topic:react language:TypeScript license:apache-2.0 stars:3..500 archived:false fork:false size:35..4500', 'tsx_spa'],
-    ['tsx_react_broad', 'topic:reactjs OR topic:react-app language:TypeScript license:mit stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
+    ['tsx_reactjs', 'topic:reactjs language:TypeScript license:mit stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
+    ['tsx_react_app_t', 'topic:react-app language:TypeScript license:mit stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
 
     // 2. JSX SPAs (React/Preact .jsx)
     ['jsx_react_vite', 'topic:react topic:vite language:JavaScript license:mit stars:2..500 archived:false fork:false size:30..4200', 'jsx_spa'],
     ['jsx_preact', 'topic:preact language:JavaScript license:mit stars:2..400 archived:false fork:false size:25..3800', 'jsx_spa'],
     ['jsx_react_app', 'topic:react language:JavaScript license:mit editor OR game OR dashboard OR player OR planner stars:2..400 archived:false fork:false size:35..4200', 'jsx_spa'],
-    ['jsx_react_broad', 'topic:reactjs OR topic:react-app language:JavaScript license:mit stars:2..400 archived:false fork:false size:30..4200', 'jsx_spa'],
+    ['jsx_reactjs', 'topic:reactjs language:JavaScript license:mit stars:2..400 archived:false fork:false size:30..4200', 'jsx_spa'],
+    ['jsx_react_app_t', 'topic:react-app language:JavaScript license:mit stars:2..400 archived:false fork:false size:30..4200', 'jsx_spa'],
 
     // 3. TS Libraries (state machines, parsers, engines, stores, routers, UI primitives — great for .ts Architect & Prop RL!)
     ['ts_engine', 'language:TypeScript license:mit parser OR compiler OR interpreter stars:10..350 archived:false fork:false size:30..3500', 'ts_lib'],
@@ -685,22 +688,26 @@ async function discoverWave89Repos({
     // 4. Plain JS Libraries (.js)
     ['js_engine', 'language:JavaScript license:mit parser OR interpreter OR virtual-machine stars:8..350 archived:false fork:false size:25..3500', 'js_lib'],
     ['js_graphics', 'language:JavaScript license:mit canvas OR physics OR audio OR graph stars:8..300 archived:false fork:false size:25..3500', 'js_lib'],
-    ['js_lib_bsd', 'language:JavaScript license:bsd-3-clause OR license:isc parser OR router OR state stars:3..350 archived:false fork:false size:20..3500', 'js_lib'],
+    ['js_lib_bsd', 'language:JavaScript license:bsd-3-clause parser OR router OR state stars:3..350 archived:false fork:false size:20..3500', 'js_lib'],
+    ['js_lib_isc', 'language:JavaScript license:isc parser OR router OR state stars:3..350 archived:false fork:false size:20..3500', 'js_lib'],
 
     // 5. ESM .mjs Libraries
     ['mjs_esm_1', 'topic:esm language:JavaScript license:mit stars:3..400 archived:false fork:false size:20..3000', 'mjs_lib'],
     ['mjs_esm_2', '".mjs" language:JavaScript license:mit stars:3..300 archived:false fork:false size:20..3000', 'mjs_lib'],
-    ['mjs_esm_3', 'topic:esmodules OR topic:es-modules language:JavaScript license:mit stars:2..400 archived:false fork:false size:20..3000', 'mjs_lib'],
+    ['mjs_esm_3', 'topic:esmodules language:JavaScript license:mit stars:2..400 archived:false fork:false size:20..3000', 'mjs_lib'],
+    ['mjs_esm_4', 'topic:es-modules language:JavaScript license:mit stars:2..400 archived:false fork:false size:20..3000', 'mjs_lib'],
 
     // 6. CommonJS .cjs Libraries
     ['cjs_lib_1', '".cjs" language:JavaScript license:mit stars:2..400 archived:false fork:false size:20..3000', 'cjs_lib'],
     ['cjs_lib_2', 'topic:commonjs language:JavaScript license:mit stars:2..400 archived:false fork:false size:20..3000', 'cjs_lib'],
-    ['cjs_lib_3', '".cjs" language:JavaScript license:isc OR license:apache-2.0 stars:2..400 archived:false fork:false size:20..3000', 'cjs_lib'],
+    ['cjs_lib_3', '".cjs" language:JavaScript license:isc stars:2..400 archived:false fork:false size:20..3000', 'cjs_lib'],
+    ['cjs_lib_4', '".cjs" language:JavaScript license:apache-2.0 stars:2..400 archived:false fork:false size:20..3000', 'cjs_lib'],
 
     // 7. Harness-10 Component-State & Hook-Heavy Prop RL Repos (React/Preact/Vue/Solid hooks & stores)
     ['prop_react_hooks', 'topic:react-hooks language:TypeScript license:mit stars:5..400 archived:false fork:false size:25..3500', 'prop_state'],
     ['prop_solid_js', 'topic:solidjs language:TypeScript license:mit stars:3..350 archived:false fork:false size:25..3500', 'prop_state'],
-    ['prop_vue_comp', 'topic:vue3 OR topic:composables language:TypeScript license:mit stars:5..350 archived:false fork:false size:25..3500', 'prop_state'],
+    ['prop_vue3', 'topic:vue3 language:TypeScript license:mit stars:5..350 archived:false fork:false size:25..3500', 'prop_state'],
+    ['prop_composables', 'topic:composables language:TypeScript license:mit stars:5..350 archived:false fork:false size:25..3500', 'prop_state'],
     ['prop_preact_sig', 'topic:preact language:TypeScript license:mit stars:2..350 archived:false fork:false size:20..3500', 'prop_state'],
   ];
 
