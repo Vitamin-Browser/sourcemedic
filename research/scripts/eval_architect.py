@@ -195,6 +195,53 @@ def summarize_results(rows: list[dict[str, Any]], grades: list[dict[str, Any]], 
     }
 
 
+def load_live_architect_prompts() -> tuple[str, str]:
+    """Read live `ARCHITECT_SYSTEM_PROMPT` and `SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT` from `service/src/module_architect.mjs`."""
+    script = (
+        "import * as m from './service/src/module_architect.mjs'; "
+        "console.log(JSON.stringify({arch: m.ARCHITECT_SYSTEM_PROMPT, sub: m.SUBSYSTEM_ARCHITECT_SYSTEM_PROMPT}));"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    obj = json.loads(proc.stdout.strip())
+    return str(obj["arch"]), str(obj["sub"])
+
+
+def refresh_prompt_messages(
+    pmsgs: list[dict[str, Any]],
+    row: dict[str, Any],
+    live_arch_sys: str,
+    live_sub_sys: str,
+) -> list[dict[str, Any]]:
+    """Replace stale pre-baked system prompt & closing JSON instruction with live `module_architect.mjs` wording."""
+    out = copy.deepcopy(pmsgs)
+    is_sub = row.get("task") == "subsystem_stage_a"
+    for msg in out:
+        if msg.get("role") == "system":
+            msg["content"] = live_sub_sys if is_sub else live_arch_sys
+        elif msg.get("role") == "user" and not is_sub:
+            raw_ext = str(row.get("ext") or ".js").strip().lower()
+            ext = raw_ext if _VALID_TARGET_EXT_RE.match(raw_ext) else ".js"
+            tail = (
+                'Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}. '
+                f'Every surviving "path" MUST be unique and end with "{ext}" (use "merge" instead of duplicate paths).'
+            )
+            content = str(msg.get("content") or "")
+            msg["content"] = re.sub(
+                r'Return ONLY JSON: \{"rename":\{"mod_0":\{"path":"src/\.\.\.","summary":"\.\.\."\}\},"merge":\[\],"split":\[\]\}.*$',
+                tail,
+                content,
+                count=1,
+            )
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--eval-jsonl", type=Path, default=Path(".local/sourcemedic-architect-v1/eval_architect.jsonl"))
@@ -203,9 +250,12 @@ def main() -> None:
     ap.add_argument("--deterministic-only", action="store_true")
     ap.add_argument("--effort", type=float, default=0.0)
     ap.add_argument("--max-tokens", type=int, default=0, help="Max output tokens (0 = dynamic production budget min(6144, max(3600, N*115+700)))")
+    ap.add_argument("--use-live-prompts", action="store_true", help="Refresh pre-baked prompt_messages with live service/src/module_architect.mjs system prompt & closing instruction")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
+
+    live_arch_sys, live_sub_sys = load_live_architect_prompts() if args.use_live_prompts else ("", "")
 
     with args.eval_jsonl.open("r", encoding="utf-8") as fh:
         rows = [json.loads(line) for line in fh if line.strip()]
@@ -243,6 +293,8 @@ def main() -> None:
             futs = []
             for r in batch:
                 pmsgs = r.get("prompt_messages") or (r.get("messages") or [])[:-1]
+                if args.use_live_prompts:
+                    pmsgs = refresh_prompt_messages(pmsgs, r, live_arch_sys, live_sub_sys)
                 model_input = renderer.build_generation_prompt(pmsgs, effort=args.effort)
                 row_params = tinker.SamplingParams(
                     max_tokens=effective_max_tokens(r, args.max_tokens),
