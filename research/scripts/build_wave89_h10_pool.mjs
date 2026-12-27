@@ -1931,7 +1931,7 @@ async function extractArchitectRowsFromBundle(bundle, repoLabel, rinfo, { resolu
     { ext: targetExt },
   );
   const planDirs = countDistinctSubdirsInPlan(gtPlan);
-  const minGtReward = modeTag === 'standard' ? 0.78 : 0.84;
+  const minGtReward = modeTag === 'perturbed_merge' ? 0.84 : 0.78;
 
   if (planDirs.length >= MIN_GT_DIRS && planDirs.length <= MAX_GT_DIRS) {
     const violations = validateArchitectPlan(normModules, gtPlan, { ext: targetExt });
@@ -2935,7 +2935,10 @@ async function main() {
           for (const cfg of [
             { resolution: 0.45, rebalance: false },
             { resolution: 0.30, rebalance: false },
+            { resolution: 0.20, rebalance: false },
+            { resolution: 0.12, rebalance: false },
             { resolution: 0.65, rebalance: false },
+            { resolution: 0.55, rebalance: true },
           ]) {
             if (gotSplit) break;
             try {

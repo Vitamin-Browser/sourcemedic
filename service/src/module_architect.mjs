@@ -40,7 +40,10 @@ export const ARCHITECT_SYSTEM_PROMPT = (
   + 'unrelated subsystems inside an oversized module via `split` when clearly warranted (use the short '
   + 'unit IDs like `u0`, `u1` from `sample_units` or `subgroup_ids` like `sg0` from `candidate_subgroups`). '
   + 'Every `split` entry MUST partition a module into >= 2 distinct groups — NEVER emit a 1-group split '
-  + '(to rename a module without splitting, use `rename` only).\n'
+  + '(to rename a module without splitting, use `rename` only). '
+  + 'Every surviving module path across `rename` and `split` MUST be strictly unique — NEVER assign '
+  + 'the same path to two different modules (if two modules belong to the same source file, put '
+  + '`[keepModId, dropModId]` in `merge` instead of giving both the same path).\n'
   + '5. Return ONLY valid JSON matching the requested schema: '
   + '{"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}.'
 );
@@ -1005,7 +1008,7 @@ export function buildArchitectMessages(modules, {
     '## Partitioned Modules To Name & Organize',
     summaries.map((s) => JSON.stringify(s)).join('\n'),
     '',
-    `Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}. Every "path" MUST end with "${ext}".`,
+    `Return ONLY JSON: {"rename":{"mod_0":{"path":"src/...","summary":"..."}},"merge":[],"split":[]}. Every surviving "path" MUST be unique and end with "${ext}" (use "merge" instead of duplicate paths).`,
   ];
 
   return [
