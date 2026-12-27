@@ -127,6 +127,7 @@ def main() -> None:
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
     ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
+    ap.add_argument("--dup-path-invalid-penalty", type=float, default=0.45, help="Extra negative reward for duplicate_path:* violations (default: 0.45, matching ext-invalid-penalty)")
     ap.add_argument("--arch-sft-anchor-weight", type=float, default=0.0, help="Off-policy positive advantage weight for gold Architect SFT anchor datums folded into the single GRPO importance_sampling step (0: off; e.g. 0.15..0.50 anchors Arch validity without a second Adam optim_step)")
     ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="[Deprecated] Legacy flag mapped automatically to --arch-sft-anchor-weight (single-step importance_sampling anchor; never runs a separate cross_entropy optim_step)")
     ap.add_argument("--arch-sft-batch-size", type=int, default=0, help="Dedicated per-step batch size for Arch SFT anchor (0: reuse step arch_batch; >0: draw independently so --arch-batch-size 0 + --arch-sft-anchor-lr > 0 trains pure Arch SFT anchor without Arch GRPO rollouts)")
@@ -430,6 +431,8 @@ def main() -> None:
                     or reason.startswith("split_wrong_extension:")
                 ):
                     pen = max(base_invalid_pen, args.ext_invalid_penalty)
+                elif args.dup_path_invalid_penalty > 0.0 and reason.startswith("duplicate_path:"):
+                    pen = max(base_invalid_pen, args.dup_path_invalid_penalty)
                 elif reason == "missing_rename_object":
                     pen = max(base_invalid_pen, args.split_invalid_penalty, args.ext_invalid_penalty)
                 else:
