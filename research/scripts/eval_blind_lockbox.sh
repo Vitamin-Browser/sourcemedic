@@ -138,7 +138,15 @@ if [[ "${MODE}" == "arch" || "${MODE}" == "both" ]]; then
   if [[ -n "${MODEL}" ]]; then
     ARCH_ARGS+=(--model "${MODEL}")
   fi
-  python3 "${REPO_ROOT}/research/scripts/eval_architect.py" "${ARCH_ARGS[@]}" >/dev/null 2>&1
+  PYTHON_BIN="${SOURCEMEDIC_PYTHON:-}"
+  if [[ -z "${PYTHON_BIN}" ]]; then
+    if [[ -x "/home/werg/lm.exe/.venv-tinker/bin/python" ]]; then
+      PYTHON_BIN="/home/werg/lm.exe/.venv-tinker/bin/python"
+    else
+      PYTHON_BIN="python3"
+    fi
+  fi
+  "${PYTHON_BIN}" "${REPO_ROOT}/research/scripts/eval_architect.py" "${ARCH_ARGS[@]}" >/dev/null 2>&1
   ARCH_SUMMARY_PATH="${ARCH_TMP}"
 fi
 
