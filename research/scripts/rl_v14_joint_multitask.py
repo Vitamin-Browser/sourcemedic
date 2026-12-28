@@ -434,7 +434,7 @@ def main() -> None:
                 elif args.dup_path_invalid_penalty > 0.0 and reason.startswith("duplicate_path:"):
                     pen = max(base_invalid_pen, args.dup_path_invalid_penalty)
                 elif reason == "missing_rename_object":
-                    pen = max(base_invalid_pen, args.split_invalid_penalty, args.ext_invalid_penalty)
+                    pen = max(base_invalid_pen, args.split_invalid_penalty, args.ext_invalid_penalty, args.dup_path_invalid_penalty)
                 else:
                     pen = base_invalid_pen
                 g["reward"] = round(float(g.get("reward", 0.0)) - pen, 4)
@@ -655,6 +655,11 @@ def main() -> None:
             consumed_total += len(step_consumed_rows)
 
         tot_toks = arch_toks_sum + cluster_toks_sum
+        arch_fail_reasons: dict[str, int] = {}
+        for g in arch_grades:
+            if not g.get("valid"):
+                cat = str(g.get("reason") or "unknown").split(":", 1)[0]
+                arch_fail_reasons[cat] = arch_fail_reasons.get(cat, 0) + 1
         rec = {
             "step": step,
             "arch_datums": n_arch_d,
@@ -666,6 +671,9 @@ def main() -> None:
             "arch_valid": round(sum(1 for g in arch_grades if g.get("valid")) / max(1, len(arch_grades)), 4),
             "arch_ari": round(sum(float(g.get("ari", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
             "arch_path_f1": round(sum(float(g.get("path_f1", 0.0)) for g in arch_grades) / max(1, len(arch_grades)), 4),
+            "arch_merges": sum(int(g.get("merged_count", 0)) for g in arch_grades if g.get("valid")),
+            "arch_splits": sum(int(g.get("split_count", 0)) for g in arch_grades if g.get("valid")),
+            "arch_fail_reasons": arch_fail_reasons,
             "cluster_reward": round(sum(c_rewards) / max(1, len(c_rewards)), 4),
             "cluster_proven": round(sum(c_proven) / max(1, len(c_proven)), 4),
             "cluster_prop_f1": round(sum(c_prop_f1s) / max(1, len(c_prop_f1s)), 4) if c_prop_f1s else None,

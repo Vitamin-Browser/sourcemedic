@@ -1730,7 +1730,9 @@ export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
           if (!gp.toLowerCase().endsWith(targetExt)) {
             violations.push(`split["${modId}"] group path "${gp}" does not end with "${targetExt}"`);
           }
-          checkUniquePath(gp, `split["${modId}"].groups[${gIdx}]`);
+          if (groups.length >= 2 || seenPaths.get(sanitizeModulePath(gp, { ext: targetExt })) !== `rename["${modId}"]`) {
+            checkUniquePath(gp, `split["${modId}"].groups[${gIdx}]`);
+          }
         }
         if (!hasUids && !hasSgs) {
           violations.push(`split["${modId}"] group ${gIdx} must specify non-empty unit_ids or subgroup_ids`);
@@ -1784,21 +1786,24 @@ export async function runModuleArchitect(client, modules, {
   const maybeCorrectPlan = async (targetMods, baseMsgs, rawText, plan, effMaxTokens) => {
     const violations = validateArchitectPlan(targetMods, plan, { ext: targetExt });
     if (!violations.length) return plan;
+    const origCov = architectPlanCoverage(targetMods, plan).coverage;
     const retryMsgs = [
       ...baseMsgs,
-      { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 4000) },
+      { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 6000) },
       {
         role: 'user',
         content: `Your previous Architect plan has validation violation(s):\n- ${violations.slice(0, 6).join('\n- ')}\n`
           + `Fix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} `
-          + `(every path must be unique and end with "${targetExt}", every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).`,
+          + `(every surviving path must be unique and end with "${targetExt}" — use "merge": [[keepModId, dropModId]] if two modules belong to the same source file — `
+          + `every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).`,
       },
     ];
     const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
     const retryPlan = parseJsonLoose(retryRaw);
     if (hasPlanEntries(retryPlan)) {
       const retryViolations = validateArchitectPlan(targetMods, retryPlan, { ext: targetExt });
-      if (retryViolations.length < violations.length) return retryPlan;
+      const retryCov = architectPlanCoverage(targetMods, retryPlan).coverage;
+      if (retryViolations.length < violations.length && retryCov >= Math.min(0.8, origCov)) return retryPlan;
     }
     return plan;
   };

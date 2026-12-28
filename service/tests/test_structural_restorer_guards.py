@@ -802,6 +802,79 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertIn("displayName", fam_res["code"])
         self.assertIn("timestamp", fam_res["code"])
 
+    def test_python_architect_corrective_retry_coverage_guard_and_merge_hint(self):
+        from structural_restorer import _run_architect_group_via_rpc
+
+        mods = [
+            {"id": "mod_0", "path": "src/m0.js", "unitIds": ["u0", "u1"], "charCount": 1200},
+            {"id": "mod_1", "path": "src/m1.js", "unitIds": ["u2", "u3"], "charCount": 1200},
+            {"id": "mod_2", "path": "src/m2.js", "unitIds": ["u4", "u5"], "charCount": 1200},
+            {"id": "mod_3", "path": "src/m3.js", "unitIds": ["u6", "u7"], "charCount": 1200},
+        ]
+        dup_plan = {
+            "rename": {
+                "mod_0": {"path": "src/audio/oscillator.js", "summary": "Oscillator core."},
+                "mod_1": {"path": "src/audio/oscillator.js", "summary": "Oscillator helpers."},
+                "mod_2": {"path": "src/audio/filter.js", "summary": "Filter."},
+                "mod_3": {"path": "src/audio/envelope.js", "summary": "Envelope."},
+            },
+            "merge": [],
+            "split": [],
+        }
+        collapsed_plan = {
+            "rename": {"mod_0": {"path": "src/audio/oscillator.js", "summary": "Oscillator core."}},
+            "merge": [],
+            "split": [],
+        }
+        seen_prompts: list[str] = []
+
+        class _FakeArchRpc:
+            def __init__(self):
+                self.parse_calls = 0
+
+            def call(self, method: str, params: dict):
+                if method == "architect-messages":
+                    return {"ok": True, "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}], "schema": {}}
+                if method == "architect-parse-validate":
+                    self.parse_calls += 1
+                    if self.parse_calls == 1:
+                        return {
+                            "usable": True,
+                            "plan": dup_plan,
+                            "coverage": 1.0,
+                            "needs_retry": False,
+                            "salvaged": False,
+                            "violations": ['duplicate target path "src/audio/oscillator.js" used by both rename["mod_0"] and rename["mod_1"]'],
+                        }
+                    return {
+                        "usable": True,
+                        "plan": collapsed_plan,
+                        "coverage": 0.25,
+                        "needs_retry": True,
+                        "salvaged": False,
+                        "violations": [],
+                    }
+                raise AssertionError(f"Unexpected RPC {method}")
+
+        def handler(kw):
+            seen_prompts.append(kw["messages"][-1]["content"])
+            if len(seen_prompts) == 1:
+                return [{"parsed": dup_plan, "raw": json.dumps(dup_plan)}]
+            return [{"parsed": collapsed_plan, "raw": json.dumps(collapsed_plan)}]
+
+        plan = _run_architect_group_via_rpc(
+            _FakeArchRpc(),
+            StubClient(handler),
+            mods,
+            filename="synth.js",
+            page_url="",
+            dom_summary="",
+            target_ext=".js",
+        )
+        self.assertEqual(len(seen_prompts), 2)
+        self.assertIn('"merge": [[keepModId, dropModId]]', seen_prompts[1])
+        self.assertEqual(len(plan["rename"]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

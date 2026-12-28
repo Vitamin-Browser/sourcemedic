@@ -182,16 +182,18 @@ def _run_architect_group_via_rpc(
     # Always run 1-shot corrective retry if Node's `validateArchitectPlan` reports any violations.
     violations = list(pv.get("violations") or [])
     if violations:
+        orig_cov = float(pv.get("coverage") or 0.0)
         corr_msgs = [
             *messages,
-            {"role": "assistant", "content": (raw_text or json.dumps(plan))[:4000]},
+            {"role": "assistant", "content": (raw_text or json.dumps(plan))[:6000]},
             {
                 "role": "user",
                 "content": (
                     "Your previous Architect plan has validation violation(s):\n- "
                     + "\n- ".join(violations[:6])
                     + '\nFix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} '
-                    + f'(every path must be unique and end with "{target_ext}", every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).'
+                    + f'(every surviving path must be unique and end with "{target_ext}" — use "merge": [[keepModId, dropModId]] if two modules belong to the same source file — '
+                    + "every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input)."
                 ),
             },
         ]
@@ -203,7 +205,8 @@ def _run_architect_group_via_rpc(
             "filename": filename,
             "ext": target_ext,
         })
-        if pv_c.get("usable") and len(pv_c.get("violations") or []) < len(violations):
+        cov_c = float(pv_c.get("coverage") or 0.0)
+        if pv_c.get("usable") and len(pv_c.get("violations") or []) < len(violations) and cov_c >= min(0.8, orig_cov):
             plan = pv_c.get("plan")
     return plan
 

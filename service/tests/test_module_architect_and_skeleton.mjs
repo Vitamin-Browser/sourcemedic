@@ -867,3 +867,113 @@ test('Review Fixes: Stage-A truncation salvage, strict validateArchitectPlan par
   assert.equal(out.applied, true);
   assert.ok(seenRetryUser.includes('mod_1'), `expected retry prompt to list missing mod_1: ${seenRetryUser}`);
 });
+
+test('Corrective retry coverage guard, merge hint on duplicate_path, and 1-group split self-collision clarity', async () => {
+  const mods = [
+    { id: 'mod_0', path: 'src/m0.js', unitIds: ['u0', 'u1'], charCount: 1200 },
+    { id: 'mod_1', path: 'src/m1.js', unitIds: ['u2', 'u3'], charCount: 1200 },
+    { id: 'mod_2', path: 'src/m2.js', unitIds: ['u4', 'u5'], charCount: 1200 },
+    { id: 'mod_3', path: 'src/m3.js', unitIds: ['u6', 'u7'], charCount: 1200 },
+  ];
+
+  // 1. Degenerate 1-group split repeating rename[mod_1].path should report groups < 2 without a bogus self-duplicate,
+  //    while still flagging duplicate paths against a DIFFERENT module (mod_0).
+  const selfOneGrpPlan = {
+    rename: {
+      mod_0: { path: 'src/checkout/a.js', summary: 'A.' },
+      mod_1: { path: 'src/checkout/b.js', summary: 'B.' },
+      mod_2: { path: 'src/checkout/c.js', summary: 'C.' },
+      mod_3: { path: 'src/checkout/d.js', summary: 'D.' },
+    },
+    merge: [],
+    split: [{ mod_id: 'mod_1', groups: [{ path: 'src/checkout/b.js', unit_ids: ['u2', 'u3'] }] }],
+  };
+  const selfViols = validateArchitectPlan(mods, selfOneGrpPlan, { ext: '.js' });
+  assert.ok(selfViols.some((v) => v.includes('has 1 group(s)')), `expected 1-group violation: ${selfViols}`);
+  assert.ok(!selfViols.some((v) => v.includes('duplicate target path')), `should not self-collide: ${selfViols}`);
+
+  const crossOneGrpPlan = {
+    ...selfOneGrpPlan,
+    split: [{ mod_id: 'mod_1', groups: [{ path: 'src/checkout/a.js', unit_ids: ['u2', 'u3'] }] }],
+  };
+  const crossViols = validateArchitectPlan(mods, crossOneGrpPlan, { ext: '.js' });
+  assert.ok(crossViols.some((v) => v.includes('duplicate target path')), `must still flag cross-module duplicate: ${crossViols}`);
+
+  // 2. Corrective retry MUST reject a coverage-collapsing plan (100% -> 25%) even if it has 0 violations,
+  //    and MUST include the `merge` hint when correcting a duplicate target path.
+  let seenCorrectivePrompt = '';
+  let callIdx = 0;
+  const collapseRetryClient = {
+    async sampleJson({ messages }) {
+      callIdx += 1;
+      if (callIdx === 1) {
+        return [{
+          parsed: {
+            rename: {
+              mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core.' },
+              mod_1: { path: 'src/audio/oscillator.js', summary: 'Oscillator helpers.' },
+              mod_2: { path: 'src/audio/filter.js', summary: 'Filter module.' },
+              mod_3: { path: 'src/audio/envelope.js', summary: 'Envelope generator.' },
+            },
+            merge: [],
+            split: [],
+          },
+          raw: '{}',
+        }];
+      }
+      seenCorrectivePrompt = messages[messages.length - 1]?.content || '';
+      // Truncated/collapsed retry covering only 1/4 modules (25%) with 0 violations -> must be rejected!
+      return [{
+        parsed: {
+          rename: { mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core.' } },
+          merge: [],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const kept = await runModuleArchitect(collapseRetryClient, mods, { filename: 'synth.js', ext: '.js' });
+  assert.equal(kept.applied, true);
+  assert.ok(seenCorrectivePrompt.includes('"merge": [[keepModId, dropModId]]'), `expected merge hint in corrective retry: ${seenCorrectivePrompt}`);
+  assert.equal(Object.keys(kept.plan.rename).length, 4, 'must reject coverage-collapsing corrective retry and keep 4-module plan');
+
+  // 3. Valid full-coverage corrective retry using `merge` is accepted!
+  let okCallIdx = 0;
+  const mergeFixClient = {
+    async sampleJson() {
+      okCallIdx += 1;
+      if (okCallIdx === 1) {
+        return [{
+          parsed: {
+            rename: {
+              mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core.' },
+              mod_1: { path: 'src/audio/oscillator.js', summary: 'Oscillator helpers.' },
+              mod_2: { path: 'src/audio/filter.js', summary: 'Filter module.' },
+              mod_3: { path: 'src/audio/envelope.js', summary: 'Envelope generator.' },
+            },
+            merge: [],
+            split: [],
+          },
+          raw: '{}',
+        }];
+      }
+      return [{
+        parsed: {
+          rename: {
+            mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core and helpers.' },
+            mod_2: { path: 'src/audio/filter.js', summary: 'Filter module.' },
+            mod_3: { path: 'src/audio/envelope.js', summary: 'Envelope generator.' },
+          },
+          merge: [['mod_0', 'mod_1']],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const fixed = await runModuleArchitect(mergeFixClient, mods, { filename: 'synth.js', ext: '.js' });
+  assert.equal(fixed.applied, true);
+  assert.deepEqual(fixed.plan.merge, [['mod_0', 'mod_1']]);
+  assert.equal(fixed.modules.length, 3);
+});
