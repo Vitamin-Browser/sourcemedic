@@ -42,6 +42,11 @@ const hardReq = createRequire(path.join(REPO_ROOT, '.local/hard-compilers/packag
 const esbuild = require(path.join(REPO_ROOT, 'service/node_modules/esbuild'));
 const { minify: terserMinify } = require(path.join(REPO_ROOT, 'research/node_modules/terser'));
 const webpack = hardReq('webpack');
+let CLOSURE_JAR = null;
+try {
+  const cMod = hardReq('google-closure-compiler-java');
+  CLOSURE_JAR = typeof cMod === 'string' ? cMod : (cMod?.default || null);
+} catch {}
 const { parse: babelParse } = require(path.join(REPO_ROOT, 'service/node_modules/@babel/parser'));
 const { VISITOR_KEYS } = require(path.join(REPO_ROOT, 'service/node_modules/@babel/types'));
 
@@ -2273,7 +2278,84 @@ function recoverRenamesFromSourceMap(origCode, shippedCode, shipStart, shipEnd, 
   return renames;
 }
 
-async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug) {
+async function tryBundleClosureAdvancedProps(entryPath, cloneDir, srcRoot, tmpOut, slug, spaCtx) {
+  if (!CLOSURE_JAR) return null;
+  try {
+    const iifeJs = path.join(tmpOut, `${slug}.iife.js`);
+    await esbuild.build({
+      entryPoints: [entryPath],
+      bundle: true,
+      minify: false,
+      jsx: 'automatic',
+      sourcemap: 'external',
+      sourcesContent: true,
+      format: 'iife',
+      target: 'es2020',
+      plugins: [makeExtPlugin(cloneDir, srcRoot)],
+      outfile: iifeJs,
+      logLevel: 'silent',
+    });
+    const unminCode = stripSmComment(fs.readFileSync(iifeJs, 'utf8'));
+    if (unminCode.length < MIN_PROP_UNMIN_BYTES || unminCode.length > MAX_PROP_UNMIN_BYTES) return null;
+    const unminMap = normalizeMapSources(JSON.parse(fs.readFileSync(iifeJs + '.map', 'utf8')), tmpOut, cloneDir);
+    const normMapPath = path.join(tmpOut, `${slug}.iife.norm.map`);
+    fs.writeFileSync(normMapPath, JSON.stringify(unminMap), 'utf8');
+
+    const assetName = `${slug}.closure-adv.js`;
+    const outJs = path.join(tmpOut, assetName);
+    const outMap = path.join(tmpOut, `${assetName}.map`);
+    const propRep = path.join(tmpOut, `${slug}.closure-props.txt`);
+    execFileSync('java', [
+      '-Xmx768m', '-jar', CLOSURE_JAR,
+      '--compilation_level', 'ADVANCED_OPTIMIZATIONS',
+      '--language_in', 'ECMASCRIPT_2020',
+      '--language_out', 'ECMASCRIPT_2020',
+      '--js', iifeJs,
+      '--source_map_input', `${iifeJs}|${normMapPath}`,
+      '--js_output_file', outJs,
+      '--create_source_map', outMap,
+      '--source_map_include_content',
+      '--property_renaming_report', propRep,
+      '--warning_level', 'QUIET',
+    ], { stdio: 'pipe', timeout: 45_000 });
+
+    if (!fs.existsSync(outJs) || !fs.existsSync(outMap) || !fs.existsSync(propRep)) return null;
+    const code = stripSmComment(fs.readFileSync(outJs, 'utf8'));
+    if (code.length < MIN_PROP_BUNDLE_BYTES || code.length > MAX_PROP_BUNDLE_BYTES) return null;
+    if (FORBIDDEN_BARREL_RE.test(code)) return null;
+
+    const propMap = {};
+    for (const line of fs.readFileSync(propRep, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^([^:]+):(.+)$/);
+      if (!m) continue;
+      const orig = m[1].trim();
+      const mangled = m[2].trim();
+      if (orig && mangled && orig !== mangled && isValidNewIdent(orig) && !propMap[mangled]) {
+        propMap[mangled] = orig;
+      }
+    }
+    if (Object.keys(propMap).length < 3) return null;
+
+    const map = normalizeMapSources(JSON.parse(fs.readFileSync(outMap, 'utf8')), tmpOut, cloneDir);
+    if (!map.sourcesContent || map.sourcesContent.some((x) => typeof x !== 'string')) {
+      const lk = new Map();
+      (unminMap.sources || []).forEach((s, i) => lk.set(s, unminMap.sourcesContent?.[i]));
+      map.sourcesContent = (map.sources || []).map((s, i) => map.sourcesContent?.[i] ?? lk.get(s) ?? null);
+    }
+    return {
+      assetName,
+      compilerVariant: 'closure_advanced',
+      code,
+      map,
+      propMap,
+      html: spaCtx?.hasRealHtml ? spaCtx.domSummary : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug, { tryClosure = false } = {}) {
   const srcRoot = path.join(cloneDir, rinfo.src_dir || 'src');
   if (!fs.existsSync(srcRoot)) return null;
   const spaCtx = extractStrictRealSpaContext(cloneDir, rinfo, slug);
@@ -2283,6 +2365,10 @@ async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug) {
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'w89p_out_'));
   try {
     for (const entryPath of entries) {
+      if (tryClosure) {
+        const closureBnd = await tryBundleClosureAdvancedProps(entryPath, cloneDir, srcRoot, tmpOut, slug, spaCtx);
+        if (closureBnd) return closureBnd;
+      }
       try {
         const unminJs = path.join(tmpOut, `${slug}.unmin.js`);
         await esbuild.build({
@@ -2341,6 +2427,7 @@ async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug) {
         if (Object.keys(propMap).length < 3) continue;
         return {
           assetName,
+          compilerVariant: 'terser_mangle_props',
           code,
           map,
           propMap,
@@ -2356,6 +2443,7 @@ async function bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug) {
 
 async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxClusters = 10, wavePrefix = 'w89' } = {}) {
   const { assetName, code, map, propMap, html } = propBundle;
+  const variant = propBundle.compilerVariant || 'terser_mangle_props';
   const nonLatinHits = (code.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff]/g) || []).length;
   if (nonLatinHits > 20) return [];
 
@@ -2632,8 +2720,8 @@ async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxCl
       repo: repoLabel,
       asset: assetName,
       cluster_id: pack.cluster_id,
-      compiler_variant: 'terser_mangle_props',
-      profile: 'terser_mangle_props',
+      compiler_variant: variant,
+      profile: variant,
       module_path: dominantPath,
       unit_count: validUids.length,
       ren_cnt: totalRenCnt,
@@ -2667,8 +2755,8 @@ async function extractPropClusterRowsFromBundle(propBundle, rinfo, slug, { maxCl
       source_repo: rinfo.full_name,
       license: rinfo.license || '',
       domain: rinfo.domain || 'oss',
-      source_track: `${wavePrefix}_h10_terser_mangle_props`,
-      source_bucket: `${wavePrefix}_h10_terser_mangle_props_manifest`,
+      source_track: `${wavePrefix}_h10_${variant}`,
+      source_bucket: `${wavePrefix}_h10_${variant}_manifest`,
     });
   }
   return rows;
@@ -2726,6 +2814,7 @@ async function main() {
   const minSpaArchRepos = Number(getArg('--min-spa-arch-repos', smokeMode ? '0' : String(Math.max(1, Math.floor(targetArchRepos * 0.25)))));
   const targetPropRepos = Number(getArg('--target-prop-repos', smokeMode ? '2' : '36'));
   const maxPropClustersPerRepo = Number(getArg('--max-prop-clusters-per-repo', smokeMode ? '6' : '10'));
+  const closurePropEvery = Math.max(0, Number(getArg('--closure-prop-every', '0')) || 0);
   const sftAnchorFrac = Number(getArg('--sft-anchor-frac', '0.20'));
   const minPropShare = Number(getArg('--min-prop-share', '0.65'));
   const repoLimit = Number(getArg('--limit', smokeMode ? '2' : '0'));
@@ -2959,7 +3048,8 @@ async function main() {
 
       // ---- Part B: Harness-10 Prop-Heavy Real-World Cluster RL ----
       if (needProp) {
-        const propBnd = await bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug);
+        const tryClosure = closurePropEvery > 0 && ((propQualifiedRepos.size % closurePropEvery) === 0);
+        const propBnd = await bundleRepoWithTerserMangleProps(cloneDir, rinfo, slug, { tryClosure });
         if (propBnd) {
           const cRows = await extractPropClusterRowsFromBundle(propBnd, rinfo, slug, {
             maxClusters: maxPropClustersPerRepo,
