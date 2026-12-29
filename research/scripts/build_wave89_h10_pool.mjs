@@ -460,20 +460,39 @@ function getGhToken() {
   return _GH_TOKEN;
 }
 
+let _lastGhSearchTs = 0;
+
 async function ghApi(endpoint) {
-  const url = `https://api.github.com/${endpoint.replace(/^\/+/, '')}`;
+  const cleanEp = endpoint.replace(/^\/+/, '');
+  const isSearch = cleanEp.startsWith('search/');
+  const url = `https://api.github.com/${cleanEp}`;
   const headers = {
     Authorization: `Bearer ${getGhToken()}`,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': 'sourcemedic-wave89-h10-builder',
   };
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
+      if (isSearch) {
+        const now = Date.now();
+        const gap = 2250 - (now - _lastGhSearchTs);
+        if (gap > 0) sleepSync(gap);
+        _lastGhSearchTs = Date.now();
+      }
       const resp = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
       if (resp.status === 403 || resp.status === 429) {
-        const waitMs = 15_000 * (attempt + 1);
-        console.log(`  [gh rate-limit ${resp.status}] sleeping ${waitMs / 1000}s for ${endpoint.slice(0, 60)}...`);
+        const retryAfterSec = Number(resp.headers.get('retry-after') || '0');
+        const rem = resp.headers.get('x-ratelimit-remaining');
+        const resetEpoch = Number(resp.headers.get('x-ratelimit-reset') || '0');
+        let waitMs = 15_000 * (attempt + 1);
+        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+          waitMs = Math.min(70_000, Math.max(2000, (retryAfterSec + 1) * 1000));
+        } else if (rem === '0' && Number.isFinite(resetEpoch) && resetEpoch > 0) {
+          const deltaMs = (resetEpoch * 1000) - Date.now() + 2000;
+          if (deltaMs > 0) waitMs = Math.min(70_000, Math.max(2000, deltaMs));
+        }
+        console.log(`  [gh rate-limit ${resp.status}] sleeping ${(waitMs / 1000).toFixed(1)}s for ${cleanEp.slice(0, 60)}...`);
         sleepSync(waitMs);
         continue;
       }
@@ -481,7 +500,7 @@ async function ghApi(endpoint) {
       if (resp.status === 422) {
         let errBody = '';
         try { errBody = (await resp.text()).slice(0, 240); } catch {}
-        console.error(`  [ghApi 422 Unprocessable Entity] ${endpoint.slice(0, 120)} -> ${errBody}`);
+        console.error(`  [ghApi 422 Unprocessable Entity] ${cleanEp.slice(0, 120)} -> ${errBody}`);
         return null;
       }
       if (!resp.ok) {
