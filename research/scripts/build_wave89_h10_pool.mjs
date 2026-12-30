@@ -606,21 +606,35 @@ async function inspectGithubRepo(fullName, bucket) {
     const codeDirs = subItems
       .filter((it) => it && it.type === 'dir' && !String(it.name || '').startsWith('.') && !SKIP_DIRS.has(String(it.name || '').toLowerCase()))
       .map((it) => String(it.name));
-    if (codeDirs.length < 2) continue;
 
     const codeFiles = subItems
       .filter((it) => it && it.type === 'file'
-        && /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(String(it.name || ''))
+        && /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/.test(String(it.name || ''))
         && !String(it.name || '').endsWith('.d.ts')
         && !/(?:vite|webpack|rollup|eslint|jest|vitest|babel|postcss|tailwind|prettier)\.config\./i.test(String(it.name || '')))
       .map((it) => String(it.name));
+    const isSpaBucket = (bucket === 'tsx_spa' || bucket === 'jsx_spa');
+    if (isSpaBucket ? codeDirs.length < 2 : (codeDirs.length < 1 && codeFiles.length < 4)) continue;
     const lowerMap = new Map(codeFiles.map((f) => [f.toLowerCase(), f]));
 
     const wantedEntries = ENTRY_CANDIDATES_BY_BUCKET[bucket] || ENTRY_CANDIDATES_BY_BUCKET.js_lib;
     const realEntries = wantedEntries.filter((e) => lowerMap.has(e)).map((e) => lowerMap.get(e));
     if (!realEntries.length) {
-      // Also check package.json source/main/module pointing into this dir
-      const pjCands = [pkgJson.source, pkgJson.module, pkgJson.main].filter((x) => typeof x === 'string' && /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(x) && !/(?:^|\/)(?:dist|build|out)\//i.test(x));
+      // Also check package.json source/main/module/exports pointing into this dir
+      const expRaw = [];
+      const ex = pkgJson.exports;
+      if (typeof ex === 'string') expRaw.push(ex);
+      else if (ex && typeof ex === 'object') {
+        const dot = ex['.'] || ex;
+        if (typeof dot === 'string') expRaw.push(dot);
+        else if (dot && typeof dot === 'object') {
+          for (const k of ['source', 'import', 'default', 'require', 'browser']) {
+            if (typeof dot[k] === 'string') expRaw.push(dot[k]);
+          }
+        }
+      }
+      const pjCands = [pkgJson.source, pkgJson.module, pkgJson.main, ...expRaw]
+        .filter((x) => typeof x === 'string' && /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/.test(x) && !/(?:^|\/)(?:dist|build|out)\//i.test(x));
       for (const c of pjCands) {
         const bn = path.basename(c).toLowerCase();
         if (lowerMap.has(bn) && !realEntries.includes(lowerMap.get(bn))) realEntries.push(lowerMap.get(bn));
@@ -661,6 +675,7 @@ async function discoverWave89Repos({
   searchStartPage = 1,
   searchPages = 1,
   searchSort = 'stars',
+  allowedBuckets = null,
 } = {}) {
   const existing = fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : { repos: [] };
   const selected = Array.isArray(existing.repos) ? [...existing.repos] : [];
@@ -673,17 +688,25 @@ async function discoverWave89Repos({
     bucketCounts.set(r.bucket, (bucketCounts.get(r.bucket) || 0) + 1);
   }
 
+  const allowedBucketSet = Array.isArray(allowedBuckets) && allowedBuckets.length ? new Set(allowedBuckets) : null;
   const bucketTargets = smokeMode
     ? { tsx_spa: 2, ts_lib: 2, js_lib: 0, jsx_spa: 0, mjs_lib: 0, cjs_lib: 0, prop_state: 0 }
-    : {
-      tsx_spa: Math.ceil(targetTotal * 0.24),
-      jsx_spa: Math.ceil(targetTotal * 0.12),
-      ts_lib: Math.ceil(targetTotal * 0.22),
-      js_lib: Math.ceil(targetTotal * 0.14),
-      mjs_lib: Math.ceil(targetTotal * 0.10),
-      cjs_lib: Math.ceil(targetTotal * 0.08),
-      prop_state: Math.ceil(targetTotal * 0.16),
-    };
+    : allowedBucketSet
+      ? Object.fromEntries(
+        ['tsx_spa', 'jsx_spa', 'ts_lib', 'js_lib', 'mjs_lib', 'cjs_lib', 'prop_state'].map((b) => [
+          b,
+          allowedBucketSet.has(b) ? Math.max(4, Math.ceil(targetTotal / allowedBucketSet.size)) : 0,
+        ]),
+      )
+      : {
+        tsx_spa: Math.ceil(targetTotal * 0.24),
+        jsx_spa: Math.ceil(targetTotal * 0.12),
+        ts_lib: Math.ceil(targetTotal * 0.22),
+        js_lib: Math.ceil(targetTotal * 0.14),
+        mjs_lib: Math.ceil(targetTotal * 0.10),
+        cjs_lib: Math.ceil(targetTotal * 0.08),
+        prop_state: Math.ceil(targetTotal * 0.16),
+      };
 
   const queries = [
     // 1. TSX SPAs (React/Preact/Solid — deep multi-page catalogs for .tsx Architect AND Harness-10 hook-state Cluster Prop RL!)
@@ -2846,14 +2869,18 @@ async function main() {
   const searchStartPage = Math.max(1, Number(getArg('--search-start-page', '1')));
   const searchPages = Math.max(1, Number(getArg('--search-pages', '1')));
   const searchSort = String(getArg('--search-sort', 'stars'));
+  const bucketsRaw = String(getArg('--buckets', '') || '').trim();
+  const allowedBuckets = bucketsRaw ? bucketsRaw.split(',').map((s) => s.trim()).filter(Boolean) : null;
 
   fs.mkdirSync(outDir, { recursive: true });
-  console.log(`[${waveTag}] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, searchPage=${searchStartPage}+${searchPages}, sort=${searchSort}, concurrency=1)`);
+  console.log(`[${waveTag}] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, searchPage=${searchStartPage}+${searchPages}, sort=${searchSort}, buckets=${allowedBuckets ? allowedBuckets.join(',') : 'all'}, concurrency=1)`);
 
   // Step 1: Discover strictly unseen real-world GitHub OSS repos (or load existing)
   let allRepos;
   if (!skipDiscover && (!fs.existsSync(reposFile) || discoverOnly)) {
-    const wantDiscover = smokeMode ? 4 : Math.max(180, targetArchRepos * 3);
+    const wantDiscover = smokeMode
+      ? 4
+      : (repoLimit > 0 ? Math.max(repoLimit * 2, 40) : Math.max(180, targetArchRepos * 3));
     allRepos = await discoverWave89Repos({
       outPath: reposFile,
       targetTotal: wantDiscover,
@@ -2863,6 +2890,7 @@ async function main() {
       searchStartPage,
       searchPages,
       searchSort,
+      allowedBuckets,
     });
     if (discoverOnly) {
       console.log(`[${waveTag}] --discover-only complete: ${allRepos.length} repos saved to ${reposFile}`);
