@@ -676,6 +676,7 @@ async function discoverWave89Repos({
   searchPages = 1,
   searchSort = 'stars',
   allowedBuckets = null,
+  queryPack = 'default',
 } = {}) {
   const existing = fs.existsSync(outPath) ? JSON.parse(fs.readFileSync(outPath, 'utf8')) : { repos: [] };
   const selected = Array.isArray(existing.repos) ? [...existing.repos] : [];
@@ -708,7 +709,29 @@ async function discoverWave89Repos({
         prop_state: Math.ceil(targetTotal * 0.16),
       };
 
-  const queries = [
+  const frontierQueries = [
+    // Frontier Pack v2: genuinely multi-file real-world apps & libs (size>=150KB, incl. >500-star apps & fresh domains!)
+    ['f2_tsx_hi_vite', 'topic:react topic:vite language:TypeScript license:mit stars:501..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_three_webgl', 'topic:threejs OR topic:webgl language:TypeScript license:mit stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_editor_ide', 'topic:editor OR topic:whiteboard OR topic:diagram language:TypeScript license:mit stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_chrome_ext', 'topic:chrome-extension OR topic:browser-extension language:TypeScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_audio_music', 'topic:web-audio OR topic:synthesizer OR topic:music-player language:TypeScript license:mit stars:10..15000 archived:false fork:false size:120..8500', 'tsx_spa'],
+    ['f2_tsx_game_sim', 'topic:game OR topic:simulation OR topic:emulator language:TypeScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_jsx_hi_react', 'topic:react language:JavaScript license:mit stars:501..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
+    ['f2_jsx_chrome_ext', 'topic:chrome-extension OR topic:browser-extension language:JavaScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
+    ['f2_jsx_game_canvas', 'topic:canvas OR topic:game OR topic:webgl language:JavaScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
+    ['f2_ts_hi_compiler', 'language:TypeScript license:mit compiler OR transpiler OR bundler OR ast stars:351..15000 archived:false fork:false size:150..8500', 'ts_lib'],
+    ['f2_ts_db_query', 'language:TypeScript license:mit database OR sqlite OR indexeddb OR orm stars:25..15000 archived:false fork:false size:150..8500', 'ts_lib'],
+    ['f2_ts_viz_chart', 'language:TypeScript license:mit chart OR graph OR layout OR geometry stars:25..15000 archived:false fork:false size:150..8500', 'ts_lib'],
+    ['f2_ts_protocol_net', 'language:TypeScript license:mit websocket OR webrtc OR mqtt OR protocol stars:25..15000 archived:false fork:false size:150..8500', 'ts_lib'],
+    ['f2_ts_spreadsheet', 'language:TypeScript license:mit spreadsheet OR markdown OR richtext OR prosemirror stars:15..15000 archived:false fork:false size:150..8500', 'ts_lib'],
+    ['f2_js_hi_engine', 'language:JavaScript license:mit engine OR compiler OR renderer OR physics stars:351..15000 archived:false fork:false size:150..8500', 'js_lib'],
+    ['f2_js_crypto_codec', 'language:JavaScript license:mit codec OR compression OR crypto OR binary stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
+    ['f2_js_chart_map', 'language:JavaScript license:mit leaflet OR mapbox OR chart OR d3 stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
+    ['f2_prop_zustand_jotai', 'topic:zustand OR topic:jotai OR topic:mobx OR topic:xstate language:TypeScript license:mit stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
+  ];
+
+  const defaultQueries = [
     // 1. TSX SPAs (React/Preact/Solid — deep multi-page catalogs for .tsx Architect AND Harness-10 hook-state Cluster Prop RL!)
     ['tsx_react_s1', 'topic:react topic:vite language:TypeScript license:mit stars:4..500 archived:false fork:false size:40..4500', 'tsx_spa'],
     ['tsx_react_app', 'topic:react language:TypeScript license:mit canvas OR editor OR audio OR game OR visualizer stars:3..500 archived:false fork:false size:40..4500', 'tsx_spa'],
@@ -757,6 +780,10 @@ async function discoverWave89Repos({
     ['prop_composables', 'topic:composables language:TypeScript license:mit stars:5..350 archived:false fork:false size:25..3500', 'prop_state'],
     ['prop_preact_sig', 'topic:preact language:TypeScript license:mit stars:2..350 archived:false fork:false size:20..3500', 'prop_state'],
   ];
+
+  const queries = queryPack === 'v2_frontier'
+    ? frontierQueries
+    : (queryPack === 'all' ? [...frontierQueries, ...defaultQueries] : defaultQueries);
 
   const save = () => {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
@@ -2869,11 +2896,12 @@ async function main() {
   const searchStartPage = Math.max(1, Number(getArg('--search-start-page', '1')));
   const searchPages = Math.max(1, Number(getArg('--search-pages', '1')));
   const searchSort = String(getArg('--search-sort', 'stars'));
+  const queryPack = String(getArg('--query-pack', 'default'));
   const bucketsRaw = String(getArg('--buckets', '') || '').trim();
   const allowedBuckets = bucketsRaw ? bucketsRaw.split(',').map((s) => s.trim()).filter(Boolean) : null;
 
   fs.mkdirSync(outDir, { recursive: true });
-  console.log(`[${waveTag}] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, searchPage=${searchStartPage}+${searchPages}, sort=${searchSort}, buckets=${allowedBuckets ? allowedBuckets.join(',') : 'all'}, concurrency=1)`);
+  console.log(`[${waveTag}] Start (harness=${HARNESS_REV}, outDir=${outDir}, smoke=${smokeMode}, searchPage=${searchStartPage}+${searchPages}, sort=${searchSort}, queryPack=${queryPack}, buckets=${allowedBuckets ? allowedBuckets.join(',') : 'all'}, concurrency=1)`);
 
   // Step 1: Discover strictly unseen real-world GitHub OSS repos (or load existing)
   let allRepos;
@@ -2891,6 +2919,7 @@ async function main() {
       searchPages,
       searchSort,
       allowedBuckets,
+      queryPack,
     });
     if (discoverOnly) {
       console.log(`[${waveTag}] --discover-only complete: ${allRepos.length} repos saved to ${reposFile}`);
