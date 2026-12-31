@@ -728,7 +728,7 @@ async function discoverWave89Repos({
     ['f2_js_hi_engine', 'language:JavaScript license:mit engine OR compiler OR renderer OR physics stars:351..15000 archived:false fork:false size:150..8500', 'js_lib'],
     ['f2_js_crypto_codec', 'language:JavaScript license:mit codec OR compression OR crypto OR binary stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
     ['f2_js_chart_map', 'language:JavaScript license:mit leaflet OR mapbox OR chart OR d3 stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
-    ['f2_prop_zustand_jotai', 'topic:zustand OR topic:jotai OR topic:mobx OR topic:xstate language:TypeScript license:mit stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
+    ['f2_prop_zustand_jotai', 'language:TypeScript license:mit zustand OR jotai OR mobx OR xstate stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
   ];
 
   const defaultQueries = [

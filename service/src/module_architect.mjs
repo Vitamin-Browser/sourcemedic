@@ -185,7 +185,7 @@ export function deriveBundleStem(filename = '') {
 }
 
 /** Sanitize a proposed module path into a safe `src/...<ext>` relative path with no traversal or collisions. */
-export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fallbackName = 'module', usedPaths = null } = {}) {
+export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fallbackName = 'module', usedPaths = null, disambiguator = '' } = {}) {
   const targetExt = /^\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(ext) ? ext.toLowerCase() : '.js';
   let cleaned = String(rawPath || '')
     .trim()
@@ -218,9 +218,27 @@ export function sanitizeModulePath(rawPath, { ext = '.js', bundleStem = '', fall
       const dot = candidate.lastIndexOf('.');
       const stem = candidate.slice(0, dot);
       const suf = candidate.slice(dot);
-      let n = 2;
-      while (usedPaths.has(`${stem}-${n}${suf}`)) n++;
-      candidate = `${stem}-${n}${suf}`;
+      const cleanDisamb = String(disambiguator || '')
+        .trim()
+        .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24);
+      const leafLower = leaf.toLowerCase();
+      if (
+        cleanDisamb &&
+        cleanDisamb.length >= 3 &&
+        !/^(?:index|module|mod|chunk|utils?|helpers?|common|shared|default|export|fn|func|var|tmp|item|data|value|result)$/.test(cleanDisamb) &&
+        !leafLower.includes(cleanDisamb) &&
+        !usedPaths.has(`${stem}-${cleanDisamb}${suf}`)
+      ) {
+        candidate = `${stem}-${cleanDisamb}${suf}`;
+      } else {
+        let n = 2;
+        while (usedPaths.has(`${stem}-${n}${suf}`)) n++;
+        candidate = `${stem}-${n}${suf}`;
+      }
     }
     usedPaths.add(candidate);
   }
@@ -1459,11 +1477,15 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     // its proposed path in `usedPaths` — otherwise a dropped merge source listed before its target
     // steals the canonical path and forces the surviving merged module to get a `-2` suffix.
     if (typeof info.path === 'string' && info.path.trim()) {
+      const disamb = (Array.isArray(mod.exports) && mod.exports.find((e) => typeof e === 'string' && e.length >= 3 && e !== 'default'))
+        || (Array.isArray(mod.domTriggers) && mod.domTriggers[0])
+        || '';
       mod.path = sanitizeModulePath(info.path, {
         ext,
         bundleStem,
         fallbackName: mid,
         usedPaths: (validSplitIds.has(mid) || droppedIds.has(mid)) ? null : usedPaths,
+        disambiguator: disamb,
       });
     }
     if (typeof info.summary === 'string' && info.summary.trim()) {
