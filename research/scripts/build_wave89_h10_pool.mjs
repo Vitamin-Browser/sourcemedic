@@ -712,14 +712,14 @@ async function discoverWave89Repos({
   const frontierQueries = [
     // Frontier Pack v2: genuinely multi-file real-world apps & libs (size>=150KB, incl. >500-star apps & fresh domains!)
     ['f2_tsx_hi_vite', 'topic:react topic:vite language:TypeScript license:mit stars:501..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
-    ['f2_tsx_three_webgl', 'topic:threejs OR topic:webgl language:TypeScript license:mit stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
-    ['f2_tsx_editor_ide', 'topic:editor OR topic:whiteboard OR topic:diagram language:TypeScript license:mit stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
-    ['f2_tsx_chrome_ext', 'topic:chrome-extension OR topic:browser-extension language:TypeScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
-    ['f2_tsx_audio_music', 'topic:web-audio OR topic:synthesizer OR topic:music-player language:TypeScript license:mit stars:10..15000 archived:false fork:false size:120..8500', 'tsx_spa'],
-    ['f2_tsx_game_sim', 'topic:game OR topic:simulation OR topic:emulator language:TypeScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_three_webgl', 'language:TypeScript license:mit threejs OR webgl OR babylonjs stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_editor_ide', 'language:TypeScript license:mit whiteboard OR diagram OR code-editor OR ide stars:10..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_chrome_ext', 'language:TypeScript license:mit chrome-extension OR browser-extension OR webextension stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f2_tsx_audio_music', 'language:TypeScript license:mit web-audio OR synthesizer OR daw OR music-player stars:10..15000 archived:false fork:false size:120..8500', 'tsx_spa'],
+    ['f2_tsx_game_sim', 'language:TypeScript license:mit game-engine OR simulation OR emulator OR roguelike stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
     ['f2_jsx_hi_react', 'topic:react language:JavaScript license:mit stars:501..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
-    ['f2_jsx_chrome_ext', 'topic:chrome-extension OR topic:browser-extension language:JavaScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
-    ['f2_jsx_game_canvas', 'topic:canvas OR topic:game OR topic:webgl language:JavaScript license:mit stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
+    ['f2_jsx_chrome_ext', 'language:JavaScript license:mit chrome-extension OR browser-extension OR userscript stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
+    ['f2_jsx_game_canvas', 'language:JavaScript license:mit canvas OR game-engine OR webgl OR emulator stars:15..15000 archived:false fork:false size:150..8500', 'jsx_spa'],
     ['f2_ts_hi_compiler', 'language:TypeScript license:mit compiler OR transpiler OR bundler OR ast stars:351..15000 archived:false fork:false size:150..8500', 'ts_lib'],
     ['f2_ts_db_query', 'language:TypeScript license:mit database OR sqlite OR indexeddb OR orm stars:25..15000 archived:false fork:false size:150..8500', 'ts_lib'],
     ['f2_ts_viz_chart', 'language:TypeScript license:mit chart OR graph OR layout OR geometry stars:25..15000 archived:false fork:false size:150..8500', 'ts_lib'],
@@ -729,6 +729,28 @@ async function discoverWave89Repos({
     ['f2_js_crypto_codec', 'language:JavaScript license:mit codec OR compression OR crypto OR binary stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
     ['f2_js_chart_map', 'language:JavaScript license:mit leaflet OR mapbox OR chart OR d3 stars:25..15000 archived:false fork:false size:150..8500', 'js_lib'],
     ['f2_prop_zustand_jotai', 'language:TypeScript license:mit zustand OR jotai OR mobx OR xstate stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
+  ];
+
+  const frontierV3Queries = [
+    // Frontier Pack v3: Apache-2.0 / BSD / MIT diverse multi-file SPAs, rich editors, devtools, signals/stores & graphics
+    ['f3_tsx_richtext', 'language:TypeScript license:mit tiptap OR codemirror OR lexical OR slate OR monaco stars:10..15000 archived:false fork:false size:140..8500', 'tsx_spa'],
+    ['f3_tsx_apache_spa', 'language:TypeScript license:apache-2.0 react OR vite OR dashboard OR studio stars:15..15000 archived:false fork:false size:150..8500', 'tsx_spa'],
+    ['f3_tsx_devtools', 'language:TypeScript license:mit devtools OR inspector OR profiler OR debugger OR playground stars:10..15000 archived:false fork:false size:140..8500', 'tsx_spa'],
+    ['f3_tsx_media_video', 'language:TypeScript license:mit video-player OR timeline OR canvas-editor OR svg-editor stars:10..15000 archived:false fork:false size:140..8500', 'tsx_spa'],
+    ['f3_tsx_notes_pkm', 'language:TypeScript license:mit kanban OR calendar OR notes OR mindmap OR outliner stars:15..15000 archived:false fork:false size:140..8500', 'tsx_spa'],
+    ['f3_jsx_apache_spa', 'language:JavaScript license:apache-2.0 react OR canvas OR editor OR dashboard stars:10..15000 archived:false fork:false size:140..8500', 'jsx_spa'],
+    ['f3_jsx_media_viz', 'language:JavaScript license:mit audio OR synthesizer OR visualizer OR music OR midi stars:10..15000 archived:false fork:false size:120..8500', 'jsx_spa'],
+    ['f3_jsx_tools_ui', 'language:JavaScript license:mit markdown OR diagram OR flowchart OR calendar OR table stars:15..15000 archived:false fork:false size:140..8500', 'jsx_spa'],
+    ['f3_ts_apache_lib', 'language:TypeScript license:apache-2.0 parser OR compiler OR graph OR scheduler OR engine stars:15..15000 archived:false fork:false size:140..8500', 'ts_lib'],
+    ['f3_ts_math_geo', 'language:TypeScript license:mit geometry OR spatial OR polygon OR pathfinding OR matrix stars:15..15000 archived:false fork:false size:120..8500', 'ts_lib'],
+    ['f3_ts_crdt_sync', 'language:TypeScript license:mit crdt OR sync OR reactive OR workflow OR pipeline stars:15..15000 archived:false fork:false size:120..8500', 'ts_lib'],
+    ['f3_ts_cli_lint', 'language:TypeScript license:mit linter OR formatter OR typechecker OR analyzer OR resolver stars:15..15000 archived:false fork:false size:120..8500', 'ts_lib'],
+    ['f3_js_apache_lib', 'language:JavaScript license:apache-2.0 parser OR renderer OR engine OR graph OR codec stars:15..15000 archived:false fork:false size:140..8500', 'js_lib'],
+    ['f3_js_bsd_lib', 'language:JavaScript license:bsd-3-clause graphics OR audio OR parser OR physics OR math stars:15..15000 archived:false fork:false size:120..8500', 'js_lib'],
+    ['f3_js_svg_cad', 'language:JavaScript license:mit svg OR cad OR pdf OR font OR raytracer stars:15..15000 archived:false fork:false size:140..8500', 'js_lib'],
+    ['f3_prop_signals', 'language:TypeScript license:mit signals OR redux OR pinia OR valtio OR immer stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
+    ['f3_prop_hooks_ui', 'language:TypeScript license:mit hooks OR headless OR datagrid OR combobox OR form-state stars:15..15000 archived:false fork:false size:120..8500', 'prop_state'],
+    ['f3_prop_apache_st', 'language:TypeScript license:apache-2.0 state-management OR store OR reactive OR observable stars:10..15000 archived:false fork:false size:120..8500', 'prop_state'],
   ];
 
   const defaultQueries = [
@@ -783,7 +805,9 @@ async function discoverWave89Repos({
 
   const queries = queryPack === 'v2_frontier'
     ? frontierQueries
-    : (queryPack === 'all' ? [...frontierQueries, ...defaultQueries] : defaultQueries);
+    : (queryPack === 'v3_frontier'
+      ? frontierV3Queries
+      : (queryPack === 'all' ? [...frontierV3Queries, ...frontierQueries, ...defaultQueries] : defaultQueries));
 
   const save = () => {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
