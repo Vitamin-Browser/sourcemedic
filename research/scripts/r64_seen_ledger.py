@@ -228,7 +228,7 @@ def extract_repo_asset_key(row: dict[str, Any]) -> str:
 def compute_prompt_hash(row: dict[str, Any]) -> str:
     """Exact SHA-256 hex digest of the normalized user prompt."""
     prompt = extract_user_prompt(row)
-    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    return hashlib.sha256(prompt.encode("utf-8", errors="replace")).hexdigest()
 
 
 def compute_composite_hash(row: dict[str, Any]) -> str:
@@ -236,7 +236,7 @@ def compute_composite_hash(row: dict[str, Any]) -> str:
     prompt = extract_user_prompt(row)
     ra_key = extract_repo_asset_key(row)
     payload = f"{prompt}\n@@repo_asset={ra_key}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return hashlib.sha256(payload.encode("utf-8", errors="replace")).hexdigest()
 
 
 def empty_ledger() -> dict[str, Any]:

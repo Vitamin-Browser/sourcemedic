@@ -1455,14 +1455,15 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
   for (const [mid, info] of Object.entries(effectiveRename)) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
-    // If this module will be split into >= 2 new modules below, don't burn its proposed path in
-    // `usedPaths` yet — one of its split children typically inherits that path.
+    // If this module will be split into >= 2 new modules or dropped via merge below, don't burn
+    // its proposed path in `usedPaths` — otherwise a dropped merge source listed before its target
+    // steals the canonical path and forces the surviving merged module to get a `-2` suffix.
     if (typeof info.path === 'string' && info.path.trim()) {
       mod.path = sanitizeModulePath(info.path, {
         ext,
         bundleStem,
         fallbackName: mid,
-        usedPaths: validSplitIds.has(mid) ? null : usedPaths,
+        usedPaths: (validSplitIds.has(mid) || droppedIds.has(mid)) ? null : usedPaths,
       });
     }
     if (typeof info.summary === 'string' && info.summary.trim()) {
