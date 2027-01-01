@@ -824,7 +824,7 @@ export async function dispatch(method, params = {}) {
       });
       await prop.prepare();
       let { clusters } = prop.buildTranslationClusters({
-        maxClusterUnits: Number(params.max_cluster_units || 6),
+        maxClusterUnits: Number(params.max_cluster_units || 8),
         maxClusterChars: Number(params.max_cluster_chars || 4500),
       });
       const emptyResults = new Map();
@@ -907,7 +907,7 @@ export async function dispatch(method, params = {}) {
           shippedSpans(liftedCode, shipped, topUnits);
           const defaultMod = prop.partition.modules[prop.partition.modules.length - 1]
             || { id: 'mod_0', path: params.default_virtual_path || 'src/app.js', summary: null, exports: [] };
-          const maxUnitsPerTop = Math.max(1, Number(params.max_cluster_units || 4));
+          const maxUnitsPerTop = Math.max(1, Number(params.max_cluster_units || 8));
           const maxCharsPerTop = Math.min(4000, Number(params.max_cluster_chars || 4500));
           let bucket = [];
           let bucketChars = 0;

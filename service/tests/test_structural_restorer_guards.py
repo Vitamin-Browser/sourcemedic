@@ -18,6 +18,7 @@ from structural_restorer import (  # noqa: E402
     cluster_sample_count,
     is_hard_or_obfuscated_cluster,
     is_webpack_runtime_or_export_getter,
+    prepare_request,
 )
 
 
@@ -278,14 +279,21 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             ],
         }
         node_script = """
-        import { StructuralRestorer, isWebpackRuntimeOrExportGetter, isHardOrObfuscatedCluster, clusterSampleCount } from './src/structural_restorer.mjs';
+        import { StructuralRestorer, isWebpackRuntimeOrExportGetter, isHardOrObfuscatedCluster, clusterSampleCount, prepareRequest } from './src/structural_restorer.mjs';
         const data = JSON.parse(process.argv[1]);
         const restorer = new StructuralRestorer({ sampleJson: async () => [] }, { clusterMode: 'auto' });
+        const req = prepareRequest('function a(x){return x+1;}');
         const out = {
           webpack: Object.fromEntries(data.webpack_cases.map((c) => [c.name, isWebpackRuntimeOrExportGetter(c.code)])),
           hard: Object.fromEntries(data.cluster_cases.map((c) => [c.name, isHardOrObfuscatedCluster(c.pack, { deobfuscated: c.deobfuscated })])),
           samples: Object.fromEntries(data.cluster_cases.map((c) => [c.name, clusterSampleCount(c.pack, { deobfuscated: c.deobfuscated, consensusN: 1, hardClusterSamples: 3 })])),
           modes: Object.fromEntries(data.cluster_cases.map((c) => [c.name, restorer._effectiveClusterMode(c.pack)])),
+          defaults: {
+            req_units: req.max_cluster_units,
+            req_chars: req.max_cluster_chars,
+            restorer_units: restorer.maxClusterUnits,
+            restorer_chars: restorer.maxClusterChars,
+          },
         };
         process.stdout.write(JSON.stringify(out));
         """
@@ -298,13 +306,21 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         )
         node_out = json.loads(proc.stdout)
         py_restorer = StructuralRestorer(StubClient(lambda kw: []), cluster_mode="auto")
+        py_req = prepare_request("function a(x){return x+1;}")
         py_out = {
             "webpack": {c["name"]: is_webpack_runtime_or_export_getter(c["code"]) for c in payload["webpack_cases"]},
             "hard": {c["name"]: is_hard_or_obfuscated_cluster(c["pack"], deobfuscated=c["deobfuscated"]) for c in payload["cluster_cases"]},
             "samples": {c["name"]: cluster_sample_count(c["pack"], deobfuscated=c["deobfuscated"], consensus_n=1, hard_cluster_samples=3) for c in payload["cluster_cases"]},
             "modes": {c["name"]: py_restorer._effective_cluster_mode(c["pack"]) for c in payload["cluster_cases"]},
+            "defaults": {
+                "req_units": py_req["max_cluster_units"],
+                "req_chars": py_req["max_cluster_chars"],
+                "restorer_units": py_restorer.max_cluster_units,
+                "restorer_chars": py_restorer.max_cluster_chars,
+            },
         }
         self.assertEqual(py_out, node_out)
+        self.assertEqual(py_out["defaults"], {"req_units": 8, "req_chars": 3500, "restorer_units": 8, "restorer_chars": 3500})
         self.assertEqual(py_out["modes"]["simple"], "rewrite")
         self.assertEqual(py_out["modes"]["giant_chars"], "rewrite")
         self.assertEqual(py_out["modes"]["giant_bindings"], "rewrite")
@@ -872,8 +888,276 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
             target_ext=".js",
         )
         self.assertEqual(len(seen_prompts), 2)
+        self.assertIn("(mod_0, mod_1)", seen_prompts[1])
+        self.assertIn('"merge": [["mod_0", "mod_1"]]', seen_prompts[1])
         self.assertIn('"merge": [[keepModId, dropModId]]', seen_prompts[1])
         self.assertEqual(len(plan["rename"]), 4)
+
+    def test_harness13_clustering_anchor_wave1_prop_repair_and_grounding_parity(self):
+        import threading
+        import time
+
+        # 1) Cohesive 6-unit tiny bundle stays in 1 cluster with default max_cluster_units=8.
+        tiny_six = "\n".join([
+            "function a(x) { return b(x) + 1; }",
+            "function b(x) { return c(x) + 2; }",
+            "function c(x) { return d(x) + 3; }",
+            "function d(x) { return e(x) + 4; }",
+            "function e(x) { return f(x) + 5; }",
+            "function f(x) { return x * 2; }",
+            "console.log(a(1));",
+        ])
+        r_tiny = StructuralRestorer(
+            StubClient(lambda kw: [{"parsed": {"units": {}}, "tokens": 10, "prompt_tokens": 10}]),
+            max_repairs=0,
+            max_revisits=1,
+        )
+        tiny_ctx = r_tiny.recover_asset(tiny_six, filename="tiny6.js")
+        fn_clusters = [c for c in tiny_ctx["clusters"] if not str(c["id"]).startswith("cluster_top_")]
+        self.assertEqual(len(fn_clusters), 1)
+        self.assertEqual(len(fn_clusters[0]["unitIds"]), 6)
+
+        # 2) Anchor-first Wave 1 (clusters <= 4): Wave 1 runs single anchor alone & propagates to Wave 2.
+        def _pad_body(pfx: str) -> str:
+            decls = " ".join(f'const {pfx}{i} = "{pfx}_segment_{i}_0123456789";' for i in range(45))
+            logs = ", ".join(f"{pfx}{i}" for i in range(45))
+            return f"{decls} console.log({logs});"
+
+        wave_code = "\n".join([
+            f'function a(x) {{ {_pad_body("wp")} const o = {{ k: "PIER-A4" }}; document.getElementById("dock").textContent = o.k; return b(o, x); }}',
+            f'function b(r, y) {{ {_pad_body("wq")} return r.k + ":" + y; }}',
+            'document.getElementById("btn").addEventListener("click", () => a(1));',
+        ])
+        lock = threading.Lock()
+        state = {"active": 0, "max_w1": 0, "calls": 0, "saw_name": False, "saw_prop": False}
+
+        def wave_handler(kw):
+            with lock:
+                state["calls"] += 1
+                state["active"] += 1
+                if state["calls"] == 1:
+                    state["max_w1"] = max(state["max_w1"], state["active"])
+            time.sleep(0.015)
+            user = next((m["content"] for m in kw["messages"] if m.get("role") == "user"), "")
+            has_a = "### Unit `wave.js::a@" in user
+            has_b = "### Unit `wave.js::b@" in user
+            m_fid = re.search(r'"family":"(f\d+)"', user)
+            fid = m_fid.group(1) if m_fid else "f0"
+            with lock:
+                if has_b and not has_a:
+                    if "renderDockStatus" in user or "formatDockLabel" in user:
+                        state["saw_name"] = True
+                    if "pierCode" in user:
+                        state["saw_prop"] = True
+                state["active"] -= 1
+            if has_a:
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "renderDockStatus", "renames": {"x": "slotIndex", "o": "dockRecord"}}},
+                        "property_names": {fid: "pierCode"},
+                        "callee_hints": {"b": {"name": "formatDockLabel", "role": "formatter"}},
+                        "type_names": {},
+                    },
+                    "tokens": 40,
+                    "prompt_tokens": 40,
+                }]
+            return [{
+                "parsed": {
+                    "units": {"b": {"restored_name": "formatDockLabel", "renames": {"r": "dockRecord", "y": "slotIndex"}}},
+                    "property_names": {fid: "pierCode"},
+                    "callee_hints": {},
+                    "type_names": {},
+                },
+                "tokens": 40,
+                "prompt_tokens": 40,
+            }]
+
+        r_wave = StructuralRestorer(
+            StubClient(wave_handler),
+            max_cluster_units=1,
+            max_cluster_chars=2000,
+            max_repairs=0,
+            max_revisits=1,
+            cluster_mode="rename_manifest",
+        )
+        wave_ctx = r_wave.recover_asset(wave_code, filename="wave.js")
+        self.assertGreaterEqual(len(wave_ctx["clusters"]), 2)
+        self.assertLessEqual(len(wave_ctx["clusters"]), 4)
+        self.assertEqual(state["max_w1"], 1)
+        self.assertTrue(state["saw_name"])
+        self.assertTrue(state["saw_prop"])
+
+        # 3) Cross-cluster top_down_refine fires when known_prop_names populated across clusters (even 1 prop).
+        td_code = "\n".join([
+            f'function a(x) {{ {_pad_body("ta")} return b(x) + ":" + x.k; }}',
+            f'function b(r) {{ {_pad_body("tb")} const rec = {{ k: "BERTH-9" }}; document.getElementById("out").textContent = rec.k; return r ? r.k : rec.k; }}',
+            'document.getElementById("go").addEventListener("click", () => a({ k: "BERTH-9" }));',
+        ])
+        td_seen = {"refined": False}
+
+        def td_handler(kw):
+            user = next((m["content"] for m in kw["messages"] if m.get("role") == "user"), "")
+            has_a = "### Unit `td.js::a@" in user
+            m_fid = re.search(r'"family":"(f\d+)"', user)
+            fid = m_fid.group(1) if m_fid else "f0"
+            if has_a and "top_down_refine" in user and "berthCode" in user:
+                td_seen["refined"] = True
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "loadBerthRecord", "renames": {"x": "berthEntry"}}},
+                        "property_names": {}, "callee_hints": {}, "type_names": {},
+                    },
+                    "tokens": 40, "prompt_tokens": 40,
+                }]
+            if has_a:
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "helper", "renames": {"x": "arg"}}},
+                        "property_names": {}, "callee_hints": {}, "type_names": {},
+                    },
+                    "tokens": 40, "prompt_tokens": 40,
+                }]
+            return [{
+                "parsed": {
+                    "units": {"b": {"restored_name": "renderBerthCode", "renames": {"r": "entry", "rec": "berth"}}},
+                    "property_names": {fid: "berthCode"},
+                    "callee_hints": {}, "type_names": {},
+                },
+                "tokens": 40, "prompt_tokens": 40,
+            }]
+
+        r_td = StructuralRestorer(
+            StubClient(td_handler),
+            max_cluster_units=1,
+            max_cluster_chars=2000,
+            max_repairs=0,
+            max_revisits=1,
+            cluster_mode="rename_manifest",
+        )
+        td_res = r_td.restore_asset(td_code, filename="td.js")
+        self.assertTrue(td_res["ok"])
+        self.assertTrue(td_seen["refined"])
+        self.assertIn("function loadBerthRecord(", td_res["code"])
+
+        # 4) Intra-cluster duplicate & still-minified (<=2-char) property repair.
+        dup_code = "\n".join([
+            "function a(x, y) {",
+            '  const inv = { p: x + "USD", q: y + 10 };',
+            '  return inv.p + ":" + inv.q;',
+            "}",
+            'console.log(a("100", 5));',
+        ])
+        dup_prompts: list[str] = []
+
+        def dup_handler(kw):
+            first_u = next((m["content"] for m in kw["messages"] if m.get("role") == "user"), "")
+            last_u = kw["messages"][-1]["content"]
+            dup_prompts.append(last_u)
+            fids = dict(re.findall(r'"family":"(f\d+)","key":"([pq])"', first_u))
+            fid_p = next((f for f, k in fids.items() if k == "p"), "f0")
+            fid_q = next((f for f, k in fids.items() if k == "q"), "f1")
+            if len(dup_prompts) == 1:
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "formatInvoice", "renames": {"x": "currencyText", "y": "baseFee", "inv": "invoice"}}},
+                        "property_names": {fid_p: "invoiceField", fid_q: "invoiceField"},
+                        "callee_hints": {}, "type_names": {},
+                    },
+                    "tokens": 50, "prompt_tokens": 50,
+                }]
+            return [{
+                "parsed": {
+                    "units": {"a": {"restored_name": "formatInvoice", "renames": {"x": "currencyText", "y": "baseFee", "inv": "invoice"}}},
+                    "property_names": {fid_p: "currencyLabel", fid_q: "totalAmount"},
+                    "callee_hints": {}, "type_names": {},
+                },
+                "tokens": 50, "prompt_tokens": 50,
+            }]
+
+        r_dup = StructuralRestorer(StubClient(dup_handler), max_repairs=1, max_revisits=1, cluster_mode="rename_manifest")
+        dup_res = r_dup.restore_asset(dup_code, filename="dup_props.js")
+        self.assertTrue(dup_res["ok"])
+        self.assertEqual(len(dup_prompts), 2)
+        self.assertIn("duplicates property family", dup_prompts[1])
+        self.assertIn("currencyLabel", dup_res["code"])
+        self.assertIn("totalAmount", dup_res["code"])
+
+        short_prompts: list[str] = []
+
+        def short_handler(kw):
+            first_u = next((m["content"] for m in kw["messages"] if m.get("role") == "user"), "")
+            last_u = kw["messages"][-1]["content"]
+            short_prompts.append(last_u)
+            fids = dict(re.findall(r'"family":"(f\d+)","key":"([pq])"', first_u))
+            fid_p = next((f for f, k in fids.items() if k == "p"), "f0")
+            fid_q = next((f for f, k in fids.items() if k == "q"), "f1")
+            if len(short_prompts) == 1:
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "formatInvoice", "renames": {"x": "currencyText", "y": "baseFee", "inv": "invoice"}}},
+                        "property_names": {fid_p: "iv", fid_q: "totalAmount"},
+                        "callee_hints": {}, "type_names": {},
+                    },
+                    "tokens": 50, "prompt_tokens": 50,
+                }]
+            return [{
+                "parsed": {
+                    "units": {"a": {"restored_name": "formatInvoice", "renames": {"x": "currencyText", "y": "baseFee", "inv": "invoice"}}},
+                    "property_names": {fid_p: "currencyLabel", fid_q: "totalAmount"},
+                    "callee_hints": {}, "type_names": {},
+                },
+                "tokens": 50, "prompt_tokens": 50,
+            }]
+
+        r_short = StructuralRestorer(StubClient(short_handler), max_repairs=1, max_revisits=1, cluster_mode="rename_manifest")
+        short_res = r_short.restore_asset(dup_code, filename="short_props.js")
+        self.assertTrue(short_res["ok"])
+        self.assertEqual(len(short_prompts), 2)
+        self.assertIn("### Still-Minified Property Names", short_prompts[1])
+        self.assertIn("currencyLabel", short_res["code"])
+        self.assertIn("totalAmount", short_res["code"])
+
+        # 5) Grounded (object-literal + DOM) cluster beats ungrounded 5-site bare reader.
+        ground_code = "\n".join([
+            f'function a() {{ {_pad_body("ga")} const rec = {{ k: "PIER-A4" }}; document.getElementById("pier").textContent = rec.k; return b(rec); }}',
+            f'function b(r) {{ {_pad_body("gb")} return r.k + "|" + r.k + "|" + r.k + "|" + r.k + "|" + r.k; }}',
+            "console.log(a());",
+        ])
+
+        def ground_handler(kw):
+            user = next((m["content"] for m in kw["messages"] if m.get("role") == "user"), "")
+            m_fid = re.search(r'"family":"(f\d+)"', user)
+            fid = m_fid.group(1) if m_fid else "f0"
+            if "### Unit `ground.js::a@" in user:
+                return [{
+                    "parsed": {
+                        "units": {"a": {"restored_name": "showPierAssignment", "renames": {"rec": "berth"}}},
+                        "property_names": {fid: "pierCode"},
+                        "callee_hints": {}, "type_names": {},
+                    },
+                    "tokens": 40, "prompt_tokens": 40,
+                }]
+            return [{
+                "parsed": {
+                    "units": {"b": {"restored_name": "repeatValue", "renames": {"r": "entry"}}},
+                    "property_names": {fid: "bareReadGuess"},
+                    "callee_hints": {}, "type_names": {},
+                },
+                "tokens": 40, "prompt_tokens": 40,
+            }]
+
+        r_ground = StructuralRestorer(
+            StubClient(ground_handler),
+            max_cluster_units=1,
+            max_cluster_chars=2000,
+            max_repairs=0,
+            max_revisits=1,
+            cluster_mode="rename_manifest",
+        )
+        ground_res = r_ground.restore_asset(ground_code, filename="ground.js")
+        self.assertTrue(ground_res["ok"])
+        self.assertIn("pierCode", ground_res["code"])
+        self.assertNotIn("bareReadGuess", ground_res["code"])
 
 
 if __name__ == "__main__":

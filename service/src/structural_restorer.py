@@ -183,6 +183,28 @@ def _run_architect_group_via_rpc(
     violations = list(pv.get("violations") or [])
     if violations:
         orig_cov = float(pv.get("coverage") or 0.0)
+        dup_pat = re.compile(
+            r'^duplicate target path "([^"]+)" used by both '
+            r'(rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\]) and '
+            r'(rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\])$'
+        )
+
+        def _format_violation(v: str) -> str:
+            m = dup_pat.match(v)
+            if not m:
+                return v
+            dup_path, owner_a, ren_a, split_a, owner_b, ren_b, split_b = m.groups()
+            mod_a = ren_a or split_a
+            mod_b = ren_b or split_b
+            if mod_a and mod_b and mod_a != mod_b:
+                return (
+                    f'{v} — colliding pair ({mod_a}, {mod_b}): if same source file, '
+                    f'use "merge": [["{mod_a}", "{mod_b}"]] (and omit "{mod_b}" from "rename"); '
+                    f'otherwise give "{mod_a}" and "{mod_b}" distinct leaf filenames instead of "{dup_path}".'
+                )
+            return f'{v} — give {owner_a} and {owner_b} distinct leaf filenames instead of "{dup_path}".'
+
+        formatted_violations = [_format_violation(v) for v in violations[:6]]
         corr_msgs = [
             *messages,
             {"role": "assistant", "content": (raw_text or json.dumps(plan))[:6000]},
@@ -190,7 +212,7 @@ def _run_architect_group_via_rpc(
                 "role": "user",
                 "content": (
                     "Your previous Architect plan has validation violation(s):\n- "
-                    + "\n- ".join(violations[:6])
+                    + "\n- ".join(formatted_violations)
                     + '\nFix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} '
                     + f'(every surviving path must be unique and end with "{target_ext}" — use "merge": [[keepModId, dropModId]] if two modules belong to the same source file — '
                     + "every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input)."
@@ -369,6 +391,57 @@ def _is_minified_or_obf(name: str) -> bool:
     return bool(_MINIFIED_RE.match(name) or _JSCONFUSER_GIBBERISH_RE.match(name))
 
 
+def _is_short_or_minified_prop(name: Any) -> bool:
+    return isinstance(name, str) and bool(name) and name != "id" and (len(name) <= 2 or _is_minified_or_obf(name))
+
+
+_DOM_PROP_GROUND_RE = re.compile(
+    r"\b(?:textContent|innerText|innerHTML|ariaLabel|placeholder|getAttribute|setAttribute|querySelector|getElementById|createElement|dataset)\b|aria-[a-z-]+"
+)
+_CONCRETE_LITERAL_VAL_RE = re.compile(r"""^\s*(?:['"`]|-?\d|\b(?:true|false)\b|\[)""")
+
+
+def _score_prop_cluster_grounding(
+    pack: dict[str, Any],
+    units: list[dict[str, Any]],
+    unit_spans: dict[str, dict[str, Any]],
+    orig_k: str,
+    u_occs: dict[str, Any],
+    finfo: dict[str, Any],
+) -> int:
+    key_pat = re.compile(rf"(?:^|[{{,\s]){re.escape(orig_k)}\s*:\s*([^,}}\n]{{1,48}})", re.MULTILINE)
+    touch_units = [u for u in (units or []) if u.get("unit_id") in u_occs] if u_occs else list(units or [])
+    has_concrete_obj_lit = False
+    has_any_obj_lit = False
+    has_dom_ground = bool(pack.get("dom_event_triggers") or [])
+    has_export_or_alias = bool(finfo.get("alias_hint"))
+    for u in touch_units:
+        uid = u.get("unit_id")
+        code = str((unit_spans.get(uid) or {}).get("code") or u.get("code") or "")
+        if code:
+            m = key_pat.search(code)
+            if m:
+                has_any_obj_lit = True
+                if _CONCRETE_LITERAL_VAL_RE.match(m.group(1) or ""):
+                    has_concrete_obj_lit = True
+            if not has_dom_ground and _DOM_PROP_GROUND_RE.search(code):
+                has_dom_ground = True
+        if not has_dom_ground and (u.get("dom_event_triggers") or u.get("inherited_dom_triggers")):
+            has_dom_ground = True
+        if not has_export_or_alias and (u.get("exports") or []):
+            has_export_or_alias = True
+    score = 0
+    if has_concrete_obj_lit:
+        score += 4
+    elif has_any_obj_lit:
+        score += 2
+    if has_dom_ground:
+        score += 2
+    if has_export_or_alias:
+        score += 1
+    return score
+
+
 def _parse_positive_int_env(name: str, default: int = 1) -> int:
     raw = str(os.environ.get(name) or "").strip()
     if not raw:
@@ -455,7 +528,7 @@ def cluster_sample_count(
 
 def prepare_request(code: str, *, filename: str = "app.js", page: dict[str, Any] | None = None,
                     screenshot_path: str | None = None, screenshot_data_url: str | None = None,
-                    max_cluster_units: int = 4, max_cluster_chars: int = 3500) -> dict[str, Any]:
+                    max_cluster_units: int = 8, max_cluster_chars: int = 3500) -> dict[str, Any]:
     """The `structural-prepare` request for an asset. Training data is built from the same request."""
     html = str((page or {}).get("html") or "")
     page_url = str((page or {}).get("url") or "")
@@ -574,7 +647,7 @@ class StructuralRestorer:
         *,
         rpc_pool: Any = None,
         max_tokens: int = 8192,
-        max_cluster_units: int = 4,
+        max_cluster_units: int = 8,
         max_cluster_chars: int = 3500,
         max_revisits: int = 2,
         max_repairs: int = 1,
@@ -1874,6 +1947,10 @@ class StructuralRestorer:
         known_prop_names: dict[str, str] = dict(external_prop_names or {})
         known_prop_rank: dict[str, int] = {k: 3 for k in known_prop_names}
         known_prop_sites: dict[str, int] = {}
+        known_prop_grounding: dict[str, int] = {}
+        known_prop_cluster: dict[str, str] = {}
+        known_prop_wave: dict[str, int] = {}
+        waves_done = 0
         family_info: dict[str, dict[str, Any]] = {
             f["family"]: f
             for f in [*(prep.get("renamable_property_families") or []), *(external_prop_families or [])]
@@ -2033,6 +2110,9 @@ class StructuralRestorer:
                 if rank >= known_prop_rank.get(orig, -1):
                     known_prop_names[orig] = new
                     known_prop_rank[orig] = rank
+                    if waves_done > 0:
+                        known_prop_cluster[orig] = cid
+                        known_prop_wave[orig] = waves_done
                 # Propagate inline rewrite property renames to linked copy-through peer families of the same mangled key
                 for fid, finfo in family_info.items():
                     if finfo.get("key") != orig:
@@ -2343,12 +2423,12 @@ class StructuralRestorer:
                 return missed, leaked, total_min, missed_top
 
             # Repair: units whose rewrite was not kept OR that left minified / `_1` disambiguated
-            # bindings untouched OR clusters that left safe `renamable_properties` unnamed/colliding
+            # bindings untouched OR clusters that left safe `renamable_properties` unnamed/colliding/still-minified
             # get targeted feedback and one more try.
             # In unified `auto` mode, weak units repair via deterministic `rename_manifest`
             # (ordered bindings + property_names) seeded with accurate Pass-1 names.
             history = messages + [{"role": "assistant", "content": sample["raw"]}]
-            taken_props = set(pack.get("taken_prop_names") or [])
+            taken_props = set(pack.get("taken_prop_names") or []) | set(prep.get("taken_prop_names") or [])
             pack_props = [p for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("family")]
             max_repair_rounds = self.max_repairs + (1 if self.max_repairs >= 1 and self.cluster_mode == "auto" else 0)
             for repair_round in range(max_repair_rounds):
@@ -2375,7 +2455,7 @@ class StructuralRestorer:
                         if len(missed) >= 1:
                             weak.append(uid)
                             naming_gaps[uid] = missed
-                # Check for unnamed or taken-colliding safe property families in this cluster
+                # Check for unnamed, taken-colliding, intra-cluster duplicate, or still-minified safe property families
                 cur_pnames = parsed.get("property_names") if isinstance(parsed.get("property_names"), dict) else {}
                 inline_by_uid = {
                     uid: (assessed[uid].get("prop_proposals") or {})
@@ -2394,6 +2474,9 @@ class StructuralRestorer:
                             fams_per_uid_key[(str(occ_uid), pkey0)] = fams_per_uid_key.get((str(occ_uid), pkey0), 0) + 1
                 missing_props: list[dict[str, Any]] = []
                 colliding_props: list[tuple[dict[str, Any], str]] = []
+                short_props: list[tuple[dict[str, Any], str]] = []
+                dup_props: list[tuple[dict[str, Any], str, list[str]]] = []
+                proposed_by_target: dict[str, list[dict[str, Any]]] = {}
                 if not is_giant_gap_pass:
                     for prec in pack_props:
                         fid = str(prec["family"])
@@ -2404,9 +2487,15 @@ class StructuralRestorer:
                         if pn and pn != pkey:
                             if pn in taken_props:
                                 colliding_props.append((prec, pn))
+                            elif _is_short_or_minified_prop(pn):
+                                short_props.append((prec, pn))
+                            else:
+                                proposed_by_target.setdefault(pn, []).append(prec)
                             continue
                         u_occs = prec.get("unit_occs") if isinstance(prec.get("unit_occs"), dict) else {}
                         bad_inline = ""
+                        short_inline = ""
+                        good_inline = ""
                         covered_inline = False
                         if u_occs:
                             fam_uids = [uid for uid in unit_ids if uid in u_occs]
@@ -2418,8 +2507,13 @@ class StructuralRestorer:
                                 if ipn in taken_props:
                                     if not bad_inline:
                                         bad_inline = ipn
+                                elif _is_short_or_minified_prop(ipn):
+                                    if not short_inline:
+                                        short_inline = ipn
                                 elif fams_per_uid_key.get((uid, pkey), 0) == 1:
                                     covered_inline = True
+                                    if not good_inline:
+                                        good_inline = ipn
                         elif not has_any_unit_occs:
                             for uid in unit_ids:
                                 raw_ipn = inline_by_uid[uid].get(pkey)
@@ -2429,13 +2523,50 @@ class StructuralRestorer:
                                 if ipn in taken_props:
                                     if not bad_inline:
                                         bad_inline = ipn
+                                elif _is_short_or_minified_prop(ipn):
+                                    if not short_inline:
+                                        short_inline = ipn
                                 elif key_fam_count.get(pkey, 0) == 1:
                                     covered_inline = True
+                                    if not good_inline:
+                                        good_inline = ipn
                         if bad_inline:
                             colliding_props.append((prec, bad_inline))
-                        elif fid not in known_prop_names and not covered_inline:
+                        elif short_inline and not covered_inline:
+                            short_props.append((prec, short_inline))
+                        elif covered_inline:
+                            if good_inline:
+                                proposed_by_target.setdefault(good_inline, []).append(prec)
+                        elif fid not in known_prop_names:
                             missing_props.append(prec)
-                prop_gap = bool(missing_props or colliding_props)
+
+                    # Detect intra-cluster duplicate target property names assigned to distinct non-peer families.
+                    def _are_peer_fams(a_rec: dict[str, Any], b_rec: dict[str, Any]) -> bool:
+                        fa = str(a_rec.get("family") or "")
+                        fb = str(b_rec.get("family") or "")
+                        ia = family_info.get(fa) or {}
+                        ib = family_info.get(fb) or {}
+                        return (
+                            a_rec.get("peer_family") == fb
+                            or b_rec.get("peer_family") == fa
+                            or ia.get("peer_family") == fb
+                            or ib.get("peer_family") == fa
+                        )
+
+                    for target_name, precs in proposed_by_target.items():
+                        if len(precs) < 2:
+                            continue
+                        distinct: list[dict[str, Any]] = []
+                        for pr in precs:
+                            if not any(str(d.get("family")) == str(pr.get("family")) or _are_peer_fams(d, pr) for d in distinct):
+                                distinct.append(pr)
+                        if len(distinct) >= 2:
+                            all_fids = [str(d["family"]) for d in distinct]
+                            for pr in distinct:
+                                fid = str(pr["family"])
+                                others = [x for x in all_fids if x != fid]
+                                dup_props.append((pr, target_name, others))
+                prop_gap = bool(missing_props or colliding_props or short_props or dup_props)
                 if not weak and not prop_gap:
                     break
                 # When a repair call is already triggered for this cluster, piggyback any sibling
@@ -2450,6 +2581,41 @@ class StructuralRestorer:
                             if missed:
                                 weak.append(uid)
                                 naming_gaps[uid] = missed
+                prop_feedback_parts: list[str] = []
+                if missing_props:
+                    lines_mp = [
+                        f"- `{p['family']}` (mangled key `.{p['key']}`, {p.get('sites', 1)} sites): `{str(p.get('sample') or '')[:90]}`"
+                        for p in missing_props[:16]
+                    ]
+                    prop_feedback_parts.append(
+                        "### Missing Safe Property Names\n"
+                        "You left these safe internal property families unnamed. Provide a concise domain camelCase name for EVERY ONE in `property_names`:\n"
+                        + "\n".join(lines_mp)
+                    )
+                if short_props:
+                    lines_sp = [
+                        f"- `{p['family']}` (key `.{p['key']}`): proposed `{bad}` is still minified (<=2 chars) — replace with a descriptive camelCase domain property name."
+                        for p, bad in short_props[:12]
+                    ]
+                    prop_feedback_parts.append(
+                        "### Still-Minified Property Names (MUST expand)\n"
+                        + "\n".join(lines_sp)
+                    )
+                if colliding_props or dup_props:
+                    lines_cp = [
+                        *[
+                            f"- `{p['family']}` (key `.{p['key']}`): proposed `{bad}` collides with an existing string/property in this file — pick a distinct camelCase synonym (e.g. add a domain qualifier like `Code`, `Amt`, `Label`, `Val`, `Text`, `Flag`)."
+                            for p, bad in colliding_props[:12]
+                        ],
+                        *[
+                            f"- `{p['family']}` (key `.{p['key']}`): proposed `{bad}` duplicates property family {', '.join(f'`{x}`' for x in others)} in this cluster — assign distinct domain camelCase names to each distinct property family."
+                            for p, bad, others in dup_props[:12]
+                        ],
+                    ]
+                    prop_feedback_parts.append(
+                        "### Colliding Property Names (MUST avoid)\n"
+                        + "\n".join(lines_cp)
+                    )
                 if self.cluster_mode == "auto" and (c_mode == "rewrite" or bool(naming_gaps) or prop_gap):
                     target_uids = weak if weak else unit_ids[:2]
                     weak_units = []
@@ -2487,25 +2653,7 @@ class StructuralRestorer:
                                 f"Concise Pass-1 names already proposed for `{uid}` (keep these exact concise names where accurate and fill in any missing bindings): "
                                 + json.dumps(prior_names, ensure_ascii=False, separators=(",", ":"))
                             )
-                    if missing_props:
-                        lines_mp = [
-                            f"- `{p['family']}` (mangled key `.{p['key']}`, {p.get('sites', 1)} sites): `{str(p.get('sample') or '')[:90]}`"
-                            for p in missing_props[:16]
-                        ]
-                        feedback_parts.append(
-                            "### Missing Safe Property Names\n"
-                            "You left these safe internal property families unnamed. Provide a concise domain camelCase name for EVERY ONE in `property_names`:\n"
-                            + "\n".join(lines_mp)
-                        )
-                    if colliding_props:
-                        lines_cp = [
-                            f"- `{p['family']}` (key `.{p['key']}`): proposed `{bad}` collides with an existing string/property in this file — pick a distinct camelCase synonym (e.g. add a domain qualifier like `Code`, `Amt`, `Label`, `Val`, `Text`, `Flag`)."
-                            for p, bad in colliding_props[:12]
-                        ]
-                        feedback_parts.append(
-                            "### Colliding Property Names (MUST avoid)\n"
-                            + "\n".join(lines_cp)
-                        )
+                    feedback_parts.extend(prop_feedback_parts)
                     if feedback_parts and repair_msgs:
                         repair_msgs[-1] = {
                             **repair_msgs[-1],
@@ -2517,13 +2665,17 @@ class StructuralRestorer:
                         }
                     retry = self._sample(repair_msgs, target_uids, weak_pack, screenshot_path, mode="rename_manifest")
                 else:
+                    target_uids = weak if weak else unit_ids[:2]
                     fb_list = [
-                        assessed[uid].get("feedback")
-                        or (f"### {uid}\n- Rename all remaining minified bindings: {', '.join(naming_gaps.get(uid, [])[:48])}")
-                        for uid in weak
+                        *[
+                            assessed[uid].get("feedback")
+                            or (f"### {uid}\n- Rename all remaining minified bindings: {', '.join(naming_gaps.get(uid, [])[:48])}")
+                            for uid in weak
+                        ],
+                        *prop_feedback_parts,
                     ]
-                    history = history + [{"role": "user", "content": build_repair_message(fb_list, weak)}]
-                    retry = self._sample(history, weak, pack, screenshot_path, mode=c_mode)
+                    history = history + [{"role": "user", "content": build_repair_message(fb_list, target_uids)}]
+                    retry = self._sample(history, target_uids, pack, screenshot_path, mode=c_mode)
                     history = history + [{"role": "assistant", "content": retry["raw"]}]
                 local_calls += 1
                 local_repairs += 1
@@ -2572,13 +2724,26 @@ class StructuralRestorer:
                     assessed[uid] = best_a
                 for callee_sym, hinfo in (retry["parsed"].get("callee_hints") or {}).items():
                     parsed.setdefault("callee_hints", {}).setdefault(callee_sym, hinfo)
+                repair_prop_fams = {
+                    *(str(p["family"]) for p, _bad in colliding_props),
+                    *(str(p["family"]) for p, _bad in short_props),
+                    *(str(p["family"]) for p, _bad, _others in dup_props),
+                    *(str(p["family"]) for p in missing_props),
+                }
                 for fam_id, raw_prop_name in (retry["parsed"].get("property_names") or {}).items():
                     prop_name = raw_prop_name.get("name") if isinstance(raw_prop_name, dict) else raw_prop_name
                     if isinstance(prop_name, str) and prop_name.strip():
                         clean_pn = prop_name.strip()
                         prev_pn = (parsed.get("property_names") or {}).get(fam_id)
                         prev_s = (prev_pn.get("name") if isinstance(prev_pn, dict) else prev_pn) or ""
-                        if not prev_s or (prev_s in taken_props and clean_pn not in taken_props):
+                        prev_needs_fix = (
+                            not prev_s
+                            or prev_s in taken_props
+                            or _is_short_or_minified_prop(prev_s)
+                            or str(fam_id) in repair_prop_fams
+                        )
+                        clean_ok = clean_pn not in taken_props and (not prev_s or not _is_short_or_minified_prop(clean_pn))
+                        if prev_needs_fix and clean_ok:
                             parsed.setdefault("property_names", {})[fam_id] = clean_pn
             # Filter hallucinated / repeated callee_hints keys to prompt-listed external callees when available
             prompt_callees = {c["emitted"] for c in (pack.get("external_callees_to_name") or []) if isinstance(c, dict) and c.get("emitted")}
@@ -2595,13 +2760,16 @@ class StructuralRestorer:
                 "prompt_tokens": local_prompt_tokens, "tokens": local_tokens,
             }
 
-        wave_width = 6 if len(clusters) > 6 else 3
-        waves_done = 0
+        base_wave_width = 6 if len(clusters) > 6 else 3
         unit_wave_index: dict[str, int] = {}
         while dirty:
             if waves_done > 0 and budget_s > 0 and (time.monotonic() - asset_started) >= budget_s:
                 stats["budget_cutoff"] += 1
                 break
+            # Harness-13: Anchor-first Wave 1 for small multi-cluster bundles (<= 4 clusters).
+            # Run the highest-priority anchor cluster alone on Wave 1 so verified names, `callee_hints`,
+            # `type_names`, and `known_prop_names` propagate before remaining clusters run.
+            wave_width = 1 if (len(clusters) <= 4 and waves_done == 0) else base_wave_width
             waves_done += 1
             # Pop up to `wave_width` highest-priority dirty clusters and sample/verify them in parallel,
             # then merge their verified discoveries in deterministic priority order.
@@ -2665,7 +2833,7 @@ class StructuralRestorer:
                         newly_named_types.append(str(tname))
                         stats["types_named"] += 1
 
-                res_taken_props = set(pack.get("taken_prop_names") or prep.get("taken_prop_names") or [])
+                res_taken_props = set(pack.get("taken_prop_names") or []) | set(prep.get("taken_prop_names") or [])
                 pack_prop_sites = {
                     str(p["family"]): int(p.get("sites") or 0)
                     for p in (pack.get("renamable_properties") or [])
@@ -2692,9 +2860,25 @@ class StructuralRestorer:
                         cluster_sites = pack_prop_sites.get(fid_s, int(finfo.get("sites") or 1))
                     prev_rank = known_prop_rank.get(fid_s, 0)
                     prev_sites = known_prop_sites.get(fid_s, -1)
-                    if prev_rank >= 5 and cluster_sites < prev_sites:
-                        continue
-                    known_prop_sites[fid_s] = max(prev_sites, cluster_sites)
+                    prev_ground = known_prop_grounding.get(fid_s, -1)
+                    prev_name = known_prop_names.get(fid_s, "")
+                    cluster_ground = _score_prop_cluster_grounding(
+                        pack, units, unit_spans, orig_k, u_occs if isinstance(u_occs, dict) else {}, finfo
+                    )
+                    prev_is_min = _is_short_or_minified_prop(prev_name)
+                    cur_is_min = _is_short_or_minified_prop(pname)
+                    if prev_rank >= 5:
+                        if not prev_is_min and cur_is_min:
+                            continue
+                        if not prev_is_min or cur_is_min:
+                            if cluster_ground < prev_ground:
+                                continue
+                            if cluster_ground == prev_ground and cluster_sites < prev_sites:
+                                continue
+                    known_prop_grounding[fid_s] = max(prev_ground, cluster_ground)
+                    known_prop_sites[fid_s] = (
+                        cluster_sites if (cluster_ground > prev_ground or (prev_is_min and not cur_is_min)) else max(prev_sites, cluster_sites)
+                    )
                     if u_occs:
                         for f_uid, occs in u_occs.items():
                             property_renames[f"fam|{fid}|{f_uid}|{orig_k}"] = {
@@ -2704,6 +2888,8 @@ class StructuralRestorer:
                         property_renames[f"fam|{fid}|{orig_k}"] = {"from": orig_k, "to": pname, "rank": 5, "family": fid_s}
                     known_prop_names[fid_s] = pname
                     known_prop_rank[fid_s] = 5
+                    known_prop_cluster[fid_s] = cid
+                    known_prop_wave[fid_s] = waves_done
                     # Propagate consistent naming across linked copy-through peer families (e.g. `{ i: b.i }` <-> `{ i: "PIER-A4" }`)
                     # at rank 2 (so a direct rank-3 proposal on the peer still takes precedence).
                     for other_fid, other_info in family_info.items():
@@ -2789,13 +2975,18 @@ class StructuralRestorer:
             "val", "value", "result", "wrapper", "noop",
         })
         enable_td_refine = os.environ.get("SOURCEMEDIC_TOP_DOWN_REFINE", "1").strip().lower() not in ("0", "false", "no")
-        has_decoded_props = len(known_prop_names) >= 3
-        if enable_td_refine and (waves_done >= 2 or has_decoded_props) and (budget_s <= 0 or (time.monotonic() - asset_started) < budget_s * 0.80):
+        has_cross_cluster_decoded_props = len(clusters) > 1 and len(known_prop_names) >= 1 and bool(known_prop_cluster)
+        has_decoded_props = len(known_prop_names) >= 3 or has_cross_cluster_decoded_props
+        if enable_td_refine and (waves_done >= 2 or has_decoded_props or len(clusters) >= 2) and (budget_s <= 0 or (time.monotonic() - asset_started) < budget_s * 0.80):
             refine_cands: list[tuple[int, str, dict[str, list[str]]]] = []
             for cid, pk in packs_by_cid.items():
                 pk_units = pk.get("units") or []
                 if not pk_units:
                     continue
+                pk_prop_fids = [
+                    str(p.get("family")) for p in (pk.get("renamable_properties") or [])
+                    if isinstance(p, dict) and p.get("family")
+                ]
                 unit_callers_map: dict[str, list[str]] = {}
                 score = 0
                 for u in pk_units:
@@ -2810,19 +3001,43 @@ class StructuralRestorer:
                     )
                     if not is_weak_name:
                         continue
+                    has_cross_props_for_unit = (
+                        len(clusters) > 1
+                        and len(known_prop_names) >= 1
+                        and (
+                            any(
+                                fid in known_prop_names and (
+                                    (fid in known_prop_cluster and known_prop_cluster[fid] != cid)
+                                    or known_prop_wave.get(fid, 0) > u_wave
+                                )
+                                for fid in pk_prop_fids
+                            )
+                            or any(
+                                (k in known_prop_cluster and known_prop_cluster[k] != cid)
+                                or known_prop_wave.get(k, 0) > u_wave
+                                for k in known_prop_names
+                            )
+                        )
+                    )
                     later_callers: list[str] = []
                     for caller_uid in callers_of_uid.get(uid, ()):
-                        if unit_wave_index.get(caller_uid, 0) <= u_wave:
+                        caller_cid = uid_to_cid.get(caller_uid)
+                        caller_wave = unit_wave_index.get(caller_uid, 0)
+                        unseen_caller = caller_wave > u_wave or (
+                            bool(caller_cid) and caller_cid != cid and (caller_wave >= u_wave or has_cross_props_for_unit)
+                        )
+                        if not unseen_caller:
                             continue
                         cname = str((unit_known.get(caller_uid) or {}).get("restored_name") or "")
                         if len(cname) >= 4 and cname.lower() not in _GENERIC_UNIT_NAMES and cname not in later_callers:
                             later_callers.append(cname)
                     if later_callers:
                         unit_callers_map[uid] = later_callers[:5]
-                        score += len(later_callers) + (2 if cur_tier in ("names_only", "original") else 1)
-                    elif has_decoded_props and (pk.get("renamable_properties") or []):
-                        # Property-informed Pass-2 refinement: now that mangled object properties are decoded,
-                        # revisit weak/generic units so variable/function names reflect the decoded domain schema.
+                        score += len(later_callers) + (2 if cur_tier in ("names_only", "original") else 1) + (1 if has_cross_props_for_unit else 0)
+                    elif has_cross_props_for_unit or (has_decoded_props and (pk.get("renamable_properties") or [])):
+                        # Property-informed Pass-2 refinement: now that mangled object properties are decoded
+                        # across waves/clusters, revisit weak/generic units so variable/function names reflect
+                        # the decoded domain schema.
                         unit_callers_map[uid] = []
                         score += 2
                 if unit_callers_map:

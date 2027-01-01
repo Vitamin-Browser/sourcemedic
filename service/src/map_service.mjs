@@ -385,7 +385,7 @@ export class MapService {
     return new StructuralRestorer(client, {
       rpcPool: rpc,
       maxTokens: this.maxTokens,
-      maxClusterUnits: pyInt(has(body, 'max_cluster_units') ? body.max_cluster_units : 4),
+      maxClusterUnits: pyInt(has(body, 'max_cluster_units') ? body.max_cluster_units : 8),
       maxRevisits: pyInt(has(body, 'max_revisits') ? body.max_revisits : 2),
       maxRepairs: pyInt(has(body, 'max_repairs') ? body.max_repairs : 1),
       allowTested: truthy(has(body, 'allow_tested') ? body.allow_tested : true),
