@@ -391,6 +391,96 @@ def _is_minified_or_obf(name: str) -> bool:
     return bool(_MINIFIED_RE.match(name) or _JSCONFUSER_GIBBERISH_RE.match(name))
 
 
+_IDIOMATIC_TWO_CHAR_IDENTS = frozenset({"id", "el", "ok", "fn", "cb", "db", "ui", "dx", "dy"})
+_IDIOMATIC_LOOP_IDENTS = frozenset({"i", "j", "k"})
+_IDIOMATIC_COORD_IDENTS = frozenset({"x", "y", "z"})
+_IDIOMATIC_COUNT_IDENTS = frozenset({"n"})
+_IDIOMATIC_SHORT_IDENTS = (
+    _IDIOMATIC_TWO_CHAR_IDENTS
+    | _IDIOMATIC_LOOP_IDENTS
+    | _IDIOMATIC_COORD_IDENTS
+    | _IDIOMATIC_COUNT_IDENTS
+)
+_COORD_HINT_RE = re.compile(
+    r"\b(?:Math\.|clientX|clientY|pageX|pageY|offsetX|offsetY|width|height|left|top|dx|dy|translate|moveTo|lineTo|rect)\b|\.(?:x|y|z)\b"
+)
+_DOM_EVENT_OBJECT_HINT_RE = re.compile(
+    r"\.(?:addEventListener|querySelector|querySelectorAll|getElementById|appendChild|classList|target|currentTarget|preventDefault)\b"
+)
+_COUNT_NUMERIC_HINT_RE = re.compile(
+    r"(?:<=|>=|<|>|\+\+|--|\+=|-=|[+\-*/%]=?|===\s*0\b|!==\s*0\b|=\s*[01]\b)|\b(?:Math\.|Number|parseInt|parseFloat|Array)\b"
+)
+
+
+def is_idiomatic_short_binding(
+    bid: str,
+    binding: dict[str, Any] | None = None,
+    cand: dict[str, Any] | None = None,
+    *,
+    unit_binding_ids: set[str] | frozenset[str] | None = None,
+) -> bool:
+    """Return True if a 1-2 char binding is a standard idiomatic JS name that should NOT trigger
+    a wasteful Pass-2 repair call.
+
+    Never exempts real minified letters (`e, t, r, a, o, s, c, l, u, d, f, p, h, m, g, v, b, w`)
+    or disambiguated suffixes (`i_1`, `x_2`). Requires either:
+      1. The model explicitly kept `bid -> bid` in a `rename_manifest` response, OR
+      2. Concrete idiomatic role evidence (loop counter `i/j/k`, coordinate `x/y/z`, numeric count
+         `n`, or standard 2-char domain idiom `id/el/ok/fn/cb/db/ui/dx/dy` outside giant mangled
+         scopes or explicitly kept in a valid rewrite).
+    """
+    if not isinstance(bid, str) or bid not in _IDIOMATIC_SHORT_IDENTS:
+        return False
+    # 1. Explicit identity keep in rename_manifest: {"renames": {"i": "i", ...}}
+    raw_renames = cand.get("renames") if isinstance(cand, dict) and isinstance(cand.get("renames"), dict) else None
+    if raw_renames is not None and str(raw_renames.get(bid) or "").strip() == bid:
+        return True
+
+    hint = str((binding or {}).get("hint") or "")
+    ids_set = set(unit_binding_ids or ())
+    esc = re.escape(bid)
+    is_member_or_call = bool(re.search(rf"\b{esc}\s*(?:\.|\()", hint))
+
+    # 2. Standard 2-char idiomatic bindings (`id, el, ok, fn, cb, db, ui, dx, dy`)
+    if bid in _IDIOMATIC_TWO_CHAR_IDENTS:
+        has_rewrite_code = isinstance(cand, dict) and isinstance(cand.get("code"), str) and bool(cand["code"].strip())
+        if has_rewrite_code:
+            return True
+        # Outside giant (>20 binding) Terser scopes where 2-char mangled names occur, these are
+        # genuine idiomatic identifiers (and inside giant scopes, explicit keep above still works).
+        if len(ids_set) < 20:
+            return True
+        return False
+
+    # 3. Loop/index counters (`i, j, k`)
+    if bid in _IDIOMATIC_LOOP_IDENTS:
+        loop_pat = re.compile(
+            rf"\b{esc}\s*(?:=\s*0\b|<=|>=|<|>|\+\+|--|\+=|-=)|(?:\+\+|--)\s*{esc}\b|\[\s*{esc}\s*\]"
+        )
+        if loop_pat.search(hint):
+            return True
+        return False
+
+    # 4. Coordinates (`x, y, z`)
+    if bid in _IDIOMATIC_COORD_IDENTS:
+        if "x" in ids_set and "y" in ids_set and not _DOM_EVENT_OBJECT_HINT_RE.search(hint):
+            return True
+        if not is_member_or_call:
+            if _COORD_HINT_RE.search(hint):
+                return True
+            if re.search(rf"\b{esc}\s*[+\-*/]|(?<!\.)[+\-*/]\s*{esc}\b", hint):
+                return True
+        return False
+
+    # 5. Numeric count (`n`) — guard against Terser's frequent mangled object param `n`
+    if bid in _IDIOMATIC_COUNT_IDENTS:
+        if not is_member_or_call and _COUNT_NUMERIC_HINT_RE.search(hint):
+            return True
+        return False
+
+    return False
+
+
 def _is_short_or_minified_prop(name: Any) -> bool:
     return isinstance(name, str) and bool(name) and name != "id" and (len(name) <= 2 or _is_minified_or_obf(name))
 
@@ -2308,6 +2398,7 @@ class StructuralRestorer:
             by_id = {u["unit_id"]: u for u in units}
             renamable_keys = [p["key"] for p in (pack.get("renamable_properties") or []) if isinstance(p, dict) and p.get("key")]
             cands = candidates(parsed)
+            latest_cands: dict[str, Any] = dict(cands)
             assessed = {uid: self._assess(by_id[uid], originals[uid], cands[uid], renamable_keys=renamable_keys) for uid in unit_ids}
 
             if len(all_samples) > 1:
@@ -2403,7 +2494,10 @@ class StructuralRestorer:
                     if own not in renamed_own:
                         missed.append(str(own))
                 allow_unused_u = self._unit_allows_unused_param_renames(u)
-                for b in ids.get("ordered_bindings") or []:
+                ordered_b = [b for b in (ids.get("ordered_bindings") or []) if isinstance(b, dict) and b.get("id")]
+                unit_binding_ids = {str(b["id"]) for b in ordered_b}
+                unit_cand = latest_cands.get(uid)
+                for b in ordered_b:
                     bid = str(b.get("id") or "")
                     if not bid:
                         continue
@@ -2413,6 +2507,10 @@ class StructuralRestorer:
                         continue
                     is_dis = bool(_DISAMBIG_RE.match(bid))
                     if is_dis or _is_minified_or_obf(bid):
+                        if not is_dis and is_idiomatic_short_binding(
+                            bid, b, unit_cand, unit_binding_ids=unit_binding_ids
+                        ):
+                            continue
                         total_min += 1
                         if bid not in renamed_all:
                             missed.append(bid)
@@ -2686,6 +2784,7 @@ class StructuralRestorer:
                     rcand = retry_cands.get(uid)
                     if rcand is None:
                         continue
+                    latest_cands[uid] = rcand
                     prev_a = assessed[uid]
                     cands_to_try = [rcand]
                     if tier_of(prev_a) in ("proven", "tested", "partial", "names_only") and isinstance(rcand, dict) and not rcand.get("code"):

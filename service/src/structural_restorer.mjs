@@ -219,6 +219,62 @@ const DISAMBIG_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$/u;
 const MINIFIED_RE = /^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$/iu;
 const JSCONFUSER_GIBBERISH_RE = /^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))/u;
 const isMinifiedOrObf = (name) => MINIFIED_RE.test(name) || JSCONFUSER_GIBBERISH_RE.test(name);
+const IDIOMATIC_TWO_CHAR_IDENTS = new Set(['id', 'el', 'ok', 'fn', 'cb', 'db', 'ui', 'dx', 'dy']);
+const IDIOMATIC_LOOP_IDENTS = new Set(['i', 'j', 'k']);
+const IDIOMATIC_COORD_IDENTS = new Set(['x', 'y', 'z']);
+const IDIOMATIC_COUNT_IDENTS = new Set(['n']);
+const IDIOMATIC_SHORT_IDENTS = new Set([
+  ...IDIOMATIC_TWO_CHAR_IDENTS,
+  ...IDIOMATIC_LOOP_IDENTS,
+  ...IDIOMATIC_COORD_IDENTS,
+  ...IDIOMATIC_COUNT_IDENTS,
+]);
+const COORD_HINT_RE = /\b(?:Math\.|clientX|clientY|pageX|pageY|offsetX|offsetY|width|height|left|top|dx|dy|translate|moveTo|lineTo|rect)\b|\.(?:x|y|z)\b/u;
+const DOM_EVENT_OBJECT_HINT_RE = /\.(?:addEventListener|querySelector|querySelectorAll|getElementById|appendChild|classList|target|currentTarget|preventDefault)\b/u;
+const COUNT_NUMERIC_HINT_RE = /(?:<=|>=|<|>|\+\+|--|\+=|-=|[+\-*/%]=?|===\s*0\b|!==\s*0\b|=\s*[01]\b)|\b(?:Math\.|Number|parseInt|parseFloat|Array)\b/u;
+
+/** Return true if a 1-2 char binding is a standard idiomatic JS name that should NOT trigger
+ * a wasteful Pass-2 repair call. Exact parity with `structural_restorer.py::is_idiomatic_short_binding`. */
+export function isIdiomaticShortBinding(bid, binding = null, cand = null, { unitBindingIds = null } = {}) {
+  if (!isStr(bid) || !IDIOMATIC_SHORT_IDENTS.has(bid)) return false;
+  const rawRenames = isDict(cand) && isDict(own(cand, 'renames')) ? cand.renames : null;
+  if (rawRenames && pyStrip(strOrEmpty(own(rawRenames, bid))) === bid) return true;
+
+  const hint = strOrEmpty(own(dictOr(binding), 'hint'));
+  const idsSet = unitBindingIds instanceof Set ? unitBindingIds : new Set(unitBindingIds || []);
+  const esc = reEscape(bid);
+  const isMemberOrCall = new RegExp(`\\b${esc}\\s*(?:\\.|\\()`, 'u').test(hint);
+
+  if (IDIOMATIC_TWO_CHAR_IDENTS.has(bid)) {
+    const hasRewriteCode = isDict(cand) && isStr(own(cand, 'code')) && Boolean(pyStrip(cand.code));
+    if (hasRewriteCode) return true;
+    if (idsSet.size < 20) return true;
+    return false;
+  }
+
+  if (IDIOMATIC_LOOP_IDENTS.has(bid)) {
+    const loopPat = new RegExp(
+      `\\b${esc}\\s*(?:=\\s*0\\b|<=|>=|<|>|\\+\\+|--|\\+=|-=)|(?:\\+\\+|--)\\s*${esc}\\b|\\[\\s*${esc}\\s*\\]`,
+      'u',
+    );
+    return loopPat.test(hint);
+  }
+
+  if (IDIOMATIC_COORD_IDENTS.has(bid)) {
+    if (idsSet.has('x') && idsSet.has('y') && !DOM_EVENT_OBJECT_HINT_RE.test(hint)) return true;
+    if (!isMemberOrCall) {
+      if (COORD_HINT_RE.test(hint)) return true;
+      if (new RegExp(`\\b${esc}\\s*[+\\-*/]|(?<!\\.)[+\\-*/]\\s*${esc}\\b`, 'u').test(hint)) return true;
+    }
+    return false;
+  }
+
+  if (IDIOMATIC_COUNT_IDENTS.has(bid)) {
+    return !isMemberOrCall && COUNT_NUMERIC_HINT_RE.test(hint);
+  }
+
+  return false;
+}
 const isShortOrMinifiedProp = (name) => isStr(name) && Boolean(name) && name !== 'id' && (pyLen(name) <= 2 || isMinifiedOrObf(name));
 const DOM_PROP_GROUND_RE = /\b(?:textContent|innerText|innerHTML|ariaLabel|placeholder|getAttribute|setAttribute|querySelector|getElementById|createElement|dataset)\b|aria-[a-z-]+/u;
 const CONCRETE_LITERAL_VAL_RE = /^\s*(?:['"`]|-?\d|\b(?:true|false)\b|\[)/;
@@ -1893,6 +1949,7 @@ export class StructuralRestorer {
       }
       const renamableKeys = listOr(own(pack, 'renamable_properties')).filter((p) => isDict(p) && truthy(p.key)).map((p) => p.key);
       const cands = candidates(parsed);
+      const latestCands = D(cands);
       const assessed = D();
       for (const uid of unitIds) put(assessed, uid, await this._assess(byId[uid], originals[uid], cands[uid], { renamableKeys }));
 
@@ -1990,13 +2047,17 @@ export class StructuralRestorer {
           if (!has(renamedOwn, ownName)) missed.push(pyStr(ownName));
         }
         const allowUnusedU = this._unitAllowsUnusedParamRenames(u);
-        for (const b of listOr(own(ids, 'ordered_bindings'))) {
+        const orderedB = listOr(own(ids, 'ordered_bindings')).filter((b) => isDict(b) && truthy(own(b, 'id')));
+        const unitBindingIds = new Set(orderedB.map((b) => strOrEmpty(own(b, 'id'))));
+        const unitCand = own(latestCands, uid);
+        for (const b of orderedB) {
           const bid = strOrEmpty(own(b, 'id'));
           if (!bid) continue;
           if (truthy(own(b, 'protected'))) continue;
           if (truthy(own(b, 'unused')) && !allowUnusedU) continue;
           const isDis = DISAMBIG_RE.test(bid);
           if (isDis || isMinifiedOrObf(bid)) {
+            if (!isDis && isIdiomaticShortBinding(bid, b, unitCand, { unitBindingIds })) continue;
             totalMin += 1;
             if (!has(renamedOwn, bid) && !has(renamedLoc, bid)) {
               missed.push(bid);
@@ -2268,6 +2329,7 @@ export class StructuralRestorer {
         for (const uid of weak) {
           const rcand = own(retryCands, uid);
           if (rcand === null || rcand === undefined) continue;
+          put(latestCands, uid, rcand);
           const prevA = assessed[uid];
           const candsToTry = [rcand];
           if (['proven', 'tested', 'partial', 'names_only'].includes(tierOf(prevA)) && isDict(rcand) && !truthy(own(rcand, 'code'))) {

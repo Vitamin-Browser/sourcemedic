@@ -1023,4 +1023,51 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.ok(!groundRes.code.includes('bareReadGuess'), `ungrounded bare reader must not overwrite grounded pierCode: ${groundRes.code}`);
 }
 
+// 5) Repair-loop hygiene: keeping idiomatic loop/coord bindings causes zero Pass-2 repair calls,
+//    while leaving a real minified binding (`e`) unrenamed still triggers Pass-2 repair.
+{
+  const idiomaticCode = 'function a(e, x, y) { let total = 0; for (let i = 0; i < e.length; i++) { total += e[i] + x + y; } return total; }\nconsole.log(a([1, 2], 3, 4));\n';
+  let keepCalls = 0;
+  const rKeep = new StructuralRestorer({
+    guidedDecoding: false,
+    async sampleJson() {
+      keepCalls += 1;
+      return [{ parsed: { units: { a: { restored_name: 'sumOffset', renames: { e: 'values', x: 'x', y: 'y', i: 'i' } } } }, tokens: 20, prompt_tokens: 20 }];
+    },
+  }, { maxRepairs: 1, maxRevisits: 1, clusterMode: 'rename_manifest' });
+  const keepRes = await rKeep.restoreAsset(idiomaticCode, { filename: 'idiomatic.js' });
+  assert.equal(keepRes.ok, true);
+  assert.equal(keepCalls, 1, 'idiomatic x/y/i must not trigger Pass-2 repair');
+  assert.equal(keepRes.stats.repair_calls, 0);
+
+  let missCalls = 0;
+  const rMiss = new StructuralRestorer({
+    guidedDecoding: false,
+    async sampleJson() {
+      missCalls += 1;
+      if (missCalls === 1) {
+        return [{ parsed: { units: { a: { restored_name: 'sumOffset', renames: { x: 'x', y: 'y', i: 'i' } } } }, tokens: 20, prompt_tokens: 20 }];
+      }
+      return [{ parsed: { units: { a: { restored_name: 'sumOffset', renames: { e: 'values', x: 'x', y: 'y', i: 'i' } } } }, tokens: 20, prompt_tokens: 20 }];
+    },
+  }, { maxRepairs: 1, maxRevisits: 1, clusterMode: 'rename_manifest' });
+  const missRes = await rMiss.restoreAsset(idiomaticCode, { filename: 'miss_e.js' });
+  assert.equal(missRes.ok, true);
+  assert.equal(missCalls, 2, 'omitted real minified binding `e` must still trigger Pass-2 repair');
+  assert.equal(missRes.stats.repair_calls, 1);
+  assert.ok(missRes.code.includes('values'));
+
+  // MapService honors SOURCEMEDIC_CLUSTER_MODE when clusterMode is unset
+  const { MapService } = await import('../src/map_service.mjs');
+  const prevEnv = process.env.SOURCEMEDIC_CLUSTER_MODE;
+  try {
+    process.env.SOURCEMEDIC_CLUSTER_MODE = 'rename_manifest';
+    assert.equal(new MapService({ getClient: () => null }).clusterMode, 'rename_manifest');
+    assert.equal(new MapService({ getClient: () => null, clusterMode: 'rewrite' }).clusterMode, 'rewrite');
+  } finally {
+    if (prevEnv === undefined) delete process.env.SOURCEMEDIC_CLUSTER_MODE;
+    else process.env.SOURCEMEDIC_CLUSTER_MODE = prevEnv;
+  }
+}
+
 console.log('PASS test_structural_restorer_guards.mjs');

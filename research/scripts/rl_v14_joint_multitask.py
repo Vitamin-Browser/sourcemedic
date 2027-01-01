@@ -182,7 +182,18 @@ def _compute_group_advantages(
     return advs, clamped, False
 
 
-def main() -> None:
+def _resolve_arch_sft_kl_coef(kl_coef: float, *, no_kl_on_arch_sft: bool = True, has_ref: bool = False) -> float:
+    """Resolve effective KL penalty coefficient for gold Architect SFT anchor datums.
+
+    By default (`no_kl_on_arch_sft=True`), gold SFT anchor datums are exempt from KL opposition
+    so the reference policy cannot fight gold target tokens with negative token advantages.
+    """
+    if no_kl_on_arch_sft or not has_ref:
+        return 0.0
+    return max(0.0, float(kl_coef))
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--arch-rl", type=Path, default=Path(".local/sourcemedic-architect-v1/train_rl.jsonl"))
     ap.add_argument("--arch-sft-anchor", type=Path, default=None, help="Optional separate JSONL for gold-target Arch SFT anchor (defaults to --arch-rl when unset)")
@@ -198,6 +209,19 @@ def main() -> None:
     ap.add_argument("--group-size", type=int, default=4)
     ap.add_argument("--lr", type=float, default=8.0e-6)
     ap.add_argument("--kl-coef", type=float, default=0.05)
+    ap.add_argument(
+        "--no-kl-on-arch-sft",
+        dest="no_kl_on_arch_sft",
+        action="store_true",
+        default=True,
+        help="Exempt gold Architect SFT anchor datums from KL penalty (default: True)",
+    )
+    ap.add_argument(
+        "--kl-on-arch-sft",
+        dest="no_kl_on_arch_sft",
+        action="store_false",
+        help="Apply --kl-coef penalty to gold Architect SFT anchor datums (disables default exemption)",
+    )
     ap.add_argument("--temperature", type=float, default=0.75)
     ap.add_argument("--arch-temperature", type=float, default=0.40, help="Sampling temperature for Architect rollouts (default: 0.40; Cluster uses --temperature)")
     ap.add_argument("--effort", type=float, default=0.0)
@@ -207,6 +231,8 @@ def main() -> None:
     ap.add_argument("--exact-reward-weight", type=float, default=0.55)
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
     ap.add_argument("--local-cov-weight", type=float, default=0.30, help="Reward weight on local/param rename_coverage (bump to ~0.60 to cure empty_renames)")
+    ap.add_argument("--local-f1-weight", type=float, default=1.35, help="Reward weight on cluster blended_local_f1 (default: 1.35)")
+    ap.add_argument("--prop-f1-weight", type=float, default=1.15, help="Reward weight on cluster blended_prop_f1 (default: 1.15)")
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
     ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
     ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
@@ -231,7 +257,11 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--log-out", type=Path, default=Path(".local/v14-joint-rl.json"))
     ap.add_argument("--consumed-out", type=Path, default=None, help="Optional JSONL path recording the exact rows actually sampled/trained across steps 1..N")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    args = build_arg_parser().parse_args()
 
     if ":free" not in str(args.model):
         raise RuntimeError(f"Refusing non-free model {args.model!r}")
@@ -276,6 +306,9 @@ def main() -> None:
             "arch_sft_rows": len(arch_sft_rows),
             "arch_sft_batch_size": args.arch_sft_batch_size,
             "arch_sft_anchor_weight": round(eff_sft_anchor_weight, 4),
+            "no_kl_on_arch_sft": bool(args.no_kl_on_arch_sft),
+            "local_f1_weight": float(args.local_f1_weight),
+            "prop_f1_weight": float(args.prop_f1_weight),
             "cluster_rows": len(cluster_rows),
             "cluster_prop_rows": sum(1 for r in cluster_rows if _has_props(r)),
         }),
@@ -305,6 +338,8 @@ def main() -> None:
                 soft_reward_weight=args.soft_reward_weight,
                 exact_reward_weight=args.exact_reward_weight,
                 local_cov_weight=args.local_cov_weight,
+                local_f1_weight=args.local_f1_weight,
+                prop_f1_weight=args.prop_f1_weight,
             )["reward"]
             for r in cluster_rows[:4]
         ]
@@ -515,6 +550,7 @@ def main() -> None:
                         "split_too_few_groups:",
                         "unknown_split_unit_id:",
                         "unknown_split_subgroup_id:",
+                        "split_path_traversal:",
                     ))
                 ):
                     pen = max(base_invalid_pen, args.split_invalid_penalty)
@@ -585,6 +621,8 @@ def main() -> None:
                     soft_reward_weight=args.soft_reward_weight,
                     exact_reward_weight=args.exact_reward_weight,
                     local_cov_weight=args.local_cov_weight,
+                    local_f1_weight=args.local_f1_weight,
+                    prop_f1_weight=args.prop_f1_weight,
                 )
                 for txt in raws
             ]
@@ -645,7 +683,7 @@ def main() -> None:
                 lp_fut = sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
                 sft_ref_fut = (
                     ref_sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
-                    if (args.kl_coef > 0.0 and ref_sampler is not None)
+                    if (not args.no_kl_on_arch_sft and args.kl_coef > 0.0 and ref_sampler is not None)
                     else None
                 )
                 arch_sft_items.append((pmi_sft, comp_toks, lp_fut, sft_ref_fut))
@@ -740,19 +778,23 @@ def main() -> None:
                 except Exception:
                     sft_ref_lps = None
             sft_adv = eff_sft_anchor_weight * _arch_len_scale(len(comp_toks))
-            eff_sft_kl_coef = args.kl_coef if sft_ref_lps is not None else 0.0
+            eff_sft_kl_coef = _resolve_arch_sft_kl_coef(
+                args.kl_coef,
+                no_kl_on_arch_sft=args.no_kl_on_arch_sft,
+                has_ref=(sft_ref_lps is not None),
+            )
             d_sft, sft_kl_v = _make_grpo_datum(
                 pmi_sft,
                 comp_toks,
                 cur_lps,
                 sft_adv,
                 types,
-                ref_logprobs=sft_ref_lps,
+                ref_logprobs=(sft_ref_lps if eff_sft_kl_coef > 0.0 else None),
                 kl_coef=eff_sft_kl_coef,
             )
             if d_sft is not None:
                 datums.append(d_sft)
-                if sft_ref_lps is not None and args.kl_coef > 0.0:
+                if eff_sft_kl_coef > 0.0 and sft_ref_lps is not None:
                     kl_vals.append(sft_kl_v)
                 arch_sft_n += 1
                 sft_nll_sum += sum(-lp for lp in cur_lps)

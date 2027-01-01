@@ -436,6 +436,8 @@ def score_cluster_rollout(
     soft_reward_weight: float = 0.50,
     exact_reward_weight: float = 0.45,
     local_cov_weight: float = 0.30,
+    local_f1_weight: float = 1.35,
+    prop_f1_weight: float = 1.15,
 ) -> dict[str, Any]:
     """Compute a dense, verifier-grounded reward in `[-1.0, +2.0]` using production `structural-verify-unit`."""
     parsed, ok = parse_cluster_json(raw_text)
@@ -812,8 +814,8 @@ def score_cluster_rollout(
         1.10 * mean_tier
         + 0.80 * blended_name_f1
         + float(exact_reward_weight) * exact_match_rate
-        + (1.05 * blended_local_f1 + float(local_cov_weight) * mean_local_cov - empty_local_penalty if has_gold_locals else 0.0)
-        + (1.45 * blended_prop_f1 + 0.35 * prop_exact_rate + 0.45 * prop_cov_rate - partial_prop_drop_penalty if has_gold_props else 0.0)
+        + (float(local_f1_weight) * blended_local_f1 + float(local_cov_weight) * mean_local_cov - empty_local_penalty if has_gold_locals else 0.0)
+        + (float(prop_f1_weight) * blended_prop_f1 + 0.35 * prop_exact_rate + 0.45 * prop_cov_rate - partial_prop_drop_penalty if has_gold_props else 0.0)
         + bare_str_prop_bonus
         + 0.15 * clean_rename_rate
         + 0.25 * callee_f1
@@ -1245,6 +1247,9 @@ def run_tinker_grpo(args: argparse.Namespace, rows: list[dict[str, Any]]) -> Non
                     return_assessments=args.enable_fixup,
                     soft_reward_weight=float(getattr(args, "soft_reward_weight", 0.50)),
                     exact_reward_weight=float(getattr(args, "exact_reward_weight", 0.45)),
+                    local_cov_weight=float(getattr(args, "local_cov_weight", 0.30)),
+                    local_f1_weight=float(getattr(args, "local_f1_weight", 1.35)),
+                    prop_f1_weight=float(getattr(args, "prop_f1_weight", 1.15)),
                 )
                 for txt in raws
             ]
@@ -1464,6 +1469,9 @@ def main() -> None:
     ap.add_argument("--context-dropout", type=float, default=0.0, help="Stochastic upstream symbol/property hint dropout prob during RL rollouts")
     ap.add_argument("--soft-reward-weight", type=float, default=0.50, help="Weight of softIdentF1 vs strict identF1 in semantic reward blend")
     ap.add_argument("--exact-reward-weight", type=float, default=0.45, help="Weight of exact_match_rate in RL reward")
+    ap.add_argument("--local-cov-weight", type=float, default=0.30, help="Weight of local/param rename_coverage in RL reward")
+    ap.add_argument("--local-f1-weight", type=float, default=1.35, help="Weight of blended_local_f1 in RL reward (default: 1.35)")
+    ap.add_argument("--prop-f1-weight", type=float, default=1.15, help="Weight of blended_prop_f1 in RL reward (default: 1.15)")
     ap.add_argument("--static-only", action="store_true", help="Disable Bubblewrap differential `tested` tier during scoring (faster)")
     ap.add_argument("--score-targets", action="store_true", help="Self-check 5-tier reward scorer on ground-truth targets (0 model calls)")
     ap.add_argument("--dry-run", action="store_true", help="Audit dataset & curriculum setup without network calls")
@@ -1484,7 +1492,17 @@ def main() -> None:
         tier_totals: dict[str, int] = {}
         weak_total = 0
         for row in subset:
-            sc = score_cluster_rollout(row["assistant_target"], row, rpc=rpc, allow_tested=args.allow_tested)
+            sc = score_cluster_rollout(
+                row["assistant_target"],
+                row,
+                rpc=rpc,
+                allow_tested=args.allow_tested,
+                soft_reward_weight=args.soft_reward_weight,
+                exact_reward_weight=args.exact_reward_weight,
+                local_cov_weight=args.local_cov_weight,
+                local_f1_weight=args.local_f1_weight,
+                prop_f1_weight=args.prop_f1_weight,
+            )
             rewards.append(sc["reward"])
             weak_total += len(sc.get("weak_units") or [])
             for k, v in (sc.get("tiers") or {}).items():

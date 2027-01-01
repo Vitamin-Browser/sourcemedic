@@ -281,12 +281,12 @@ class MapService:
         indexes: list[dict[str, Any]] | None = None,
         index_dir: str = "",
         index_read_only: set[str] | None = None,
-        cluster_mode: str = "auto",
+        cluster_mode: str | None = None,
     ) -> None:
         self.get_client = get_client
         self.mock_mode = bool(mock_mode)
         self.max_tokens = int(max_tokens)
-        self.cluster_mode = str(cluster_mode or "auto")
+        self._cluster_mode: str | None = str(cluster_mode).strip().lower() if cluster_mode else None
         self.provenance = dict(provenance or {})
         self.isolation: dict[str, Any] = dict(isolation or {"available": None, "error": "not_checked"})
         # Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.
@@ -295,6 +295,15 @@ class MapService:
         # publish to (the gateway picks them per account: `public`, `shared`, a tenant's own).
         self.index_dir = str(index_dir or "")
         self.index_read_only = set(index_read_only or {"public"})
+
+    @property
+    def cluster_mode(self) -> str:
+        raw = str(self._cluster_mode or os.environ.get("SOURCEMEDIC_CLUSTER_MODE") or "auto").strip().lower()
+        return raw if raw in ("auto", "rewrite", "rename_manifest") else "auto"
+
+    @cluster_mode.setter
+    def cluster_mode(self, value: str | None) -> None:
+        self._cluster_mode = str(value).strip().lower() if value else None
 
     def indexes_for(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         """The configured resolvers, plus the hosted namespaces the request names."""

@@ -332,12 +332,12 @@ const latency = (t0) => pyFloat(pyRound(now() - t0, 2));
 export class MapService {
   constructor({
     getClient, mockMode = false, maxTokens = 4096, provenance = null, isolation = null, indexes = null, indexDir = '',
-    indexReadOnly = null, clusterMode = 'auto', rpc = null, resolveIndexes = null,
+    indexReadOnly = null, clusterMode = null, rpc = null, resolveIndexes = null,
   } = {}) {
     this.getClient = getClient;
     this.mockMode = Boolean(mockMode);
     this.maxTokens = pyInt(maxTokens);
-    this.clusterMode = String(or(clusterMode, 'auto'));
+    this._clusterMode = clusterMode ? String(clusterMode).trim().toLowerCase() : null;
     this.provenance = { ...(provenance || {}) };
     this.isolation = { ...(isolation || { available: null, error: 'not_checked' }) };
     // Resolvers of known units (library indexes, recovery caches): see `StructuralRestorer`.
@@ -348,6 +348,15 @@ export class MapService {
     this.rpc = rpc;
     // Optional custom resolver factory `(indexSpec, body) => resolver[]` (e.g. Cloudflare D1 unit index).
     this.resolveIndexes = typeof resolveIndexes === 'function' ? resolveIndexes : null;
+  }
+
+  get clusterMode() {
+    const raw = String(this._clusterMode || process.env.SOURCEMEDIC_CLUSTER_MODE || 'auto').trim().toLowerCase();
+    return ['auto', 'rewrite', 'rename_manifest'].includes(raw) ? raw : 'auto';
+  }
+
+  set clusterMode(value) {
+    this._clusterMode = value ? String(value).trim().toLowerCase() : null;
   }
 
   _rpc(rpc) {

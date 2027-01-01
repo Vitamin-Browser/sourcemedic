@@ -1159,6 +1159,95 @@ class StructuralRestorerGuardsTest(unittest.TestCase):
         self.assertIn("pierCode", ground_res["code"])
         self.assertNotIn("bareReadGuess", ground_res["code"])
 
+    def test_idiomatic_short_binding_repair_hygiene_and_parity(self):
+        from map_service import MapService
+        from structural_restorer import is_idiomatic_short_binding
+
+        # 1. Pure predicate checks + Python/Node parity
+        cases = [
+            # Real minified bindings MUST NOT be exempted
+            ("e", {"id": "e", "hint": "e.target"}, {"renames": {"e": "e"}}, ["e"], False),
+            ("t", {"id": "t", "hint": "t + 1"}, {"renames": {"t": "t"}}, ["t"], False),
+            ("r", {"id": "r", "hint": "r.length"}, {"code": "function f(r){return r.length;}"}, ["r"], False),
+            ("i_1", {"id": "i_1", "hint": "i_1 = 0"}, {"renames": {"i_1": "i_1"}}, ["i_1"], False),
+            # Terser-mangled `i` / `n` used as objects MUST NOT be exempted unless explicitly kept in manifest
+            ("i", {"id": "i", "hint": "i.appendChild(node)"}, {"code": "function f(i){i.appendChild(node);}"}, ["i"], False),
+            ("n", {"id": "n", "hint": "n.title"}, {"code": "function f(n){return n.title;}"}, ["n"], False),
+            # Explicit keep in rename_manifest exempts idiomatic bindings
+            ("i", {"id": "i", "hint": "i.title"}, {"renames": {"i": "i"}}, ["i"], True),
+            ("n", {"id": "n", "hint": "n + 1"}, {"renames": {"n": "n"}}, ["n"], True),
+            # Standard loop / coord / count / 2-char idiomatic bindings are exempted
+            ("i", {"id": "i", "hint": "i = 0"}, {"code": "function f(arr){for(let i=0;i<arr.length;i++) arr[i]=0;}"}, ["arr", "i"], True),
+            ("j", {"id": "j", "hint": "j++"}, {"code": "function f(){let j=0;j++;}"}, ["j"], True),
+            ("x", {"id": "x", "hint": "Math.hypot(x, y)"}, {"code": "function dist(x,y){return Math.hypot(x,y);}"}, ["x", "y"], True),
+            ("y", {"id": "y", "hint": "y * 2"}, {"code": "function dist(x,y){return x + y * 2;}"}, ["x", "y"], True),
+            ("n", {"id": "n", "hint": "n <= 1"}, {"code": "function fact(n){return n<=1?1:n;}"}, ["n"], True),
+            ("id", {"id": "id", "hint": "map.get(id)"}, {"renames": {"e": "entry"}}, ["id", "e"], True),
+            ("el", {"id": "el", "hint": "el.textContent"}, {"renames": {}}, ["el"], True),
+            ("dx", {"id": "dx", "hint": "x + dx"}, {"renames": {}}, ["dx"], True),
+            # Giant >20-binding Terser scope does NOT blindly exempt omitted 2-char names unless kept
+            ("el", {"id": "el", "hint": "el.foo"}, {"renames": {"a0": "alpha"}}, [f"a{k}" for k in range(20)] + ["el"], False),
+            ("el", {"id": "el", "hint": "el.foo"}, {"renames": {"el": "el"}}, [f"a{k}" for k in range(20)] + ["el"], True),
+        ]
+        py_results = [
+            is_idiomatic_short_binding(bid, b, cand, unit_binding_ids=set(uids))
+            for bid, b, cand, uids, _exp in cases
+        ]
+        expected = [exp for *_rest, exp in cases]
+        self.assertEqual(py_results, expected)
+
+        node_script = """
+        import { isIdiomaticShortBinding } from './src/structural_restorer.mjs';
+        const cases = JSON.parse(process.argv[1]);
+        const out = cases.map(([bid, b, cand, uids]) => isIdiomaticShortBinding(bid, b, cand, { unitBindingIds: new Set(uids) }));
+        process.stdout.write(JSON.stringify(out));
+        """
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_script, json.dumps([[bid, b, cand, uids] for bid, b, cand, uids, _ in cases])],
+            cwd=str(SERVICE_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(py_results, json.loads(proc.stdout))
+
+        # 2. End-to-end: keeping idiomatic loop/coord/id bindings causes ZERO Pass-2 repair calls,
+        # while omitting a real minified binding (`e`) still triggers Pass-2 repair!
+        code_idiomatic = "function a(e, x, y) { let total = 0; for (let i = 0; i < e.length; i++) { total += e[i] + x + y; } return total; }\nconsole.log(a([1, 2], 3, 4));\n"
+        c_keep = StubClient(lambda kw: [{
+            "parsed": {"units": {"a": {"restored_name": "sumOffset", "renames": {"e": "values", "x": "x", "y": "y", "i": "i"}}}},
+            "tokens": 20, "prompt_tokens": 20,
+        }])
+        r_keep = StructuralRestorer(c_keep, max_repairs=1, max_revisits=1, cluster_mode="rename_manifest")
+        res_keep = r_keep.restore_asset(code_idiomatic, filename="idiomatic.js")
+        self.assertTrue(res_keep["ok"])
+        self.assertEqual(len(c_keep.calls), 1, "idiomatic x/y/i must not trigger wasteful Pass-2 repair")
+        self.assertEqual(res_keep["stats"]["repair_calls"], 0)
+
+        # Now omit real minified `e` -> MUST trigger Pass-2 repair!
+        miss_calls = 0
+
+        def miss_e_handler(kw):
+            nonlocal miss_calls
+            miss_calls += 1
+            if miss_calls == 1:
+                return [{"parsed": {"units": {"a": {"restored_name": "sumOffset", "renames": {"x": "x", "y": "y", "i": "i"}}}}, "tokens": 20, "prompt_tokens": 20}]
+            return [{"parsed": {"units": {"a": {"restored_name": "sumOffset", "renames": {"e": "values", "x": "x", "y": "y", "i": "i"}}}}, "tokens": 20, "prompt_tokens": 20}]
+
+        r_miss = StructuralRestorer(StubClient(miss_e_handler), max_repairs=1, max_revisits=1, cluster_mode="rename_manifest")
+        res_miss = r_miss.restore_asset(code_idiomatic, filename="miss_e.js")
+        self.assertTrue(res_miss["ok"])
+        self.assertEqual(miss_calls, 2, "real minified binding `e` must still trigger Pass-2 repair")
+        self.assertEqual(res_miss["stats"]["repair_calls"], 1)
+        self.assertIn("values", res_miss["code"])
+
+        # 3. MapService respects SOURCEMEDIC_CLUSTER_MODE when cluster_mode is not pinned
+        with mock.patch.dict(os.environ, {"SOURCEMEDIC_CLUSTER_MODE": "rename_manifest"}):
+            ms_env = MapService(get_client=lambda: None)
+            self.assertEqual(ms_env.cluster_mode, "rename_manifest")
+            ms_pin = MapService(get_client=lambda: None, cluster_mode="rewrite")
+            self.assertEqual(ms_pin.cluster_mode, "rewrite")
+
 
 if __name__ == "__main__":
     unittest.main()
