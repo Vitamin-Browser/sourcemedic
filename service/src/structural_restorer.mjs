@@ -59,7 +59,7 @@ const symbolPattern = (sym) => new RegExp(`(?<![A-Za-z0-9_$])${reEscape(sym)}(?!
 
 /** The `structural-prepare` request for an asset. Training data is built from the same request. */
 export function prepareRequest(code, {
-  filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, maxClusterUnits = 4, maxClusterChars = 3500,
+  filename = 'app.js', page = null, screenshotPath = null, screenshotDataUrl = null, maxClusterUnits = 8, maxClusterChars = 3500,
 } = {}) {
   const p = dictOr(page);
   const html = strOrEmpty(own(p, 'html'));
@@ -219,6 +219,41 @@ const DISAMBIG_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]{0,2}_[0-9]+$/u;
 const MINIFIED_RE = /^(?:[a-zA-Z_$][a-zA-Z0-9_$]?|_0x[0-9a-f]{3,}|[$_][A-Za-z0-9]{0,2}\$?|[a-z0-9_]+_0x[0-9a-f]{3,}|__(?:globalObject|String|Array|Buffer|Uint8Array|TextDecoder))$/iu;
 const JSCONFUSER_GIBBERISH_RE = /^(?=.{5,10}$)(?=.*[A-Z])(?=.*[a-z])(?:(?=.*[0-9])(?:[A-Za-z0-9_]*[0-9][A-Z]|[A-Za-z0-9_]*[A-Z][0-9]|[A-Z][a-z][0-9])|(?:[A-Za-z_]*[A-Z][a-z][A-Z][a-z][A-Z]|[A-Za-z_]*[a-z][A-Z][a-z][A-Z][A-Z]))/u;
 const isMinifiedOrObf = (name) => MINIFIED_RE.test(name) || JSCONFUSER_GIBBERISH_RE.test(name);
+const isShortOrMinifiedProp = (name) => isStr(name) && Boolean(name) && name !== 'id' && (pyLen(name) <= 2 || isMinifiedOrObf(name));
+const DOM_PROP_GROUND_RE = /\b(?:textContent|innerText|innerHTML|ariaLabel|placeholder|getAttribute|setAttribute|querySelector|getElementById|createElement|dataset)\b|aria-[a-z-]+/u;
+const CONCRETE_LITERAL_VAL_RE = /^\s*(?:['"`]|-?\d|\b(?:true|false)\b|\[)/;
+
+function scorePropClusterGrounding(pack, units, unitSpans, origK, uOccs, finfo) {
+  const keyPat = new RegExp(`(?:^|[{,\\s])${reEscape(origK)}\\s*:\\s*([^,}\\n]{1,48})`, 'm');
+  const touchUnits = truthy(uOccs)
+    ? listOr(units).filter((u) => has(uOccs, u.unit_id))
+    : listOr(units);
+  let hasConcreteObjLit = false;
+  let hasAnyObjLit = false;
+  let hasDomGround = listOr(own(pack, 'dom_event_triggers')).length > 0;
+  let hasExportOrAlias = truthy(own(finfo, 'alias_hint'));
+  for (const u of touchUnits) {
+    const code = strOrEmpty(or(own(dictOr(own(unitSpans, u.unit_id)), 'code'), own(u, 'code')));
+    if (code) {
+      const m = keyPat.exec(code);
+      if (m) {
+        hasAnyObjLit = true;
+        if (CONCRETE_LITERAL_VAL_RE.test(m[1] || '')) hasConcreteObjLit = true;
+      }
+      if (!hasDomGround && DOM_PROP_GROUND_RE.test(code)) hasDomGround = true;
+    }
+    if (!hasDomGround && (listOr(own(u, 'dom_event_triggers')).length > 0 || listOr(own(u, 'inherited_dom_triggers')).length > 0)) {
+      hasDomGround = true;
+    }
+    if (!hasExportOrAlias && listOr(own(u, 'exports')).length > 0) hasExportOrAlias = true;
+  }
+  let score = 0;
+  if (hasConcreteObjLit) score += 4;
+  else if (hasAnyObjLit) score += 2;
+  if (hasDomGround) score += 2;
+  if (hasExportOrAlias) score += 1;
+  return score;
+}
 
 const WEBPACK_RUNTIME_GUARD_RES = [
   /\b(?:__webpack_require__|__webpack_modules__|__webpack_module_cache__|__webpack_exports__|webpackChunk[A-Za-z0-9_$]*)\b/,
@@ -316,7 +351,7 @@ export class StructuralRestorer {
    * files, recovery caches, remote index services. A spec with `publish: true` receives the units
    * this restorer proves or tests. */
   constructor(client, {
-    rpcPool = null, maxTokens = 8192, maxClusterUnits = 4, maxClusterChars = 3500, maxRevisits = 2, maxRepairs = 1,
+    rpcPool = null, maxTokens = 8192, maxClusterUnits = 8, maxClusterChars = 3500, maxRevisits = 2, maxRepairs = 1,
     allowTested = true, temperature = 0.0, indexes = null, clusterMode = null,
   } = {}) {
     this.client = client;
@@ -1518,6 +1553,10 @@ export class StructuralRestorer {
     const knownPropNames = D(dictOr(externalPropNames));
     const knownPropRank = D();
     const knownPropSites = D();
+    const knownPropGrounding = D();
+    const knownPropCluster = D();
+    const knownPropWave = D();
+    let wavesDone = 0;
     for (const k of Object.keys(knownPropNames)) knownPropRank[k] = 3;
     const familyInfo = D();
     for (const f of [...listOr(own(prep, 'renamable_property_families')), ...listOr(externalPropFamilies)]) {
@@ -1674,6 +1713,10 @@ export class StructuralRestorer {
         if (rank >= (has(knownPropRank, orig) ? knownPropRank[orig] : -1)) {
           put(knownPropNames, orig, nw);
           put(knownPropRank, orig, rank);
+          if (wavesDone > 0) {
+            put(knownPropCluster, orig, cid);
+            put(knownPropWave, orig, wavesDone);
+          }
         }
         // Propagate inline rewrite property renames to linked copy-through peer families of the same mangled key.
         for (const [fid, finfo] of Object.entries(familyInfo)) {
@@ -1966,11 +2009,14 @@ export class StructuralRestorer {
       };
 
       // Repair: units whose rewrite was not kept OR that left minified / `_1` disambiguated bindings
-      // untouched OR clusters that left safe `renamable_properties` unnamed/colliding get targeted
-      // feedback and one more try. In unified `auto` mode, weak units repair via `rename_manifest`
-      // seeded with accurate Pass-1 names.
+      // untouched OR clusters that left safe `renamable_properties` unnamed/colliding/still-minified
+      // get targeted feedback and one more try. In unified `auto` mode, weak units repair via
+      // `rename_manifest` seeded with accurate Pass-1 names.
       let history = [...messages, { role: 'assistant', content: sample.raw }];
-      const takenProps = new Set(listOr(own(pack, 'taken_prop_names')));
+      const takenProps = new Set([
+        ...listOr(own(pack, 'taken_prop_names')),
+        ...listOr(own(prep, 'taken_prop_names')),
+      ]);
       const packProps = listOr(own(pack, 'renamable_properties')).filter((p) => isDict(p) && truthy(own(p, 'family')));
       const maxRepairRounds = this.maxRepairs + (this.maxRepairs >= 1 && this.clusterMode === 'auto' ? 1 : 0);
       for (let round = 0; round < maxRepairRounds; round++) {
@@ -2003,7 +2049,7 @@ export class StructuralRestorer {
             }
           }
         }
-        // Unnamed or taken-colliding safe property families in this cluster.
+        // Unnamed, taken-colliding, intra-cluster duplicate, or still-minified safe property families.
         const curPnames = isDict(own(parsed, 'property_names')) ? parsed.property_names : {};
         const inlineByUid = D();
         for (const uid of unitIds) put(inlineByUid, uid, dictOr(own(assessed[uid], 'prop_proposals')));
@@ -2024,6 +2070,9 @@ export class StructuralRestorer {
         }
         const missingProps = [];
         const collidingProps = [];
+        const shortProps = [];
+        const dupProps = [];
+        const proposedByTarget = new Map();
         if (!isGiantGapPass) {
           for (const prec of packProps) {
             const fid = pyStr(prec.family);
@@ -2032,11 +2081,19 @@ export class StructuralRestorer {
             let pn = isDict(rawPn) ? own(rawPn, 'name') : rawPn;
             pn = isStr(pn) ? pyStrip(pn) : '';
             if (pn && pn !== pkey) {
-              if (takenProps.has(pn)) collidingProps.push([prec, pn]);
+              if (takenProps.has(pn)) {
+                collidingProps.push([prec, pn]);
+              } else if (isShortOrMinifiedProp(pn)) {
+                shortProps.push([prec, pn]);
+              } else {
+                mapSetdefault(proposedByTarget, pn, []).push(prec);
+              }
               continue;
             }
             const uOccs = isDict(own(prec, 'unit_occs')) ? prec.unit_occs : {};
             let badInline = '';
+            let shortInline = '';
+            let goodInline = '';
             let coveredInline = false;
             if (truthy(uOccs)) {
               for (const uid of unitIds) {
@@ -2046,8 +2103,11 @@ export class StructuralRestorer {
                 if (!ipn || ipn === pkey) continue;
                 if (takenProps.has(ipn)) {
                   if (!badInline) badInline = ipn;
+                } else if (isShortOrMinifiedProp(ipn)) {
+                  if (!shortInline) shortInline = ipn;
                 } else if ((famsPerUidKey.get(`${uid}\0${pkey}`) || 0) === 1) {
                   coveredInline = true;
+                  if (!goodInline) goodInline = ipn;
                 }
               }
             } else if (!hasAnyUnitOccs) {
@@ -2057,19 +2117,52 @@ export class StructuralRestorer {
                 if (!ipn || ipn === pkey) continue;
                 if (takenProps.has(ipn)) {
                   if (!badInline) badInline = ipn;
+                } else if (isShortOrMinifiedProp(ipn)) {
+                  if (!shortInline) shortInline = ipn;
                 } else if ((keyFamCount.get(pkey) || 0) === 1) {
                   coveredInline = true;
+                  if (!goodInline) goodInline = ipn;
                 }
               }
             }
             if (badInline) {
               collidingProps.push([prec, badInline]);
-            } else if (!has(knownPropNames, fid) && !coveredInline) {
+            } else if (shortInline && !coveredInline) {
+              shortProps.push([prec, shortInline]);
+            } else if (coveredInline) {
+              if (goodInline) mapSetdefault(proposedByTarget, goodInline, []).push(prec);
+            } else if (!has(knownPropNames, fid)) {
               missingProps.push(prec);
             }
           }
+          // Detect intra-cluster duplicate target property names assigned to distinct non-peer families.
+          const arePeerFams = (a, b) => {
+            const fa = pyStr(own(a, 'family'));
+            const fb = pyStr(own(b, 'family'));
+            const ia = own(familyInfo, fa);
+            const ib = own(familyInfo, fb);
+            return own(a, 'peer_family') === fb || own(b, 'peer_family') === fa
+              || own(ia, 'peer_family') === fb || own(ib, 'peer_family') === fa;
+          };
+          for (const [targetName, precs] of proposedByTarget.entries()) {
+            if (precs.length < 2) continue;
+            const distinct = [];
+            for (const pr of precs) {
+              if (!distinct.some((d) => pyStr(d.family) === pyStr(pr.family) || arePeerFams(d, pr))) {
+                distinct.push(pr);
+              }
+            }
+            if (distinct.length >= 2) {
+              const allFids = distinct.map((d) => pyStr(d.family));
+              for (const pr of distinct) {
+                const fid = pyStr(pr.family);
+                const others = allFids.filter((x) => x !== fid);
+                dupProps.push([pr, targetName, others]);
+              }
+            }
+          }
         }
-        const propGap = Boolean(missingProps.length || collidingProps.length);
+        const propGap = Boolean(missingProps.length || collidingProps.length || shortProps.length || dupProps.length);
         if (!weak.length && !propGap) break;
         // When a repair call is already triggered for this cluster, piggyback any sibling proven
         // unit that still has >=1 missed minified binding (additive merge keeps Pass-1 names).
@@ -2085,6 +2178,26 @@ export class StructuralRestorer {
               }
             }
           }
+        }
+        const propFeedbackParts = [];
+        if (missingProps.length) {
+          const linesMp = missingProps.slice(0, 16).map((p) => `- \`${pyStr(p.family)}\` (mangled key \`.${pyStr(own(p, 'key') ?? null)}\`, ${has(p, 'sites') ? pyStr(p.sites) : '1'} sites): \`${pySlice(strOrEmpty(own(p, 'sample')), 0, 90)}\``);
+          propFeedbackParts.push(
+            '### Missing Safe Property Names\n'
+            + 'You left these safe internal property families unnamed. Provide a concise domain camelCase name for EVERY ONE in `property_names`:\n'
+            + linesMp.join('\n'),
+          );
+        }
+        if (shortProps.length) {
+          const linesSp = shortProps.slice(0, 12).map(([p, bad]) => `- \`${pyStr(p.family)}\` (key \`.${pyStr(own(p, 'key') ?? null)}\`): proposed \`${bad}\` is still minified (<=2 chars) — replace with a descriptive camelCase domain property name.`);
+          propFeedbackParts.push('### Still-Minified Property Names (MUST expand)\n' + linesSp.join('\n'));
+        }
+        if (collidingProps.length || dupProps.length) {
+          const linesCp = [
+            ...collidingProps.slice(0, 12).map(([p, bad]) => `- \`${pyStr(p.family)}\` (key \`.${pyStr(own(p, 'key') ?? null)}\`): proposed \`${bad}\` collides with an existing string/property in this file — pick a distinct camelCase synonym (e.g. add a domain qualifier like \`Code\`, \`Amt\`, \`Label\`, \`Val\`, \`Text\`, \`Flag\`).`),
+            ...dupProps.slice(0, 12).map(([p, bad, others]) => `- \`${pyStr(p.family)}\` (key \`.${pyStr(own(p, 'key') ?? null)}\`): proposed \`${bad}\` duplicates property family ${others.map((x) => `\`${x}\``).join(', ')} in this cluster — assign distinct domain camelCase names to each distinct property family.`),
+          ];
+          propFeedbackParts.push('### Colliding Property Names (MUST avoid)\n' + linesCp.join('\n'));
         }
         let retry;
         if (this.clusterMode === 'auto' && (cMode === 'rewrite' || truthy(namingGaps) || propGap)) {
@@ -2123,18 +2236,7 @@ export class StructuralRestorer {
               );
             }
           }
-          if (missingProps.length) {
-            const linesMp = missingProps.slice(0, 16).map((p) => `- \`${pyStr(p.family)}\` (mangled key \`.${pyStr(own(p, 'key') ?? null)}\`, ${has(p, 'sites') ? pyStr(p.sites) : '1'} sites): \`${pySlice(strOrEmpty(own(p, 'sample')), 0, 90)}\``);
-            feedbackParts.push(
-              '### Missing Safe Property Names\n'
-              + 'You left these safe internal property families unnamed. Provide a concise domain camelCase name for EVERY ONE in `property_names`:\n'
-              + linesMp.join('\n'),
-            );
-          }
-          if (collidingProps.length) {
-            const linesCp = collidingProps.slice(0, 12).map(([p, bad]) => `- \`${pyStr(p.family)}\` (key \`.${pyStr(own(p, 'key') ?? null)}\`): proposed \`${bad}\` collides with an existing string/property in this file — pick a distinct camelCase synonym (e.g. add a domain qualifier like \`Code\`, \`Amt\`, \`Label\`, \`Val\`, \`Text\`, \`Flag\`).`);
-            feedbackParts.push('### Colliding Property Names (MUST avoid)\n' + linesCp.join('\n'));
-          }
+          feedbackParts.push(...propFeedbackParts);
           if (feedbackParts.length && repairMsgs.length) {
             const last = repairMsgs[repairMsgs.length - 1];
             repairMsgs[repairMsgs.length - 1] = {
@@ -2148,10 +2250,14 @@ export class StructuralRestorer {
           }
           retry = await this._sample(repairMsgs, targetUids, weakPack, screenshotPath, { mode: 'rename_manifest' });
         } else {
-          const fbList = weak.map((uid) => or(own(assessed[uid], 'feedback'),
-            `### ${pyStr(uid)}\n- Rename all remaining minified bindings: ${(has(namingGaps, uid) ? namingGaps[uid] : []).slice(0, 48).join(', ')}`));
-          history = [...history, { role: 'user', content: buildRepairMessage(fbList, weak) }];
-          retry = await this._sample(history, weak, pack, screenshotPath, { mode: cMode });
+          const targetUids = weak.length ? weak : unitIds.slice(0, 2);
+          const fbList = [
+            ...weak.map((uid) => or(own(assessed[uid], 'feedback'),
+              `### ${pyStr(uid)}\n- Rename all remaining minified bindings: ${(has(namingGaps, uid) ? namingGaps[uid] : []).slice(0, 48).join(', ')}`)),
+            ...propFeedbackParts,
+          ];
+          history = [...history, { role: 'user', content: buildRepairMessage(fbList, targetUids) }];
+          retry = await this._sample(history, targetUids, pack, screenshotPath, { mode: cMode });
           history = [...history, { role: 'assistant', content: retry.raw }];
         }
         localCalls += 1;
@@ -2207,13 +2313,24 @@ export class StructuralRestorer {
         for (const [calleeSym, hinfo] of Object.entries(dictOr(own(retry.parsed, 'callee_hints')))) {
           setdefault(setdefault(parsed, 'callee_hints', {}), calleeSym, hinfo);
         }
+        const repairPropFams = new Set([
+          ...collidingProps.map(([p]) => pyStr(p.family)),
+          ...shortProps.map(([p]) => pyStr(p.family)),
+          ...dupProps.map(([p]) => pyStr(p.family)),
+          ...missingProps.map((p) => pyStr(p.family)),
+        ]);
         for (const [famId, rawPropName] of Object.entries(dictOr(own(retry.parsed, 'property_names')))) {
           const propName = isDict(rawPropName) ? own(rawPropName, 'name') : rawPropName;
           if (isStr(propName) && truthy(pyStrip(propName))) {
             const cleanPn = pyStrip(propName);
             const prevPn = own(dictOr(own(parsed, 'property_names')), famId);
             const prevS = or(isDict(prevPn) ? own(prevPn, 'name') : prevPn, '');
-            if (!truthy(prevS) || (takenProps.has(prevS) && !takenProps.has(cleanPn))) put(setdefault(parsed, 'property_names', {}), famId, cleanPn);
+            const prevNeedsFix = !truthy(prevS)
+              || takenProps.has(prevS)
+              || isShortOrMinifiedProp(prevS)
+              || repairPropFams.has(pyStr(famId));
+            const cleanOk = !takenProps.has(cleanPn) && (!truthy(prevS) || !isShortOrMinifiedProp(cleanPn));
+            if (prevNeedsFix && cleanOk) put(setdefault(parsed, 'property_names', {}), famId, cleanPn);
           }
         }
       }
@@ -2233,16 +2350,19 @@ export class StructuralRestorer {
       };
     };
 
-    const waveWidth = clusters.length > 6 ? 6 : 3;
-    let wavesDone = 0;
+    const baseWaveWidth = clusters.length > 6 ? 6 : 3;
     const unitWaveIndex = D();
     while (dirty.size) {
       if (wavesDone > 0 && budgetS > 0 && (now() - assetStarted) >= budgetS) {
         inc(stats, 'budget_cutoff');
         break;
       }
+      // Harness-13: Anchor-first Wave 1 for small multi-cluster bundles (<= 4 clusters).
+      // Run the highest-priority anchor cluster alone on Wave 1 so verified names, `callee_hints`,
+      // `type_names`, and `knownPropNames` propagate before remaining clusters run.
+      const waveWidth = (clusters.length <= 4 && wavesDone === 0) ? 1 : baseWaveWidth;
       wavesDone += 1;
-      // Pop up to `wave_width` highest-priority dirty clusters and sample/verify them concurrently,
+      // Pop up to `waveWidth` highest-priority dirty clusters and sample/verify them concurrently,
       // then merge their verified discoveries in deterministic priority order.
       const waveItems = [];
       while (dirty.size && waveItems.length < waveWidth) {
@@ -2297,7 +2417,10 @@ export class StructuralRestorer {
           }
         }
 
-        const resTakenProps = new Set(listOr(or(own(pack, 'taken_prop_names'), own(prep, 'taken_prop_names'))));
+        const resTakenProps = new Set([
+          ...listOr(own(pack, 'taken_prop_names')),
+          ...listOr(own(prep, 'taken_prop_names')),
+        ]);
         const packPropSites = new Map();
         for (const p of listOr(own(pack, 'renamable_properties'))) {
           if (isDict(p) && truthy(own(p, 'family'))) packPropSites.set(pyStr(p.family), pyInt(or(own(p, 'sites'), 0)));
@@ -2324,8 +2447,20 @@ export class StructuralRestorer {
           }
           const prevRank = has(knownPropRank, fidS) ? knownPropRank[fidS] : 0;
           const prevSites = has(knownPropSites, fidS) ? knownPropSites[fidS] : -1;
-          if (prevRank >= 5 && clusterSites < prevSites) continue;
-          put(knownPropSites, fidS, Math.max(prevSites, clusterSites));
+          const prevGround = has(knownPropGrounding, fidS) ? knownPropGrounding[fidS] : -1;
+          const prevName = has(knownPropNames, fidS) ? knownPropNames[fidS] : '';
+          const clusterGround = scorePropClusterGrounding(pack, units, unitSpans, origK, uOccs, finfo);
+          const prevIsMin = isShortOrMinifiedProp(prevName);
+          const curIsMin = isShortOrMinifiedProp(pname);
+          if (prevRank >= 5) {
+            if (!prevIsMin && curIsMin) continue;
+            if (!prevIsMin || curIsMin) {
+              if (clusterGround < prevGround) continue;
+              if (clusterGround === prevGround && clusterSites < prevSites) continue;
+            }
+          }
+          put(knownPropGrounding, fidS, Math.max(prevGround, clusterGround));
+          put(knownPropSites, fidS, (clusterGround > prevGround || (prevIsMin && !curIsMin)) ? clusterSites : Math.max(prevSites, clusterSites));
           if (truthy(uOccs)) {
             for (const [fUid, occs] of Object.entries(uOccs)) {
               put(propertyRenames, `fam|${fid}|${fUid}|${pyStr(origK)}`, { from: origK, to: pname, rank: 5, unit: fUid, family: fidS, key_occs: occs });
@@ -2335,6 +2470,8 @@ export class StructuralRestorer {
           }
           put(knownPropNames, fidS, pname);
           put(knownPropRank, fidS, 5);
+          put(knownPropCluster, fidS, cid);
+          put(knownPropWave, fidS, wavesDone);
           // Propagate consistent naming across linked copy-through peer families at rank 2 (a direct
           // rank-3 proposal on the peer still takes precedence).
           for (const [otherFid, otherInfo] of Object.entries(familyInfo)) {
@@ -2424,12 +2561,16 @@ export class StructuralRestorer {
     // clusters with restored caller context, accepting updates only when the tier holds or improves
     // and naming becomes more specific.
     const enableTdRefine = !['0', 'false', 'no'].includes(pyStrip(process.env.SOURCEMEDIC_TOP_DOWN_REFINE ?? '1').toLowerCase());
-    const hasDecodedProps = len(knownPropNames) >= 3;
-    if (enableTdRefine && (wavesDone >= 2 || hasDecodedProps) && (budgetS <= 0 || (now() - assetStarted) < budgetS * 0.80)) {
+    const hasCrossClusterDecodedProps = clusters.length > 1 && len(knownPropNames) >= 1 && Object.keys(knownPropCluster).length >= 1;
+    const hasDecodedProps = len(knownPropNames) >= 3 || hasCrossClusterDecodedProps;
+    if (enableTdRefine && (wavesDone >= 2 || hasDecodedProps || clusters.length >= 2) && (budgetS <= 0 || (now() - assetStarted) < budgetS * 0.80)) {
       const refineCands = [];
       for (const [cid, pk] of Object.entries(packsByCid)) {
         const pkUnits = listOr(own(pk, 'units'));
         if (!pkUnits.length) continue;
+        const pkPropFids = listOr(own(pk, 'renamable_properties'))
+          .map((p) => pyStr(own(p, 'family')))
+          .filter(Boolean);
         const unitCallersMap = D();
         let score = 0;
         for (const u of pkUnits) {
@@ -2439,18 +2580,32 @@ export class StructuralRestorer {
           const curTier = tierOf(or(own(unitResults, uid), {}));
           const isWeakName = pyLen(curName) <= 2 || GENERIC_UNIT_NAMES.has(curName.toLowerCase()) || ['names_only', 'original'].includes(curTier);
           if (!isWeakName) continue;
+          const hasCrossPropsForUnit = clusters.length > 1 && len(knownPropNames) >= 1 && (
+            pkPropFids.some((fid) => has(knownPropNames, fid) && (
+              (has(knownPropCluster, fid) && knownPropCluster[fid] !== cid)
+              || ((has(knownPropWave, fid) ? knownPropWave[fid] : 0) > uWave)
+            ))
+            || Object.keys(knownPropNames).some((k) => (
+              (has(knownPropCluster, k) && knownPropCluster[k] !== cid)
+              || ((has(knownPropWave, k) ? knownPropWave[k] : 0) > uWave)
+            ))
+          );
           const laterCallers = [];
           for (const callerUid of callersOfUid.get(uid) || []) {
-            if ((has(unitWaveIndex, callerUid) ? unitWaveIndex[callerUid] : 0) <= uWave) continue;
+            const callerCid = own(uidToCid, callerUid);
+            const callerWave = has(unitWaveIndex, callerUid) ? unitWaveIndex[callerUid] : 0;
+            const unseenCaller = callerWave > uWave
+              || (truthy(callerCid) && callerCid !== cid && (callerWave >= uWave || hasCrossPropsForUnit));
+            if (!unseenCaller) continue;
             const cname = strOrEmpty(own(dictOr(own(unitKnown, callerUid)), 'restored_name'));
             if (pyLen(cname) >= 4 && !GENERIC_UNIT_NAMES.has(cname.toLowerCase()) && !laterCallers.includes(cname)) laterCallers.push(cname);
           }
           if (laterCallers.length) {
             put(unitCallersMap, uid, laterCallers.slice(0, 5));
-            score += laterCallers.length + (['names_only', 'original'].includes(curTier) ? 2 : 1);
-          } else if (hasDecodedProps && truthy(own(pk, 'renamable_properties'))) {
+            score += laterCallers.length + (['names_only', 'original'].includes(curTier) ? 2 : 1) + (hasCrossPropsForUnit ? 1 : 0);
+          } else if (hasCrossPropsForUnit || (hasDecodedProps && truthy(own(pk, 'renamable_properties')))) {
             // Property-informed refinement: revisit weak/generic units now that mangled object
-            // properties are decoded.
+            // properties are decoded across waves/clusters.
             put(unitCallersMap, uid, []);
             score += 2;
           }

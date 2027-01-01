@@ -1437,6 +1437,12 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     _originIds: [...new Set([m.id, ...(Array.isArray(m._originIds) ? m._originIds : [])])],
     ...(Array.isArray(m.slots) ? { slots: [...m.slots] } : {}),
   }]));
+  const pickDisambiguator = (mod) => (
+    (Array.isArray(mod?.exports) && mod.exports.find((e) => typeof e === 'string' && e.length >= 3 && e !== 'default'))
+    || (Array.isArray(mod?.domTriggers) && mod.domTriggers[0])
+    || ''
+  );
+
   // Determine which modules will be renamed, dropped via merge, or replaced via valid >=2-group split
   // so we can pre-seed `usedPaths` with all surviving untouched module paths (preventing collisions
   // when a split child or rename proposes a path already owned by an untouched module).
@@ -1446,7 +1452,9 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
   for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
     if (sp && typeof sp === 'object' && typeof sp.mod_id === 'string' && Array.isArray(sp.groups) && sp.groups.length === 1) {
       const grp = sp.groups[0];
-      if (grp && typeof grp.path === 'string' && grp.path.trim() && !effectiveRename[sp.mod_id]) {
+      const existing = effectiveRename[sp.mod_id];
+      const hasExistingPath = Boolean(existing && typeof existing === 'object' && typeof existing.path === 'string' && existing.path.trim());
+      if (grp && typeof grp.path === 'string' && grp.path.trim() && !hasExistingPath) {
         effectiveRename[sp.mod_id] = {
           path: grp.path,
           ...(typeof grp.summary === 'string' && grp.summary.trim() ? { summary: grp.summary } : {}),
@@ -1455,42 +1463,90 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     }
   }
   const renamedIds = new Set(Object.keys(effectiveRename));
-  const droppedIds = new Set(
-    (Array.isArray(plan.merge) ? plan.merge : [])
-      .filter((pair) => Array.isArray(pair) && pair.length === 2 && pair[0] !== pair[1])
-      .map((pair) => pair[1]),
-  );
+  const droppedIds = new Set();
+  {
+    const simRedirect = new Map();
+    const simResolve = (id) => {
+      let cur = id;
+      const seen = new Set();
+      while (simRedirect.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = simRedirect.get(cur);
+      }
+      return cur;
+    };
+    for (const pair of (Array.isArray(plan.merge) ? plan.merge : [])) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const kId = simResolve(pair[0]);
+      const dId = simResolve(pair[1]);
+      const km = byId.get(kId);
+      const dm = byId.get(dId);
+      if (!km || !dm || km === dm || km.library || dm.library) continue;
+      droppedIds.add(dId);
+      simRedirect.set(dId, kId);
+    }
+  }
   const validSplitIds = new Set(
     (Array.isArray(plan.split) ? plan.split : [])
       .filter((sp) => sp && typeof sp === 'object' && Array.isArray(sp.groups) && sp.groups.length >= 2)
       .map((sp) => sp.mod_id),
   );
+  // Pre-seed `usedPaths` with all surviving untouched/library module paths.
   for (const mod of byId.values()) {
     if (mod.library || (!renamedIds.has(mod.id) && !droppedIds.has(mod.id) && !validSplitIds.has(mod.id))) {
       if (mod.path) usedPaths.add(sanitizeModulePath(mod.path, { ext }));
     }
   }
+  // Collect explicit target paths of valid split groups so duplicate-rename disambiguation never
+  // steals a split child's explicitly requested path.
+  const splitTargetPaths = new Set();
+  for (const sp of (Array.isArray(plan.split) ? plan.split : [])) {
+    if (!sp || typeof sp !== 'object' || !Array.isArray(sp.groups) || sp.groups.length < 2) continue;
+    for (const grp of sp.groups) {
+      if (grp && typeof grp.path === 'string' && grp.path.trim()) {
+        splitTargetPaths.add(sanitizeModulePath(grp.path, { ext, bundleStem, usedPaths: null }));
+      }
+    }
+  }
+  // Two-pass rename path assignment:
+  //   Pass 1: non-colliding surviving renames claim their exact requested path immediately (and
+  //           dropped-merge / valid-split sources assign without burning `usedPaths`).
+  //   Pass 2: only colliding duplicate renames are disambiguated, avoiding both `usedPaths` AND
+  //           explicit split target paths so disambiguation never steals an unrelated module's path.
+  const collidingRenames = [];
   for (const [mid, info] of Object.entries(effectiveRename)) {
     const mod = byId.get(mid);
     if (!mod || mod.library || !info || typeof info !== 'object') continue;
-    // If this module will be split into >= 2 new modules or dropped via merge below, don't burn
-    // its proposed path in `usedPaths` — otherwise a dropped merge source listed before its target
-    // steals the canonical path and forces the surviving merged module to get a `-2` suffix.
-    if (typeof info.path === 'string' && info.path.trim()) {
-      const disamb = (Array.isArray(mod.exports) && mod.exports.find((e) => typeof e === 'string' && e.length >= 3 && e !== 'default'))
-        || (Array.isArray(mod.domTriggers) && mod.domTriggers[0])
-        || '';
-      mod.path = sanitizeModulePath(info.path, {
-        ext,
-        bundleStem,
-        fallbackName: mid,
-        usedPaths: (validSplitIds.has(mid) || droppedIds.has(mid)) ? null : usedPaths,
-        disambiguator: disamb,
-      });
-    }
     if (typeof info.summary === 'string' && info.summary.trim()) {
       mod.summary = info.summary.trim().slice(0, 200);
     }
+    if (typeof info.path === 'string' && info.path.trim()) {
+      const basePath = sanitizeModulePath(info.path, {
+        ext,
+        bundleStem,
+        fallbackName: mid,
+        usedPaths: null,
+      });
+      if (validSplitIds.has(mid) || droppedIds.has(mid)) {
+        mod.path = basePath;
+      } else if (!usedPaths.has(basePath)) {
+        mod.path = basePath;
+        usedPaths.add(basePath);
+      } else {
+        collidingRenames.push([mid, mod, info]);
+      }
+    }
+  }
+  for (const [mid, mod, info] of collidingRenames) {
+    const guardUsed = new Set([...usedPaths, ...splitTargetPaths]);
+    mod.path = sanitizeModulePath(info.path, {
+      ext,
+      bundleStem,
+      fallbackName: mid,
+      usedPaths: guardUsed,
+      disambiguator: pickDisambiguator(mod),
+    });
+    usedPaths.add(mod.path);
   }
   const redirect = new Map();
   const resolveId = (id) => {
@@ -1548,7 +1604,7 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
     if (!orig || orig.library) continue;
     const origSet = new Set(orig.unitIds);
     const assigned = new Set();
-    const newMods = [];
+    const materialized = [];
     for (let gIdx = 0; gIdx < sp.groups.length; gIdx++) {
       const grp = sp.groups[gIdx];
       const expanded = [];
@@ -1567,32 +1623,60 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
         }
       }
       if (!uids.length) continue;
-      const uidSet = new Set(uids);
-      const grpSlots = Array.isArray(orig.slots) ? orig.slots.filter((s) => uidSet.has(s?.unitId)) : undefined;
-      const grpSampleUnits = Array.isArray(orig.sampleUnits) ? orig.sampleUnits.filter((s) => uidSet.has(s?.id)) : undefined;
+      materialized.push({ gIdx, grp, uids });
+    }
+    if (materialized.length >= 2) {
       const origChars = Number(orig.charCount) || 0;
       const origUnitLen = Math.max(1, (orig.unitIds || []).length);
-      newMods.push({
-        ...orig,
-        id: `${orig.id}_s${gIdx}`,
-        path: sanitizeModulePath(grp.path, { ext, bundleStem, fallbackName: `${orig.id}_${gIdx}`, usedPaths }),
-        summary: typeof grp.summary === 'string' && grp.summary.trim() ? grp.summary.trim().slice(0, 200) : orig.summary,
-        unitIds: uids,
-        unitCount: uids.length,
-        charCount: Math.round(origChars * (uids.length / origUnitLen)),
-        _originIds: [...(orig._originIds || [orig.id])],
-        ...(grpSlots !== undefined ? { slots: grpSlots } : {}),
-        ...(grpSampleUnits !== undefined ? { sampleUnits: grpSampleUnits } : {}),
-        _planMutated: true,
+      // Two-pass path assignment across split children so colliding children never steal a sibling's explicit path.
+      const basePaths = materialized.map(({ gIdx, grp }) => sanitizeModulePath(grp?.path, {
+        ext,
+        bundleStem,
+        fallbackName: `${orig.id}_${gIdx}`,
+        usedPaths: null,
+      }));
+      const chosenPaths = new Array(materialized.length).fill(null);
+      const collidingIdx = [];
+      for (let i = 0; i < materialized.length; i++) {
+        if (!usedPaths.has(basePaths[i])) {
+          chosenPaths[i] = basePaths[i];
+          usedPaths.add(basePaths[i]);
+        } else {
+          collidingIdx.push(i);
+        }
+      }
+      for (const i of collidingIdx) {
+        const { gIdx, grp } = materialized[i];
+        chosenPaths[i] = sanitizeModulePath(grp?.path, {
+          ext,
+          bundleStem,
+          fallbackName: `${orig.id}_${gIdx}`,
+          usedPaths,
+          disambiguator: pickDisambiguator(orig),
+        });
+      }
+      const newMods = materialized.map(({ gIdx, grp, uids }, i) => {
+        const uidSet = new Set(uids);
+        const grpSlots = Array.isArray(orig.slots) ? orig.slots.filter((s) => uidSet.has(s?.unitId)) : undefined;
+        const grpSampleUnits = Array.isArray(orig.sampleUnits) ? orig.sampleUnits.filter((s) => uidSet.has(s?.id)) : undefined;
+        return {
+          ...orig,
+          id: `${orig.id}_s${gIdx}`,
+          path: chosenPaths[i],
+          summary: typeof grp?.summary === 'string' && grp.summary.trim() ? grp.summary.trim().slice(0, 200) : orig.summary,
+          unitIds: uids,
+          unitCount: uids.length,
+          charCount: Math.round(origChars * (uids.length / origUnitLen)),
+          _originIds: [...(orig._originIds || [orig.id])],
+          ...(grpSlots !== undefined ? { slots: grpSlots } : {}),
+          ...(grpSampleUnits !== undefined ? { sampleUnits: grpSampleUnits } : {}),
+          _planMutated: true,
+        };
       });
-    }
-    if (newMods.length >= 2) {
       const leftovers = orig.unitIds.filter((u) => !assigned.has(u));
       if (leftovers.length) {
         const lastMod = newMods[newMods.length - 1];
         const leftSet = new Set(leftovers);
-        const origChars = Number(orig.charCount) || 0;
-        const origUnitLen = Math.max(1, (orig.unitIds || []).length);
         lastMod.unitIds.push(...leftovers);
         lastMod.unitCount = lastMod.unitIds.length;
         lastMod.charCount = Math.round(origChars * (lastMod.unitIds.length / origUnitLen));
@@ -1602,10 +1686,35 @@ export function applyArchitectPlan(list, plan, { ext = '.js', bundleStem = '', u
       }
       byId.delete(orig.id);
       for (const nm of newMods) byId.set(nm.id, nm);
+    } else if (materialized.length === 1) {
+      // Remaining 1-group split (e.g. second group had only invalid/empty unit_ids): demote cleanly
+      // to a rename on `orig` without burning any phantom split path in `usedPaths`.
+      const onlyGrp = materialized[0].grp;
+      const targetPath = (onlyGrp && typeof onlyGrp.path === 'string' && onlyGrp.path.trim())
+        ? onlyGrp.path
+        : orig.path;
+      if (onlyGrp && typeof onlyGrp.summary === 'string' && onlyGrp.summary.trim()) {
+        orig.summary = onlyGrp.summary.trim().slice(0, 200);
+      }
+      if (targetPath) {
+        orig.path = sanitizeModulePath(targetPath, {
+          ext,
+          bundleStem,
+          fallbackName: orig.id,
+          usedPaths,
+          disambiguator: pickDisambiguator(orig),
+        });
+      }
     } else if (orig.path) {
-      // Split did not materialize into >= 2 non-empty groups, so `orig` survives: ensure its
+      // Split did not materialize into any non-empty group, so `orig` survives: ensure its
       // path is registered/deduplicated in `usedPaths`.
-      orig.path = sanitizeModulePath(orig.path, { ext, bundleStem, fallbackName: orig.id, usedPaths });
+      orig.path = sanitizeModulePath(orig.path, {
+        ext,
+        bundleStem,
+        fallbackName: orig.id,
+        usedPaths,
+        disambiguator: pickDisambiguator(orig),
+      });
     }
   }
   return [...byId.values()].filter((m) => m.unitIds.length > 0);
@@ -1806,16 +1915,29 @@ export async function runModuleArchitect(client, modules, {
   );
 
   // Helper: 1-shot targeted corrective retry when a parsed Architect plan violates schema/reference rules.
+  const formatPlanViolation = (v) => {
+    const m = /^duplicate target path "([^"]+)" used by both (rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\]) and (rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\])$/.exec(v);
+    if (!m) return v;
+    const [, dupPath, ownerA, renA, splitA, ownerB, renB, splitB] = m;
+    const modA = renA || splitA;
+    const modB = renB || splitB;
+    if (modA && modB && modA !== modB) {
+      return `${v} — colliding pair (${modA}, ${modB}): if same source file, use "merge": [["${modA}", "${modB}"]] (and omit "${modB}" from "rename"); otherwise give "${modA}" and "${modB}" distinct leaf filenames instead of "${dupPath}".`;
+    }
+    return `${v} — give ${ownerA} and ${ownerB} distinct leaf filenames instead of "${dupPath}".`;
+  };
+
   const maybeCorrectPlan = async (targetMods, baseMsgs, rawText, plan, effMaxTokens) => {
     const violations = validateArchitectPlan(targetMods, plan, { ext: targetExt });
     if (!violations.length) return plan;
     const origCov = architectPlanCoverage(targetMods, plan).coverage;
+    const formattedViolations = violations.slice(0, 6).map(formatPlanViolation);
     const retryMsgs = [
       ...baseMsgs,
       { role: 'assistant', content: (rawText || JSON.stringify(plan)).slice(0, 6000) },
       {
         role: 'user',
-        content: `Your previous Architect plan has validation violation(s):\n- ${violations.slice(0, 6).join('\n- ')}\n`
+        content: `Your previous Architect plan has validation violation(s):\n- ${formattedViolations.join('\n- ')}\n`
           + `Fix these violation(s) and return ONLY valid JSON matching {"rename":{...},"merge":[],"split":[]} `
           + `(every surviving path must be unique and end with "${targetExt}" — use "merge": [[keepModId, dropModId]] if two modules belong to the same source file — `
           + `every split entry must have >= 2 distinct non-empty groups, and every mod_id/unit_id/subgroup_id must exist in the input).`,

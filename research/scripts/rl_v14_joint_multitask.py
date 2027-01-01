@@ -52,6 +52,67 @@ def _has_props(row: dict[str, Any]) -> bool:
     return bool(isinstance(at, dict) and at.get("property_names"))
 
 
+def _resolve_arch_max_tokens(row: dict[str, Any], arch_max_tokens: int) -> int:
+    """Resolve per-prompt Architect max_tokens.
+
+    When `arch_max_tokens <= 0`, computes dynamic budget matching production
+    `runModuleArchitect` (`min(6144, max(3600, len(non_lib) * 115 + 700))`) so
+    valid large Architect plans never truncate at 2400.
+    """
+    if int(arch_max_tokens) > 0:
+        return int(arch_max_tokens)
+    pre_mods = row.get("pre_modules") or []
+    non_lib = [m for m in pre_mods if isinstance(m, dict) and not m.get("library")]
+    return min(6144, max(3600, len(non_lib) * 115 + 700))
+
+
+def _compute_arch_len_scale(
+    tok_len: int,
+    *,
+    mode: str,
+    no_length_norm: bool = False,
+    length_norm_ref: float = 256.0,
+) -> float:
+    """Per-sequence token-length normalization for Architect rollouts and SFT anchor datums."""
+    if no_length_norm or mode == "none":
+        return 1.0
+    if mode == "sqrt":
+        return min(1.25, math.sqrt(512.0 / max(1.0, float(tok_len))))
+    if mode == "linear":
+        return min(1.5, float(length_norm_ref) / max(1.0, float(tok_len)))
+    return min(1.5, float(length_norm_ref) / max(1.0, float(tok_len)))
+
+
+def _flatten_model_input_tokens(mi: Any) -> list[int]:
+    toks: list[int] = []
+    for ch in getattr(mi, "chunks", ()) or ():
+        if hasattr(ch, "tokens"):
+            toks.extend(int(t) for t in ch.tokens)
+    return toks
+
+
+def _extract_sft_completion_tokens(pmi_sft: Any, mi_full: Any) -> tuple[list[int] | None, str | None]:
+    """Extract contiguous completion tokens `all_toks[pmi_sft.length:]` after prefix verification.
+
+    Returns `(comp_toks, None)` when `mi_full` begins with `pmi_sft`'s exact prompt tokens;
+    otherwise returns `(None, reason)` so mismatched rows are skipped cleanly instead of
+    corrupting completion token boundaries.
+    """
+    prompt_toks = _flatten_model_input_tokens(pmi_sft)
+    all_toks = _flatten_model_input_tokens(mi_full)
+    plen = int(getattr(pmi_sft, "length", len(prompt_toks)))
+    if plen != len(prompt_toks):
+        return None, f"prompt_length_mismatch:{plen}!={len(prompt_toks)}"
+    if len(all_toks) <= plen:
+        return None, f"no_completion_tokens:{len(all_toks)}<={plen}"
+    if all_toks[:plen] != prompt_toks:
+        return None, "prompt_prefix_mismatch"
+    comp_toks = all_toks[plen:]
+    if not comp_toks:
+        return None, "empty_completion_tokens"
+    return comp_toks, None
+
+
 def _compute_group_advantages(
     rewards: list[float],
     valid_flags: list[bool],
@@ -72,6 +133,9 @@ def _compute_group_advantages(
           - Otherwise skip the group entirely so all-garbage/truncated prompts never produce
             positive updates.
       - Any individual rollout that is invalid or hit max_tokens truncation is clamped to adv <= 0.0.
+      - After clamping, prevent negative-sum bombing on shared valid JSON tokens by scaling down
+        negative advantages (preferentially invalid negatives first) so `sum(advs) >= 0.0` (or
+        skipping the group if zero positive advantage remains).
     """
     if not rewards:
         return None, 0, False
@@ -96,6 +160,23 @@ def _compute_group_advantages(
             adv = 0.0
             clamped += 1
         advs.append(adv)
+    if clamp_invalid_positive:
+        pos_sum = sum(a for a in advs if a > 0.0)
+        neg_sum = sum(a for a in advs if a < 0.0)
+        if pos_sum <= 1e-8:
+            return None, clamped, False
+        if pos_sum + neg_sum < -1e-8:
+            valid_neg_sum = sum(a for a, ok in zip(advs, effective_valid) if ok and a < 0.0)
+            invalid_neg_sum = sum(a for a, ok in zip(advs, effective_valid) if not ok and a < 0.0)
+            if pos_sum + valid_neg_sum >= 0.0 and invalid_neg_sum < -1e-8:
+                inv_scale = (pos_sum + valid_neg_sum) / abs(invalid_neg_sum)
+                advs = [
+                    (a * inv_scale if (not ok and a < 0.0) else a)
+                    for a, ok in zip(advs, effective_valid)
+                ]
+            else:
+                neg_scale = pos_sum / abs(neg_sum)
+                advs = [(a * neg_scale if a < 0.0 else a) for a in advs]
     if all(abs(a) < 1e-8 for a in advs):
         return None, clamped, False
     return advs, clamped, False
@@ -118,8 +199,10 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=8.0e-6)
     ap.add_argument("--kl-coef", type=float, default=0.05)
     ap.add_argument("--temperature", type=float, default=0.75)
+    ap.add_argument("--arch-temperature", type=float, default=0.40, help="Sampling temperature for Architect rollouts (default: 0.40; Cluster uses --temperature)")
     ap.add_argument("--effort", type=float, default=0.0)
     ap.add_argument("--max-tokens", type=int, default=2400)
+    ap.add_argument("--arch-max-tokens", type=int, default=0, help="Max completion tokens for Architect rollouts (0: dynamic min(6144, max(3600, len(non_lib)*115+700)))")
     ap.add_argument("--max-prompt-tokens", type=int, default=14000)
     ap.add_argument("--exact-reward-weight", type=float, default=0.55)
     ap.add_argument("--soft-reward-weight", type=float, default=0.45)
@@ -328,11 +411,12 @@ def main() -> None:
             step_buf.append(row_obj)
 
     def _arch_len_scale(tok_len: int) -> float:
-        if args.no_length_norm or args.arch_len_norm_mode == "none":
-            return 1.0
-        if args.arch_len_norm_mode == "sqrt":
-            return min(1.25, math.sqrt(512.0 / max(1.0, float(tok_len))))
-        return min(1.5, float(args.length_norm_ref) / max(1.0, float(tok_len)))
+        return _compute_arch_len_scale(
+            tok_len,
+            mode=args.arch_len_norm_mode,
+            no_length_norm=args.no_length_norm,
+            length_norm_ref=args.length_norm_ref,
+        )
 
     for step in range(1, args.steps + 1):
         t0 = time.monotonic()
@@ -366,7 +450,7 @@ def main() -> None:
             timeout=600.0,
             label=f"step{step}_sampler",
         )
-        sp = types.SamplingParams(max_tokens=args.max_tokens, temperature=args.temperature, stop=stop_seqs)
+        cluster_sp = types.SamplingParams(max_tokens=args.max_tokens, temperature=args.temperature, stop=stop_seqs)
 
         # Fire ALL Phase-1 Architect & Phase-2 Cluster sampling futures concurrently
         arch_jobs = []
@@ -375,8 +459,14 @@ def main() -> None:
             pmi = renderer.build_generation_prompt(pmsgs, effort=args.effort)
             if pmi.length > args.max_prompt_tokens:
                 continue
-            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=sp)
-            arch_jobs.append((r, pmi, fut))
+            row_arch_max_tokens = _resolve_arch_max_tokens(r, args.arch_max_tokens)
+            arch_sp = types.SamplingParams(
+                max_tokens=row_arch_max_tokens,
+                temperature=args.arch_temperature,
+                stop=stop_seqs,
+            )
+            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=arch_sp)
+            arch_jobs.append((r, pmi, row_arch_max_tokens, fut))
 
         cluster_jobs = []
         for r in cluster_batch:
@@ -384,13 +474,15 @@ def main() -> None:
             pmi = renderer.build_generation_prompt(base_msgs, effort=args.effort)
             if pmi.length > args.max_prompt_tokens:
                 continue
-            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=sp)
+            fut = sampler.sample(prompt=pmi, num_samples=args.group_size, sampling_params=cluster_sp)
             cluster_jobs.append((r, pmi, fut))
 
         # Collect & grade Phase-1 Architect rollouts
         arch_rollouts: list[tuple[int, Any, list[int], list[float]]] = []
         arch_grade_inputs: list[dict[str, Any]] = []
-        for bi, (r, pmi, fut) in enumerate(arch_jobs):
+        arch_max_tok_by_bi: dict[int, int] = {}
+        for bi, (r, pmi, row_arch_max_tokens, fut) in enumerate(arch_jobs):
+            arch_max_tok_by_bi[bi] = row_arch_max_tokens
             try:
                 resp = fut.result(timeout=360.0)
             except Exception as exc:
@@ -455,7 +547,7 @@ def main() -> None:
                 rews,
                 vflags,
                 tlens,
-                max_tokens=args.max_tokens,
+                max_tokens=arch_max_tok_by_bi.get(bi, args.max_tokens),
                 clamp_invalid_positive=clamp_inv,
                 all_invalid_neg_adv=args.arch_all_invalid_neg_adv,
             )
@@ -521,7 +613,7 @@ def main() -> None:
 
         # Prepare gold Architect SFT anchor batch to fold as clean off-policy positive-advantage
         # datums into the SINGLE GRPO `importance_sampling` step (zero shared-Adam moment corruption).
-        arch_sft_items: list[tuple[Any, list[int], Any]] = []
+        arch_sft_items: list[tuple[Any, list[int], Any, Any | None]] = []
         if eff_sft_anchor_weight > 0.0 and (arch_sft_stream or arch_batch):
             from tinker_cookbook.renderers import TrainOnWhat
 
@@ -533,23 +625,30 @@ def main() -> None:
                 pmi_sft = renderer.build_generation_prompt(pmsgs, effort=0.0)
                 if pmi_sft.length > args.max_prompt_tokens:
                     return False
-                mi_full, wts = renderer.build_supervised_example(
+                mi_full, _wts = renderer.build_supervised_example(
                     msgs,
                     train_on_what=TrainOnWhat.LAST_ASSISTANT_MESSAGE,
                     effort=0.0,
                 )
-                all_toks: list[int] = []
-                for ch in mi_full.chunks:
-                    if hasattr(ch, "tokens"):
-                        all_toks.extend(list(ch.tokens))
-                comp_toks = [int(t) for t, w in zip(all_toks, wts) if float(w) > 0.0]
-                if not comp_toks:
-                    comp_toks = [int(t) for t in all_toks[pmi_sft.length :]]
-                if not comp_toks:
+                comp_toks, mismatch_reason = _extract_sft_completion_tokens(pmi_sft, mi_full)
+                if comp_toks is None:
+                    print(
+                        json.dumps({
+                            "event": "arch_sft_prefix_mismatch_skip",
+                            "step": step,
+                            "reason": mismatch_reason,
+                        }),
+                        flush=True,
+                    )
                     return False
                 full_sft_mi = types.ModelInput(chunks=list(pmi_sft.chunks) + [types.EncodedTextChunk(tokens=comp_toks)])
                 lp_fut = sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
-                arch_sft_items.append((pmi_sft, comp_toks, lp_fut))
+                sft_ref_fut = (
+                    ref_sampler.compute_logprobs(full_sft_mi, prompt_logprobs_last_n=len(comp_toks))
+                    if (args.kl_coef > 0.0 and ref_sampler is not None)
+                    else None
+                )
+                arch_sft_items.append((pmi_sft, comp_toks, lp_fut, sft_ref_fut))
                 _record_consumed(r, step_consumed_rows)
                 return True
 
@@ -624,7 +723,7 @@ def main() -> None:
         arch_sft_loss = None
         sft_nll_sum = 0.0
         sft_tok_cnt = 0
-        for pmi_sft, comp_toks, lp_fut in arch_sft_items:
+        for pmi_sft, comp_toks, lp_fut, sft_ref_fut in arch_sft_items:
             try:
                 raw_cur_lps = list(lp_fut.result(timeout=240.0))
                 if not raw_cur_lps or len(raw_cur_lps) < len(comp_toks):
@@ -632,10 +731,29 @@ def main() -> None:
                 cur_lps = [float(x) if x is not None else 0.0 for x in raw_cur_lps[-len(comp_toks) :]]
             except Exception:
                 continue
+            sft_ref_lps = None
+            if sft_ref_fut is not None:
+                try:
+                    full_sft_ref = list(sft_ref_fut.result(timeout=240.0))
+                    if full_sft_ref and len(full_sft_ref) >= len(comp_toks):
+                        sft_ref_lps = full_sft_ref[-len(comp_toks) :]
+                except Exception:
+                    sft_ref_lps = None
             sft_adv = eff_sft_anchor_weight * _arch_len_scale(len(comp_toks))
-            d_sft, _ = _make_grpo_datum(pmi_sft, comp_toks, cur_lps, sft_adv, types, ref_logprobs=None, kl_coef=0.0)
+            eff_sft_kl_coef = args.kl_coef if sft_ref_lps is not None else 0.0
+            d_sft, sft_kl_v = _make_grpo_datum(
+                pmi_sft,
+                comp_toks,
+                cur_lps,
+                sft_adv,
+                types,
+                ref_logprobs=sft_ref_lps,
+                kl_coef=eff_sft_kl_coef,
+            )
             if d_sft is not None:
                 datums.append(d_sft)
+                if sft_ref_lps is not None and args.kl_coef > 0.0:
+                    kl_vals.append(sft_kl_v)
                 arch_sft_n += 1
                 sft_nll_sum += sum(-lp for lp in cur_lps)
                 sft_tok_cnt += len(cur_lps)

@@ -5,6 +5,7 @@ import {
   clusterSampleCount,
   isHardOrObfuscatedCluster,
   isWebpackRuntimeOrExportGetter,
+  prepareRequest,
 } from '../src/structural_restorer.mjs';
 
 const WEBPACK_GUARD_CASES = [
@@ -693,6 +694,333 @@ assert.equal(clusterSampleCount(SIMPLE_PACK, { deobfuscated: false, consensusN: 
   assert.equal(famRes.ok, true);
   assert.equal(seenFamilyCount, 2, 'expected two disjoint property families for user.t and event.t');
   assert.ok(famRes.code.includes('displayName') && famRes.code.includes('timestamp'), `expected family property_names (rank 5) to distinguish both families over inline rank-4 prop_proposals: ${famRes.code}`);
+}
+
+// Harness-13:
+// 1) Cohesive small-bundle clustering defaults (`maxClusterUnits = 8`, `maxClusterChars = 3500`)
+//    so 5-8 tiny cohesive units stay in 1 cluster instead of shattering.
+{
+  const req = prepareRequest('function a(x){return x+1;}');
+  assert.equal(req.max_cluster_units, 8);
+  assert.equal(req.max_cluster_chars, 3500);
+  const rDef = new StructuralRestorer({ sampleJson: async () => [] });
+  assert.equal(rDef.maxClusterUnits, 8);
+  assert.equal(rDef.maxClusterChars, 3500);
+
+  const tinySixCode = [
+    'function a(x) { return b(x) + 1; }',
+    'function b(x) { return c(x) + 2; }',
+    'function c(x) { return d(x) + 3; }',
+    'function d(x) { return e(x) + 4; }',
+    'function e(x) { return f(x) + 5; }',
+    'function f(x) { return x * 2; }',
+    'console.log(a(1));',
+  ].join('\n');
+  const tinyClient = {
+    guidedDecoding: false,
+    async sampleJson() {
+      return [{ parsed: { units: {} }, tokens: 10, prompt_tokens: 10 }];
+    },
+  };
+  const rTiny = new StructuralRestorer(tinyClient, { maxRepairs: 0, maxRevisits: 1 });
+  const tinyCtx = await rTiny.recoverAsset(tinySixCode, { filename: 'tiny6.js' });
+  const fnClusters = tinyCtx.clusters.filter((c) => !String(c.id).startsWith('cluster_top_'));
+  assert.equal(fnClusters.length, 1, `expected 6 tiny cohesive functions in 1 cluster, got ${fnClusters.length}`);
+  assert.equal(fnClusters[0].unitIds.length, 6);
+}
+
+// 2) Anchor-first Wave 1 (`clusters.length <= 4`): top-priority anchor runs alone on Wave 1 so
+//    its verified names, callee_hints, and knownPropNames propagate to Wave 2 clusters;
+//    and cross-cluster `top_down_refine` refines weak units when `knownPropNames` populated across clusters.
+{
+  const makePadBody = (pfx) => Array.from({ length: 45 }, (_, i) => `const ${pfx}${i} = "${pfx}_segment_${i}_0123456789";`).join(' ')
+    + ` console.log(${Array.from({ length: 45 }, (_, i) => `${pfx}${i}`).join(', ')});`;
+  const waveCode = [
+    `function a(x) { ${makePadBody('wp')} const o = { k: "PIER-A4" }; document.getElementById("dock").textContent = o.k; return b(o, x); }`,
+    `function b(r, y) { ${makePadBody('wq')} return r.k + ":" + y; }`,
+    'document.getElementById("btn").addEventListener("click", () => a(1));',
+  ].join('\n');
+  let activeInFlight = 0;
+  let maxWave1Concurrency = 0;
+  let callNum = 0;
+  let wave2SawAnchorName = false;
+  let wave2SawDecodedProp = false;
+  const waveClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      callNum += 1;
+      activeInFlight += 1;
+      if (callNum === 1) maxWave1Concurrency = Math.max(maxWave1Concurrency, activeInFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      const user = messages.find((m) => m.role === 'user')?.content || '';
+      const hasA = user.includes('### Unit `wave.js::a@');
+      const hasB = user.includes('### Unit `wave.js::b@');
+      if (hasB && !hasA) {
+        if (user.includes('renderDockStatus') || user.includes('formatDockLabel')) wave2SawAnchorName = true;
+        if (user.includes('pierCode')) wave2SawDecodedProp = true;
+      }
+      const fid = (/"family":"(f\d+)"/.exec(user) || [])[1] || 'f0';
+      activeInFlight -= 1;
+      if (hasA) {
+        return [{
+          parsed: {
+            units: {
+              a: { restored_name: 'renderDockStatus', renames: { x: 'slotIndex', o: 'dockRecord' } },
+            },
+            property_names: { [fid]: 'pierCode' },
+            callee_hints: { b: { name: 'formatDockLabel', role: 'formatter' } },
+            type_names: {},
+          },
+          tokens: 40,
+          prompt_tokens: 40,
+        }];
+      }
+      return [{
+        parsed: {
+          units: {
+            b: { restored_name: 'formatDockLabel', renames: { r: 'dockRecord', y: 'slotIndex' } },
+          },
+          property_names: { [fid]: 'pierCode' },
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 40,
+        prompt_tokens: 40,
+      }];
+    },
+  };
+  const rWave = new StructuralRestorer(waveClient, {
+    maxClusterUnits: 1,
+    maxClusterChars: 2000,
+    maxRepairs: 0,
+    maxRevisits: 1,
+    clusterMode: 'rename_manifest',
+  });
+  const waveCtx = await rWave.recoverAsset(waveCode, { filename: 'wave.js' });
+  assert.ok(waveCtx.clusters.length >= 2 && waveCtx.clusters.length <= 4, `expected 2..4 clusters, got ${waveCtx.clusters.length}`);
+  assert.equal(maxWave1Concurrency, 1, 'expected Wave 1 to run anchor cluster alone (waveWidth=1) when clusters.length <= 4');
+  assert.equal(wave2SawAnchorName, true, 'expected Wave 2 cluster to receive Wave 1 anchor name / callee_hints');
+  assert.equal(wave2SawDecodedProp, true, 'expected Wave 2 cluster to receive Wave 1 knownPropNames');
+
+  // Cross-cluster `top_down_refine`: when an early cluster ran BEFORE another cluster decoded a
+  // single property in `knownPropNames` (not >=3 props!), weak unit still gets refined with decoded props.
+  const tdCode = [
+    `function a(x) { ${makePadBody('ta')} return b(x) + ":" + x.k; }`,
+    `function b(r) { ${makePadBody('tb')} const rec = { k: "BERTH-9" }; document.getElementById("out").textContent = rec.k; return r ? r.k : rec.k; }`,
+    'document.getElementById("go").addEventListener("click", () => a({ k: "BERTH-9" }));',
+  ].join('\n');
+  let tdRefineSeen = false;
+  const tdClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const user = messages.find((m) => m.role === 'user')?.content || '';
+      const hasA = user.includes('### Unit `td.js::a@');
+      if (hasA && user.includes('top_down_refine') && user.includes('berthCode')) {
+        tdRefineSeen = true;
+        return [{
+          parsed: {
+            units: { a: { restored_name: 'loadBerthRecord', renames: { x: 'berthEntry' } } },
+            property_names: {},
+            callee_hints: {},
+            type_names: {},
+          },
+          tokens: 40,
+          prompt_tokens: 40,
+        }];
+      }
+      if (hasA) {
+        // Early Wave 1: weak generic name `helper` before Wave 2 decodes `f0 -> berthCode`.
+        return [{
+          parsed: {
+            units: { a: { restored_name: 'helper', renames: { x: 'arg' } } },
+            property_names: {},
+            callee_hints: {},
+            type_names: {},
+          },
+          tokens: 40,
+          prompt_tokens: 40,
+        }];
+      }
+      const tdFid = (/"family":"(f\d+)"/.exec(user) || [])[1] || 'f0';
+      return [{
+        parsed: {
+          units: { b: { restored_name: 'renderBerthCode', renames: { r: 'entry', rec: 'berth' } } },
+          property_names: { [tdFid]: 'berthCode' },
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 40,
+        prompt_tokens: 40,
+      }];
+    },
+  };
+  const rTd = new StructuralRestorer(tdClient, {
+    maxClusterUnits: 1,
+    maxClusterChars: 2000,
+    maxRepairs: 0,
+    maxRevisits: 1,
+    clusterMode: 'rename_manifest',
+  });
+  const tdRes = await rTd.restoreAsset(tdCode, { filename: 'td.js' });
+  assert.equal(tdRes.ok, true);
+  assert.equal(tdRefineSeen, true, 'expected cross-cluster top_down_refine to re-run early weak cluster once knownPropNames populated');
+  assert.ok(tdRes.code.includes('function loadBerthRecord('), `expected refined unit name in output: ${tdRes.code.slice(0, 300)}`);
+}
+
+// 3) Property repair: intra-cluster duplicate target property names & still-minified (<=2-char)
+//    proposed property names trigger repair and accept fixed names on Pass 2.
+{
+  const dupPropCode = [
+    'function a(x, y) {',
+    '  const inv = { p: x + "USD", q: y + 10 };',
+    '  return inv.p + ":" + inv.q;',
+    '}',
+    'console.log(a("100", 5));',
+  ].join('\n');
+  const seenPrompts = [];
+  const dupClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const firstUser = messages.find((m) => m.role === 'user')?.content || '';
+      const lastUser = messages[messages.length - 1]?.content || '';
+      seenPrompts.push(lastUser);
+      const fids = [...firstUser.matchAll(/"family":"(f\d+)","key":"([pq])"/g)];
+      const fidP = (fids.find((m) => m[2] === 'p') || [])[1] || 'f0';
+      const fidQ = (fids.find((m) => m[2] === 'q') || [])[1] || 'f1';
+      if (seenPrompts.length === 1) {
+        // Propose duplicate target name `invoiceField` for BOTH families!
+        return [{
+          parsed: {
+            units: {
+              a: { restored_name: 'formatInvoice', renames: { x: 'currencyText', y: 'baseFee', inv: 'invoice' } },
+            },
+            property_names: { [fidP]: 'invoiceField', [fidQ]: 'invoiceField' },
+            callee_hints: {},
+            type_names: {},
+          },
+          tokens: 50,
+          prompt_tokens: 50,
+        }];
+      }
+      return [{
+        parsed: {
+          units: {
+            a: { restored_name: 'formatInvoice', renames: { x: 'currencyText', y: 'baseFee', inv: 'invoice' } },
+          },
+          property_names: { [fidP]: 'currencyLabel', [fidQ]: 'totalAmount' },
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 50,
+        prompt_tokens: 50,
+      }];
+    },
+  };
+  const rDup = new StructuralRestorer(dupClient, { maxRepairs: 1, maxRevisits: 1, clusterMode: 'rename_manifest' });
+  const dupRes = await rDup.restoreAsset(dupPropCode, { filename: 'dup_props.js' });
+  assert.equal(dupRes.ok, true);
+  assert.equal(seenPrompts.length, 2, 'expected repair round for intra-cluster duplicate property_names');
+  assert.ok(seenPrompts[1].includes('duplicates property family'), `expected duplicate family feedback: ${seenPrompts[1]}`);
+  assert.ok(dupRes.code.includes('currencyLabel') && dupRes.code.includes('totalAmount'), `expected distinct repaired property names in output: ${dupRes.code}`);
+
+  // Still-minified (<=2-char) proposed property name (`iv`) triggers repair and gets replaced.
+  const shortPrompts = [];
+  const shortClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const firstUser = messages.find((m) => m.role === 'user')?.content || '';
+      const lastUser = messages[messages.length - 1]?.content || '';
+      shortPrompts.push(lastUser);
+      const fids = [...firstUser.matchAll(/"family":"(f\d+)","key":"([pq])"/g)];
+      const fidP = (fids.find((m) => m[2] === 'p') || [])[1] || 'f0';
+      const fidQ = (fids.find((m) => m[2] === 'q') || [])[1] || 'f1';
+      if (shortPrompts.length === 1) {
+        return [{
+          parsed: {
+            units: {
+              a: { restored_name: 'formatInvoice', renames: { x: 'currencyText', y: 'baseFee', inv: 'invoice' } },
+            },
+            property_names: { [fidP]: 'iv', [fidQ]: 'totalAmount' },
+            callee_hints: {},
+            type_names: {},
+          },
+          tokens: 50,
+          prompt_tokens: 50,
+        }];
+      }
+      return [{
+        parsed: {
+          units: {
+            a: { restored_name: 'formatInvoice', renames: { x: 'currencyText', y: 'baseFee', inv: 'invoice' } },
+          },
+          property_names: { [fidP]: 'currencyLabel', [fidQ]: 'totalAmount' },
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 50,
+        prompt_tokens: 50,
+      }];
+    },
+  };
+  const rShort = new StructuralRestorer(shortClient, { maxRepairs: 1, maxRevisits: 1, clusterMode: 'rename_manifest' });
+  const shortRes = await rShort.restoreAsset(dupPropCode, { filename: 'short_props.js' });
+  assert.equal(shortRes.ok, true);
+  assert.equal(shortPrompts.length, 2, 'expected repair round for <=2-char proposed property name');
+  assert.ok(shortPrompts[1].includes('### Still-Minified Property Names'), `expected still-minified feedback: ${shortPrompts[1]}`);
+  assert.ok(shortRes.code.includes('currencyLabel') && shortRes.code.includes('totalAmount'), `expected expanded property name in output: ${shortRes.code}`);
+}
+
+// 4) Cross-cluster property tie-breaking: grounded (object-literal + DOM) cluster beats
+//    ungrounded cluster with MORE bare read sites.
+{
+  const makePadGround = (pfx) => Array.from({ length: 45 }, (_, i) => `const ${pfx}${i} = "${pfx}_segment_${i}_0123456789";`).join(' ')
+    + ` console.log(${Array.from({ length: 45 }, (_, i) => `${pfx}${i}`).join(', ')});`;
+  const groundCode = [
+    `function a() { ${makePadGround('ga')} const rec = { k: "PIER-A4" }; document.getElementById("pier").textContent = rec.k; return b(rec); }`,
+    `function b(r) { ${makePadGround('gb')} return r.k + "|" + r.k + "|" + r.k + "|" + r.k + "|" + r.k; }`,
+    'console.log(a());',
+  ].join('\n');
+  const groundClient = {
+    guidedDecoding: false,
+    async sampleJson({ messages }) {
+      const user = messages.find((m) => m.role === 'user')?.content || '';
+      const gFid = (/"family":"(f\d+)"/.exec(user) || [])[1] || 'f0';
+      if (user.includes('### Unit `ground.js::a@')) {
+        return [{
+          parsed: {
+            units: { a: { restored_name: 'showPierAssignment', renames: { rec: 'berth' } } },
+            property_names: { [gFid]: 'pierCode' },
+            callee_hints: {},
+            type_names: {},
+          },
+          tokens: 40,
+          prompt_tokens: 40,
+        }];
+      }
+      // Cluster `b` has 5 bare read sites vs cluster `a`'s 2 sites, yet `b` is ungrounded!
+      return [{
+        parsed: {
+          units: { b: { restored_name: 'repeatValue', renames: { r: 'entry' } } },
+          property_names: { [gFid]: 'bareReadGuess' },
+          callee_hints: {},
+          type_names: {},
+        },
+        tokens: 40,
+        prompt_tokens: 40,
+      }];
+    },
+  };
+  const rGround = new StructuralRestorer(groundClient, {
+    maxClusterUnits: 1,
+    maxClusterChars: 2000,
+    maxRepairs: 0,
+    maxRevisits: 1,
+    clusterMode: 'rename_manifest',
+  });
+  const groundRes = await rGround.restoreAsset(groundCode, { filename: 'ground.js' });
+  assert.equal(groundRes.ok, true);
+  assert.ok(groundRes.code.includes('pierCode'), `expected grounded literal+DOM cluster name pierCode to beat 5-site bare reader: ${groundRes.code}`);
+  assert.ok(!groundRes.code.includes('bareReadGuess'), `ungrounded bare reader must not overwrite grounded pierCode: ${groundRes.code}`);
 }
 
 console.log('PASS test_structural_restorer_guards.mjs');

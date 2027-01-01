@@ -977,3 +977,105 @@ test('Corrective retry coverage guard, merge hint on duplicate_path, and 1-group
   assert.deepEqual(fixed.plan.merge, [['mod_0', 'mod_1']]);
   assert.equal(fixed.modules.length, 3);
 });
+
+test('Harness-13: duplicate_path corrective prompt names exact (modA, modB) pair, 1-group splits demote cleanly, and disambiguation never steals unrelated explicit paths', async () => {
+  // 1. maybeCorrectPlan formats duplicate_path violations with exact colliding pair (mod_0, mod_1)
+  //    and concrete merge: [["mod_0", "mod_1"]] vs distinct leaf choice.
+  const mods = [
+    { id: 'mod_0', path: 'src/m0.js', unitIds: ['u0', 'u1'], charCount: 1200 },
+    { id: 'mod_1', path: 'src/m1.js', unitIds: ['u2', 'u3'], charCount: 1200 },
+    { id: 'mod_2', path: 'src/m2.js', unitIds: ['u4', 'u5'], charCount: 1200 },
+  ];
+  let seenDupPrompt = '';
+  let dupCall = 0;
+  const dupClient = {
+    async sampleJson({ messages }) {
+      dupCall += 1;
+      if (dupCall === 1) {
+        return [{
+          parsed: {
+            rename: {
+              mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core.' },
+              mod_1: { path: 'src/audio/oscillator.js', summary: 'Oscillator helpers.' },
+              mod_2: { path: 'src/audio/filter.js', summary: 'Filter.' },
+            },
+            merge: [],
+            split: [],
+          },
+          raw: '{}',
+        }];
+      }
+      seenDupPrompt = messages[messages.length - 1]?.content || '';
+      return [{
+        parsed: {
+          rename: {
+            mod_0: { path: 'src/audio/oscillator.js', summary: 'Oscillator core and helpers.' },
+            mod_2: { path: 'src/audio/filter.js', summary: 'Filter.' },
+          },
+          merge: [['mod_0', 'mod_1']],
+          split: [],
+        },
+        raw: '{}',
+      }];
+    },
+  };
+  const dupOut = await runModuleArchitect(dupClient, mods, { filename: 'synth.js', ext: '.js' });
+  assert.equal(dupOut.applied, true);
+  assert.ok(seenDupPrompt.includes('(mod_0, mod_1)'), `expected exact colliding pair (mod_0, mod_1): ${seenDupPrompt}`);
+  assert.ok(seenDupPrompt.includes('"merge": [["mod_0", "mod_1"]]'), `expected concrete merge choice: ${seenDupPrompt}`);
+  assert.ok(seenDupPrompt.includes('distinct leaf filenames'), `expected distinct leaf alternative: ${seenDupPrompt}`);
+
+  // 2. applyArchitectPlan: a 2-group split that collapses to 1 valid non-empty group demotes cleanly
+  //    to a rename on `orig` without burning phantom paths or appending `-2`.
+  const collapsedSplit = applyArchitectPlan([
+    { id: 'mod_0', path: 'src/part-0.js', summary: 'Old.', unitIds: ['u0', 'u1'] },
+    { id: 'mod_1', path: 'src/part-1.js', summary: 'Other.', unitIds: ['u2', 'u3'] },
+  ], {
+    rename: { mod_1: { path: 'src/core/other.js', summary: 'Other module.' } },
+    merge: [],
+    split: [{
+      mod_id: 'mod_0',
+      groups: [
+        { path: 'src/core/scheduler.js', summary: 'Task scheduler.', unit_ids: ['u0', 'u1'] },
+        { path: 'src/core/ghost.js', summary: 'Empty invalid group.', unit_ids: ['u_nonexistent'] },
+      ],
+    }],
+  }, { ext: '.js' });
+  assert.equal(collapsedSplit.length, 2);
+  const m0 = collapsedSplit.find((m) => m.id === 'mod_0');
+  assert.equal(m0?.path, 'src/core/scheduler.js', 'collapsed 1-group split must demote cleanly to rename without -2');
+  assert.equal(m0?.summary, 'Task scheduler.');
+
+  // 3. applyArchitectPlan: duplicate-rename disambiguator MUST NOT steal an unrelated module's explicit path!
+  const noSteal = applyArchitectPlan([
+    { id: 'mod_0', path: 'src/p0.js', unitIds: ['u0'], exports: ['parseDate'] },
+    { id: 'mod_1', path: 'src/p1.js', unitIds: ['u1'], exports: ['formatDate'] },
+    { id: 'mod_2', path: 'src/p2.js', unitIds: ['u2'], exports: ['isoDate'] },
+  ], {
+    rename: {
+      mod_0: { path: 'src/utils.js', summary: 'Core utils.' },
+      mod_1: { path: 'src/utils.js', summary: 'Date formatting utils.' },
+      mod_2: { path: 'src/utils-format-date.js', summary: 'Explicit date formatter.' },
+    },
+    merge: [],
+    split: [],
+  }, { ext: '.js' });
+  assert.equal(noSteal.find((m) => m.id === 'mod_0')?.path, 'src/utils.js');
+  assert.equal(noSteal.find((m) => m.id === 'mod_2')?.path, 'src/utils-format-date.js', 'disambiguating mod_1 must not steal mod_2 explicit path');
+  assert.equal(noSteal.find((m) => m.id === 'mod_1')?.path, 'src/utils-2.js');
+
+  // 4. c3880e5 invariant: dropped merge source listed before target must not steal canonical path.
+  const mergeNoSteal = applyArchitectPlan([
+    { id: 'mod_0', path: 'src/p0.js', unitIds: ['u0'] },
+    { id: 'mod_1', path: 'src/p1.js', unitIds: ['u1'] },
+  ], {
+    rename: {
+      mod_0: { path: 'src/player/core.js', summary: 'Dropped part.' },
+      mod_1: { path: 'src/player/core.js', summary: 'Surviving player core.' },
+    },
+    merge: [['mod_1', 'mod_0']],
+    split: [],
+  }, { ext: '.js' });
+  assert.equal(mergeNoSteal.length, 1);
+  assert.equal(mergeNoSteal[0].path, 'src/player/core.js');
+});
