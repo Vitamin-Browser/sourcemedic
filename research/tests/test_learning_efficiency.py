@@ -1,5 +1,7 @@
 """Unit tests for the learning-efficiency tools."""
 import json
+import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -13,7 +15,7 @@ from frontier_curriculum import FrontierCurriculum  # noqa: E402
 from build_rest_dpo_pairs import build_rest_and_dpo  # noqa: E402
 from distill_repair_to_oneshot import harvest_repair_recoveries  # noqa: E402
 
-NODE = "/tmp/sourcemedic-supported-node/node-v24.15.0-linux-x64/bin/node"
+NODE = os.environ.get("SOURCEMEDIC_NODE") or os.environ.get("NODE_BIN") or shutil.which("node") or "/usr/bin/node"
 
 
 class LearningEfficiencyTests(unittest.TestCase):

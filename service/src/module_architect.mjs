@@ -1887,6 +1887,104 @@ export function validateArchitectPlan(modules, plan, { ext = '.js' } = {}) {
 }
 
 /**
+ * Deterministically normalize a parsed Architect plan after corrective retry so live runtime never
+ * drops a plan over recoverable `split_too_few_groups` (1-group split), wrong extension, or
+ * `duplicate_path` collisions across surviving `rename` and `split.groups` entries.
+ */
+export function normalizeArchitectPlan(modules, plan, { ext = '.js', bundleStem = '' } = {}) {
+  if (!plan || typeof plan !== 'object') return plan;
+  const list = Array.isArray(modules) ? modules : [];
+  const byId = new Map(list.map((m) => [m.id, m]));
+  const targetExt = /^\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(String(ext || '')) ? String(ext).toLowerCase() : '.js';
+  const fixExt = (rawP) => {
+    const s = String(rawP || '').trim();
+    if (!s || s.includes('..')) return s;
+    if (/\.(?:m?js|cjs|jsx|ts|tsx)$/i.test(s)) return s.replace(/\.(?:m?js|cjs|jsx|ts|tsx)$/i, targetExt);
+    return `${s}${targetExt}`;
+  };
+
+  const outRename = {};
+  if (plan.rename && typeof plan.rename === 'object' && !Array.isArray(plan.rename)) {
+    for (const [mid, info] of Object.entries(plan.rename)) {
+      if (info && typeof info === 'object') {
+        const copy = { ...info };
+        if (typeof copy.path === 'string' && copy.path.trim()) copy.path = fixExt(copy.path);
+        outRename[mid] = copy;
+      }
+    }
+  }
+
+  const outMerge = Array.isArray(plan.merge) ? plan.merge.map((p) => (Array.isArray(p) ? [...p] : p)) : [];
+  const droppedByMerge = new Set(outMerge.filter((p) => Array.isArray(p) && p.length === 2).map((p) => p[1]));
+
+  const outSplit = [];
+  if (Array.isArray(plan.split)) {
+    for (const sp of plan.split) {
+      if (!sp || typeof sp !== 'object' || typeof sp.mod_id !== 'string' || !Array.isArray(sp.groups)) continue;
+      if (sp.groups.length === 0) continue;
+      if (sp.groups.length === 1) {
+        const g0 = sp.groups[0];
+        if (g0 && typeof g0 === 'object' && typeof g0.path === 'string' && g0.path.trim() && !outRename[sp.mod_id]) {
+          outRename[sp.mod_id] = {
+            path: fixExt(g0.path),
+            ...(typeof g0.summary === 'string' && g0.summary.trim() ? { summary: g0.summary.trim() } : {}),
+          };
+        }
+        continue;
+      }
+      outSplit.push({
+        ...sp,
+        groups: sp.groups.map((grp) => (
+          grp && typeof grp === 'object' && typeof grp.path === 'string' && grp.path.trim()
+            ? { ...grp, path: fixExt(grp.path) }
+            : grp
+        )),
+      });
+    }
+  }
+
+  const validSplitIds = new Set(outSplit.filter((sp) => sp.groups.length >= 2).map((sp) => sp.mod_id));
+  const pickNormDisambiguator = (mod) => (
+    (Array.isArray(mod?.exports) && mod.exports.find((e) => typeof e === 'string' && e.length >= 3 && e !== 'default'))
+    || (Array.isArray(mod?.domTriggers) && mod.domTriggers[0])
+    || ''
+  );
+  const usedPaths = new Set();
+  for (const [mid, info] of Object.entries(outRename)) {
+    if (droppedByMerge.has(mid) || validSplitIds.has(mid)) continue;
+    if (info && typeof info.path === 'string' && info.path.trim() && !info.path.includes('..')) {
+      const mod = byId.get(mid);
+      const disamb = mod ? pickNormDisambiguator(mod) : mid;
+      info.path = sanitizeModulePath(info.path, {
+        ext: targetExt,
+        bundleStem,
+        fallbackName: mid,
+        usedPaths,
+        disambiguator: disamb || mid,
+      });
+    }
+  }
+  for (const sp of outSplit) {
+    const mod = byId.get(sp.mod_id);
+    const baseDisamb = mod ? pickNormDisambiguator(mod) : sp.mod_id;
+    for (let gIdx = 0; gIdx < sp.groups.length; gIdx++) {
+      const grp = sp.groups[gIdx];
+      if (grp && typeof grp.path === 'string' && grp.path.trim() && !grp.path.includes('..')) {
+        grp.path = sanitizeModulePath(grp.path, {
+          ext: targetExt,
+          bundleStem,
+          fallbackName: `${sp.mod_id}_${gIdx}`,
+          usedPaths,
+          disambiguator: `${baseDisamb || sp.mod_id}-g${gIdx + 1}`,
+        });
+      }
+    }
+  }
+
+  return { ...plan, rename: outRename, merge: outMerge, split: outSplit };
+}
+
+/**
  * Invoke the Phase-1 Module Architect (1-shot for <= 48 modules; automatic 2-level hierarchical
  * subsystem->file naming for large bundles so 100% of modules get genuine domain paths).
  */
@@ -1916,6 +2014,11 @@ export async function runModuleArchitect(client, modules, {
 
   // Helper: 1-shot targeted corrective retry when a parsed Architect plan violates schema/reference rules.
   const formatPlanViolation = (v) => {
+    const mSplit = /^split for "([^"]+)" has (\d+) group\(s\)/.exec(v);
+    if (mSplit) {
+      const [, modId] = mSplit;
+      return `${v} — remove "${modId}" from "split" (or split it into >= 2 distinct non-empty groups with unique paths) and put its single path in "rename["${modId}"]".`;
+    }
     const m = /^duplicate target path "([^"]+)" used by both (rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\]) and (rename\["([^"]+)"\]|split\["([^"]+)"\]\.groups\[\d+\])$/.exec(v);
     if (!m) return v;
     const [, dupPath, ownerA, renA, splitA, ownerB, renB, splitB] = m;
@@ -1945,12 +2048,13 @@ export async function runModuleArchitect(client, modules, {
     ];
     const retryRaw = await callArchitectClient(client, retryMsgs, { maxTokens: effMaxTokens, schema });
     const retryPlan = parseJsonLoose(retryRaw);
+    let chosen = plan;
     if (hasPlanEntries(retryPlan)) {
       const retryViolations = validateArchitectPlan(targetMods, retryPlan, { ext: targetExt });
       const retryCov = architectPlanCoverage(targetMods, retryPlan).coverage;
-      if (retryViolations.length < violations.length && retryCov >= Math.min(0.8, origCov)) return retryPlan;
+      if (retryViolations.length < violations.length && retryCov >= Math.min(0.8, origCov)) chosen = retryPlan;
     }
-    return plan;
+    return normalizeArchitectPlan(targetMods, chosen, { ext: targetExt, bundleStem });
   };
 
   // Case 1: Standard bundle (<= 48 non-library modules) -> 1 single Architect call (with dynamic token budget & retry)

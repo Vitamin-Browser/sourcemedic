@@ -129,6 +129,52 @@ def normalize_plan_for_runtime_effective(raw_plan: Any, row: dict[str, Any]) -> 
         plan["split"] = new_splits
 
     plan["rename"] = rename
+
+    # Mirror runtime `normalizeArchitectPlan` path disambiguation across surviving `rename` and `split.groups`
+    dropped_by_merge = {
+        p[1] for p in (plan.get("merge") or [])
+        if isinstance(p, list) and len(p) == 2 and isinstance(p[1], str)
+    }
+    valid_split_mods = {
+        sp["mod_id"] for sp in (plan.get("split") or [])
+        if isinstance(sp, dict) and isinstance(sp.get("mod_id"), str)
+        and isinstance(sp.get("groups"), list) and len(sp["groups"]) >= 2
+    }
+    used_paths: set[str] = set()
+
+    def _dedup_path(raw_p: str, tag: str) -> str:
+        norm = raw_p.strip()
+        if norm not in used_paths:
+            used_paths.add(norm)
+            return norm
+        stem = norm[:-len(target_ext)] if norm.lower().endswith(target_ext) else norm
+        clean_tag = re.sub(r"[^a-z0-9]+", "-", tag.lower()).strip("-")
+        if clean_tag:
+            cand = f"{stem}-{clean_tag}{target_ext}"
+            if cand not in used_paths:
+                used_paths.add(cand)
+                return cand
+        idx = 2
+        while f"{stem}-{idx}{target_ext}" in used_paths:
+            idx += 1
+        cand = f"{stem}-{idx}{target_ext}"
+        used_paths.add(cand)
+        return cand
+
+    for mid, info in list(rename.items()):
+        if mid in dropped_by_merge or mid in valid_split_mods:
+            continue
+        if isinstance(info, dict) and isinstance(info.get("path"), str) and info["path"].strip():
+            info["path"] = _dedup_path(info["path"], mid)
+
+    if isinstance(plan.get("split"), list):
+        for sp in plan["split"]:
+            if isinstance(sp, dict) and isinstance(sp.get("groups"), list) and len(sp["groups"]) >= 2:
+                mid = str(sp.get("mod_id") or "mod")
+                for gi, grp in enumerate(sp["groups"]):
+                    if isinstance(grp, dict) and isinstance(grp.get("path"), str) and grp["path"].strip():
+                        grp["path"] = _dedup_path(grp["path"], f"{mid}-g{gi + 1}")
+
     return plan
 
 

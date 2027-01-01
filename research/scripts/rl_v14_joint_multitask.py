@@ -234,9 +234,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--local-f1-weight", type=float, default=1.35, help="Reward weight on cluster blended_local_f1 (default: 1.35)")
     ap.add_argument("--prop-f1-weight", type=float, default=1.15, help="Reward weight on cluster blended_prop_f1 (default: 1.15)")
     ap.add_argument("--no-allow-tested", action="store_true", help="Require proven tier (do not credit risky tested tier rewrites)")
-    ap.add_argument("--split-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for invalid_split_entry")
-    ap.add_argument("--ext-invalid-penalty", type=float, default=0.0, help="Optional extra negative reward for wrong_extension/split_wrong_extension (.ts slips) without penalizing splits")
-    ap.add_argument("--dup-path-invalid-penalty", type=float, default=0.45, help="Extra negative reward for duplicate_path:* violations (default: 0.45, matching ext-invalid-penalty)")
+    ap.add_argument("--split-invalid-penalty", type=float, default=0.60, help="Extra negative reward for invalid split entries including split_too_few_groups (default: 0.60)")
+    ap.add_argument("--ext-invalid-penalty", type=float, default=0.45, help="Extra negative reward for wrong_extension/split_wrong_extension (.ts slips) (default: 0.45)")
+    ap.add_argument("--dup-path-invalid-penalty", type=float, default=0.65, help="Extra negative reward for duplicate_path:* violations (default: 0.65)")
+    ap.add_argument("--generic-path-penalty", type=float, default=0.08, help="Extra RL reward penalty multiplied by generic_rate on valid non-perturbed Arch rollouts (default: 0.08)")
+    ap.add_argument("--perturbed-split-generic-penalty", type=float, default=0.20, help="Extra RL reward penalty multiplied by generic_rate on valid perturbed_split Arch rollouts (default: 0.20)")
+    ap.add_argument("--oss-arch-fraction", type=float, default=0.65, help="Target fraction of Architect RL/SFT draws prioritized from real multi-module OSS / browser_oss non-SPA bundles (default: 0.65)")
+    ap.add_argument("--closure-prop-fraction", type=float, default=0.35, help="Target fraction of prop-bearing Cluster RL draws prioritized from Closure ADVANCED bundles when available (default: 0.35)")
     ap.add_argument("--arch-sft-anchor-weight", type=float, default=0.0, help="Off-policy positive advantage weight for gold Architect SFT anchor datums folded into the single GRPO importance_sampling step (0: off; e.g. 0.15..0.50 anchors Arch validity without a second Adam optim_step)")
     ap.add_argument("--arch-sft-anchor-lr", type=float, default=0.0, help="[Deprecated] Legacy flag mapped automatically to --arch-sft-anchor-weight (single-step importance_sampling anchor; never runs a separate cross_entropy optim_step)")
     ap.add_argument("--arch-sft-batch-size", type=int, default=0, help="Dedicated per-step batch size for Arch SFT anchor (0: reuse step arch_batch; >0: draw independently so --arch-batch-size 0 + --arch-sft-anchor-lr > 0 trains pure Arch SFT anchor without Arch GRPO rollouts)")
@@ -384,19 +388,48 @@ def main() -> None:
             label="v14_ref_sampler",
         )
 
-    def _build_interleaved_arch_stream(rows_in: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _is_oss_non_spa_arch(r: dict[str, Any]) -> bool:
+        sk = str(r.get("source_kind") or "").lower()
+        ak = str(r.get("arch_kind") or "").lower()
+        if "browser_oss" in sk or "oss_wave" in sk or ak == "oss":
+            return True
+        if ak == "spa" or "spa" in sk or bool(r.get("has_dom_context")):
+            return False
+        return True
+
+    def _is_closure_prop_row(r: dict[str, Any]) -> bool:
+        cv = str(r.get("compiler_variant") or r.get("compilerVariant") or "").lower()
+        asset = str(r.get("asset") or r.get("asset_name") or "").lower()
+        return "closure" in cv or "closure" in asset
+
+    def _build_interleaved_arch_stream(rows_in: list[dict[str, Any]], oss_frac: float = 0.65) -> list[dict[str, Any]]:
         sa = [r for r in rows_in if r.get("task") == "subsystem_stage_a"]
         ao = [r for r in rows_in if r.get("task") != "subsystem_stage_a"]
+        oss_ao = [r for r in ao if _is_oss_non_spa_arch(r)]
+        spa_ao = [r for r in ao if not _is_oss_non_spa_arch(r)]
         rng.shuffle(sa)
-        rng.shuffle(ao)
+        rng.shuffle(oss_ao)
+        rng.shuffle(spa_ao)
+        # Interleave OSS and SPA according to oss_frac so real OSS/browser_oss bundles lead
+        merged_ao: list[dict[str, Any]] = []
+        oi = si_spa = 0
+        clamped_frac = max(0.0, min(1.0, float(oss_frac)))
+        while oi < len(oss_ao) or si_spa < len(spa_ao):
+            need_oss = (oi / max(1, oi + si_spa)) < clamped_frac
+            if oi < len(oss_ao) and (need_oss or si_spa >= len(spa_ao)):
+                merged_ao.append(oss_ao[oi])
+                oi += 1
+            elif si_spa < len(spa_ao):
+                merged_ao.append(spa_ao[si_spa])
+                si_spa += 1
         if not sa:
-            return ao
+            return merged_ao
         stream: list[dict[str, Any]] = []
-        stride = max(2, len(ao) // max(1, len(sa)))
+        stride = max(2, len(merged_ao) // max(1, len(sa)))
         si = 0
-        for oi, r in enumerate(ao):
+        for idx_o, r in enumerate(merged_ao):
             stream.append(r)
-            if (oi + 1) % stride == 0 and si < len(sa):
+            if (idx_o + 1) % stride == 0 and si < len(sa):
                 stream.append(sa[si])
                 si += 1
         while si < len(sa):
@@ -416,14 +449,28 @@ def main() -> None:
             return pmsgs + [{"role": "assistant", "content": tgt}]
         return []
 
-    arch_stream = _build_interleaved_arch_stream(arch_rows)
+    arch_stream = _build_interleaved_arch_stream(arch_rows, oss_frac=args.oss_arch_fraction)
     eligible_sft_rows = [r for r in arch_sft_rows if _extract_arch_sft_messages(r)]
-    arch_sft_stream = _build_interleaved_arch_stream(eligible_sft_rows) if (eff_sft_anchor_weight > 0.0 and eligible_sft_rows) else []
+    arch_sft_stream = _build_interleaved_arch_stream(eligible_sft_rows, oss_frac=args.oss_arch_fraction) if (eff_sft_anchor_weight > 0.0 and eligible_sft_rows) else []
 
-    prop_stream = [r for r in cluster_rows if _has_props(r)]
+    closure_prop_stream = [r for r in cluster_rows if _has_props(r) and _is_closure_prop_row(r)]
+    terser_prop_stream = [r for r in cluster_rows if _has_props(r) and not _is_closure_prop_row(r)]
     other_cluster_stream = [r for r in cluster_rows if not _has_props(r)]
-    rng.shuffle(prop_stream)
+    rng.shuffle(closure_prop_stream)
+    rng.shuffle(terser_prop_stream)
     rng.shuffle(other_cluster_stream)
+    # Interleave Closure ADVANCED prop rows into prop_stream according to --closure-prop-fraction
+    prop_stream: list[dict[str, Any]] = []
+    ci = ti = 0
+    cl_frac = max(0.0, min(1.0, float(args.closure_prop_fraction)))
+    while ci < len(closure_prop_stream) or ti < len(terser_prop_stream):
+        need_cl = (ci / max(1, ci + ti)) < cl_frac
+        if ci < len(closure_prop_stream) and (need_cl or ti >= len(terser_prop_stream)):
+            prop_stream.append(closure_prop_stream[ci])
+            ci += 1
+        elif ti < len(terser_prop_stream):
+            prop_stream.append(terser_prop_stream[ti])
+            ti += 1
 
     arch_cursor = 0
     arch_sft_cursor = 0
@@ -539,7 +586,8 @@ def main() -> None:
                     "sub_gt_dirs": r.get("sub_gt_dirs") or {},
                 })
         arch_grades = grade_batch(arch_grade_inputs) if arch_grade_inputs else []
-        for g in arch_grades:
+        for gi, g in enumerate(arch_grades):
+            task_name = str((arch_grade_inputs[gi] if gi < len(arch_grade_inputs) else {}).get("task") or "")
             if not g.get("valid"):
                 reason = str(g.get("reason") or "")
                 base_invalid_pen = 0.20
@@ -566,6 +614,16 @@ def main() -> None:
                 else:
                     pen = base_invalid_pen
                 g["reward"] = round(float(g.get("reward", 0.0)) - pen, 4)
+            else:
+                gen_rate = float(g.get("generic_rate") or 0.0)
+                if gen_rate > 0.0:
+                    gen_pen = (
+                        args.perturbed_split_generic_penalty
+                        if task_name == "architect_v1_perturbed_split"
+                        else args.generic_path_penalty
+                    )
+                    if gen_pen > 0.0:
+                        g["reward"] = round(max(0.0, float(g.get("reward", 0.0)) - gen_pen * gen_rate), 4)
 
         # Collect & grade Phase-2 Cluster rollouts
         pending_items: list[tuple[str, Any, list[int], list[float], float]] = []
