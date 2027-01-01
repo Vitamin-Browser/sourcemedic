@@ -230,7 +230,7 @@ function scorePropClusterGrounding(pack, units, unitSpans, origK, uOccs, finfo) 
     : listOr(units);
   let hasConcreteObjLit = false;
   let hasAnyObjLit = false;
-  let hasDomGround = listOr(own(pack, 'dom_event_triggers')).length > 0;
+  let hasDomGround = false;
   let hasExportOrAlias = truthy(own(finfo, 'alias_hint'));
   for (const u of touchUnits) {
     const code = strOrEmpty(or(own(dictOr(own(unitSpans, u.unit_id)), 'code'), own(u, 'code')));
@@ -250,7 +250,7 @@ function scorePropClusterGrounding(pack, units, unitSpans, origK, uOccs, finfo) 
   let score = 0;
   if (hasConcreteObjLit) score += 4;
   else if (hasAnyObjLit) score += 2;
-  if (hasDomGround) score += 2;
+  if (hasDomGround) score += 1;
   if (hasExportOrAlias) score += 1;
   return score;
 }
@@ -2455,7 +2455,8 @@ export class StructuralRestorer {
           if (prevRank >= 5) {
             if (!prevIsMin && curIsMin) continue;
             if (!prevIsMin || curIsMin) {
-              if (clusterGround < prevGround) continue;
+              if (clusterGround < prevGround && !(prevGround < 4 && clusterSites >= Math.max(2, prevSites * 2))) continue;
+              if (clusterGround > prevGround && clusterGround < 4 && prevSites >= Math.max(2, clusterSites * 2)) continue;
               if (clusterGround === prevGround && clusterSites < prevSites) continue;
             }
           }

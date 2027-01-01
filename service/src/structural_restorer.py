@@ -413,7 +413,7 @@ def _score_prop_cluster_grounding(
     touch_units = [u for u in (units or []) if u.get("unit_id") in u_occs] if u_occs else list(units or [])
     has_concrete_obj_lit = False
     has_any_obj_lit = False
-    has_dom_ground = bool(pack.get("dom_event_triggers") or [])
+    has_dom_ground = False
     has_export_or_alias = bool(finfo.get("alias_hint"))
     for u in touch_units:
         uid = u.get("unit_id")
@@ -436,7 +436,7 @@ def _score_prop_cluster_grounding(
     elif has_any_obj_lit:
         score += 2
     if has_dom_ground:
-        score += 2
+        score += 1
     if has_export_or_alias:
         score += 1
     return score
@@ -2871,7 +2871,9 @@ class StructuralRestorer:
                         if not prev_is_min and cur_is_min:
                             continue
                         if not prev_is_min or cur_is_min:
-                            if cluster_ground < prev_ground:
+                            if cluster_ground < prev_ground and not (prev_ground < 4 and cluster_sites >= max(2, prev_sites * 2)):
+                                continue
+                            if cluster_ground > prev_ground and cluster_ground < 4 and prev_sites >= max(2, cluster_sites * 2):
                                 continue
                             if cluster_ground == prev_ground and cluster_sites < prev_sites:
                                 continue
