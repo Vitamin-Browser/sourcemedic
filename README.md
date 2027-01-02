@@ -4,7 +4,7 @@
 
 Every output `.map` targets the exact shipped bytes for drop-in browser DevTools debugging. Model rewrites are checked per function via formal AST equivalence and sandboxed differential testing before acceptance—unverified changes never reach recovered sources or maps.
 
-- **Athelas-26B open model:** Fine-tuned rank-64 LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://320dedcb-d4bf-530b-b41d-1bde02628484:train:0/sampler_weights/athelas-v70-r64-cleanjs-v66recipe-54b0de5-step16`).
+- **Athelas-26B open model:** Fine-tuned rank-64 LoRA adapter on [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini), published on [Hugging Face (`vitamin-browser/athelas-26b`)](https://huggingface.co/vitamin-browser/athelas-26b) and as a **public zero-GPU Tinker checkpoint** (`tinker://0eb57ad5-6761-5373-ba65-3293f216d584:train:0/sampler_weights/athelas-v136-r64-h15-oss-closure-joint2s-step2`, `v136`, Harness-15; see [docs/athelas-resume-handover.md](docs/athelas-resume-handover.md)).
 - **Verified source maps:** Every emitted map is validated token-for-token against the shipped script (`100%` strict-valid across all 272 benchmark assets).
 - **Whole-page recovery:** Multi-file apps (`assets: [...]`) run page-wide value-flow analysis, cross-file consumer-to-provider belief propagation, joint classic-global renaming, and cross-file property & ES-export renaming across all scripts on the page.
 - **Reflection-aware lexical renaming:** Snapshots resolved `.name` / `.toString()` reads and lowers `Function("return this")()` to `globalThis` (with chained source maps) so reflection no longer blocks renaming across whole chunks, while value-flow escape analysis keeps external wire/DOM/storage keys untouched.
@@ -57,7 +57,7 @@ SourceMedic runs as a local HTTP service (`http://127.0.0.1:47822`) driven by th
 
 **Option A — Hosted Athelas-26B on Tinker (zero local GPU, fastest way to start):**
 
-Athelas-26B is publicly published on Tinker (`tinker://320dedcb-d4bf-530b-b41d-1bde02628484:train:0/sampler_weights/athelas-v70-r64-cleanjs-v66recipe-54b0de5-step16`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
+Athelas-26B is publicly published on Tinker (`tinker://0eb57ad5-6761-5373-ba65-3293f216d584:train:0/sampler_weights/athelas-v136-r64-h15-oss-closure-joint2s-step2`) and pre-wired in [service/config/release_manifest.json](service/config/release_manifest.json):
 
 ```sh
 cd service && npm ci
